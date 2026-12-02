@@ -66,6 +66,15 @@ not a second scientific inventory. Selected source fragments travel with executi
 packages. Full temporary GET caches are discarded only after successful sealing;
 completed plans can be revalidated from retained selected facts without new reads.
 
+## Shared Read-Only Metadata During Start
+
+Each Start can reuse the same platform operator directory, documentation index
+and simulation options across its lanes. The in-memory cache is keyed by exact
+scope, method and path; no reuse crosses independent Starts. Cached results
+retain the platform capture timestamp and digest. Each lane still owns its
+tool quotas, field and dataset reads, validation, and selected evidence.
+This reduces repeated platform reads; it does not measure model token savings.
+
 ## Skill Maintenance
 
 The existing Compile knowledge action (or python -m wqb.cli compile-knowledge

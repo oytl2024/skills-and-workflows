@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 DEFAULT_MAX_REQUESTS = 24
 MAX_PAGE_SIZE = 50
 MAX_PAYLOAD_BYTES = 512_000
+START_CACHE_TOOLS = frozenset({'get_operators', 'get_documentations', 'get_platform_setting_options'})
 RESOURCE_TOOLS = ('get_datafields', 'get_datasets', 'get_operators',
                   'get_documentations', 'get_documentation_page', 'get_platform_setting_options')
 
@@ -137,7 +138,7 @@ def verify_resources(resources: dict, scope: dict) -> None:
 
 class LiveResearchResources:
     def __init__(self, client, scope: dict, *, max_requests: int = DEFAULT_MAX_REQUESTS,
-                 check_cancelled=lambda: None):
+                 check_cancelled=lambda: None, start_cache: dict | None = None):
         """Input: WQB client, exact scope dict, int cap and callback. Output: task-owned read cache."""
         if type(max_requests) is not int or max_requests <= 0:
             raise ValueError('resource request budget must be a positive integer')
@@ -151,6 +152,7 @@ class LiveResearchResources:
         self.max_requests, self.check_cancelled = max_requests, check_cancelled
         self.requests = 0
         self.cache = {}
+        self.start_cache = start_cache
 
     def _path(self, tool: str, arguments: dict) -> str:
         """Input: allowlisted tool str and JSON arguments dict. Output: encoded relative API path str."""
@@ -200,10 +202,14 @@ class LiveResearchResources:
         self.check_cancelled()
         if path in self.cache:
             return self._view(self.cache[path], arguments)
+        method = 'OPTIONS' if tool == 'get_platform_setting_options' else 'GET'
+        shared_key = (tuple(sorted(self.scope.items())), method, path)
+        share = self.start_cache is not None and tool in START_CACHE_TOOLS
+        if share and shared_key in self.start_cache:
+            return self._view(self.start_cache[shared_key], arguments)
         if self.requests >= self.max_requests:
             raise ValueError('live_resource_request_budget_exhausted')
         self.requests += 1
-        method = 'OPTIONS' if tool == 'get_platform_setting_options' else 'GET'
         if method == 'OPTIONS':
             response = self.client.request('OPTIONS', path)
             response.raise_for_status()
@@ -230,6 +236,8 @@ class LiveResearchResources:
                           next_offset=next_offset if more and rows else None,
                           catalog_complete=offset == 0 and count is not None and count == len(rows))
         self.cache[path] = deepcopy(result)
+        if share:
+            self.start_cache[shared_key] = self.cache[path]
         return self._view(result, arguments)
 
     def _view(self, result: dict, arguments: dict) -> dict:

@@ -610,6 +610,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                         raise ValueError('retrieval design requires the owning injected model runner')
                     generation = _generation(root, config)
                     resources, receipts, diagnostics, excluded = [], [], [], []
+                    start_cache = {} if live_mode(config) else None
                     for lane_index in range(policy['parallel_workflows']):
                         check()
                         task_directory = _safe(directory, 'retrieval/lane-' + str(lane_index))
@@ -622,7 +623,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                             return retrieval_model_runner(owner, brief)
 
                         designed = prepare_retrieval_design(task_directory, root, scope, selected_option,
-                            task_config, model_runner=retrieve, check_cancelled=check)
+                            task_config, model_runner=retrieve, check_cancelled=check, start_cache=start_cache)
                         if designed['status'] != 'completed':
                             raise ValueError('retrieval design blocked: ' + designed.get('reason', 'unknown'))
                         resource = designed['resources']

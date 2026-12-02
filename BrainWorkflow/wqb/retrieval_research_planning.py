@@ -349,7 +349,7 @@ def _operator_names(value) -> set:
 
 
 def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, option: dict,
-                             config: dict, *, model_runner, check_cancelled) -> dict:
+                             config: dict, *, model_runner, check_cancelled, start_cache: dict | None = None) -> dict:
     """Input: local task/vault/scope/objective/config and callbacks. Output: durable complete or blocked design result.
 
     Save running before a single model task; interruption never replays unknown
@@ -413,7 +413,7 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
         _save(directory, task)
     try:
         from wqb.research_tool_service import local_tool_service
-        with local_tool_service(directory, task, check_cancelled=check_cancelled):
+        with local_tool_service(directory, task, check_cancelled=check_cancelled, start_cache=start_cache):
             answer = model_runner(deepcopy(brief))
     except Exception as error:
         task.update(status='unknown', reason='model_outcome_unknown: ' + type(error).__name__ + ': ' + str(error)[:500])

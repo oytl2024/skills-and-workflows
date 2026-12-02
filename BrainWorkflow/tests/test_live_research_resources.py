@@ -30,6 +30,25 @@ class LiveResearchResourcesTests(unittest.TestCase):
         self.assertEqual(self.client.get_json.call_count, 1)
         self.assertEqual(first['source']['sha256'], second['source']['sha256'])
 
+    def test_start_cache_reuses_only_metadata_for_the_exact_scope(self):
+        cache = {}
+        first = LiveResearchResources(self.client, self.scope, start_cache=cache)
+        second_client = Mock()
+        second = LiveResearchResources(second_client, self.scope, start_cache=cache)
+        self.client.get_json.return_value = [{'name': 'rank'}, {'name': 'scale'}]
+        original = first.query('get_operators', {'limit': 1})
+        reused = second.query('get_operators', {'search': 'scale'})
+        self.assertEqual(reused['payload'], [{'name': 'scale'}])
+        self.assertEqual(reused['source'], original['source'])
+        second_client.get_json.assert_not_called()
+        other = LiveResearchResources(second_client, dict(self.scope, delay=0), start_cache=cache)
+        second_client.get_json.return_value = [{'name': 'other'}]
+        self.assertEqual(other.query('get_operators', {})['payload'], [{'name': 'other'}])
+        for client, reader in ((self.client, first), (second_client, second)):
+            client.get_json.return_value = {'results': [{'id': 'example'}], 'count': 1}
+            reader.query('get_datafields', {})
+            self.assertIn('/data-fields?', client.get_json.call_args.args[0])
+
     def test_no_write_arbitrary_path_or_bad_page_arguments(self):
         for tool, args in [('submit_alpha', {}), ('get_documentation_page', dict(page_id='../users')),
                            ('get_datafields', dict(offset=-1)), ('get_datafields', dict(limit=True)),
