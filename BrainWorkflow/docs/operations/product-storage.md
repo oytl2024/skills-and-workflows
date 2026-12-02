@@ -218,3 +218,8 @@ binary bundle via the same audited installer and contained previous-bundle swap.
 Verify source synchronization, packaged proof and no active tasks first.
 Preserve both EUR lanes, their six accepted identities, original checked rows,
 raw-backed window receipts, and terminal report. No additional cleanup targets.
+
+Installed after remote equality at 36a44e9. Only the previous installed binary
+was replaced and removed by the installer. Health confirmed loaded revision
+8c6edf4239dd07d9ca4f5461b9f11d456b6dcd3dbf5bc6fe4cdbb9778b09706a;
+the original EUR task remains failed and was not replayed.
