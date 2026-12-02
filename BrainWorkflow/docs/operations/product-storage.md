@@ -235,3 +235,6 @@ Only the previous installed binary was removed. The original task was not resume
 For planning Token telemetry, build 20261202-221936-1917 has the same installed
 binary-only swap boundary. Require remote equality and native acceptance first.
 Do not touch the EUR task, any research artifacts, credentials or browser state.
+Installed after remote equality at c382320; backend health matched
+ee71bb6a96c14d2f7d18134f76f0b8a6b4802e39cd8361c40d0671e199d66988.
+Only the prior binary bundle was replaced; the original EUR task hash matched.
