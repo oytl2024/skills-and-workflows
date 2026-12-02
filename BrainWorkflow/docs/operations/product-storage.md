@@ -228,3 +228,6 @@ The follow-up result-identity build 20261202-150131-0967 has the same exact
 installation scope: only installed/BrainWorkflow and the installer-owned swap
 directory. Keep all task reports, frozen trees and receipts. Sync the patch,
 prove packaged acceptance and confirm no active task before replacing the EXE.
+Installed after remote equality at 2874377; health confirmed loaded revision
+e65352745b41906afa0960d5defe7667987290c3584ab94559181d330a6179a2.
+Only the previous installed binary was removed. The original task was not resumed.
