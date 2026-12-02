@@ -243,3 +243,6 @@ Platform rejection/Scout selector build 20261202-224131-3614 uses the same
 installed binary-only swap boundary. Require native checks and verified Git
 equality before installation. Both EUR tasks and ALL/LARGE rejection evidence
 remain untouched. Installation grants no retry, replan or submission authority.
+Installed after remote equality at 2d6e6b9. Health verified source revision
+0a141271dfc2e0ea8e07938a27d6125b77558d6cd925bf71a1ecebfe1050b77a.
+Only the previous binary bundle was replaced; no research dispatch.
