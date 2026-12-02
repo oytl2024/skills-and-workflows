@@ -17,7 +17,10 @@ class PlanningFeedbackTests(unittest.TestCase):
                     lambda _: self.fail('no returned draft'), lambda: None)
             fault = json.loads((Path(directory) / 'planning_fault.json').read_text(encoding='utf-8'))
             self.assertEqual(fault['exit_code'], 7)
-            self.assertEqual(len(fault['stdout_tail']), 2000)
+            self.assertNotIn('stdout_tail', fault)
+            self.assertNotIn('stderr_tail', fault)
+            usage = json.loads((Path(directory) / 'planning_token_usage.json').read_text(encoding='utf-8'))
+            self.assertEqual(usage['attempts'], [{'attempt': 1, 'status': 'unknown', 'usage': None}])
             self.assertEqual(dispatch.call_count, 1)
 
     def test_known_empty_plan_does_not_send_maintenance_notification(self):
@@ -48,8 +51,11 @@ class PlanningFeedbackTests(unittest.TestCase):
                 self.assertFalse(cancel_on_pause)
                 cancellation_check()
                 prompts.append(argv[-1])
+                self.assertIn('--json', argv[:-1])
                 output.write_text(json.dumps(dict(summary='draft')), encoding='utf-8')
-                return subprocess.CompletedProcess(argv, 0, '', '')
+                event = dict(type='turn.completed', usage=dict(input_tokens=100,
+                             cached_input_tokens=40, output_tokens=len(prompts), secret='do not save'))
+                return subprocess.CompletedProcess(argv, 0, json.dumps(event), '')
             def validate(answer):
                 return dict(valid=len(prompts) == 2, diagnostics=[dict(message='tree node lacks child')])
             with patch('wqb.ai_checkpoints._run_cancellable', side_effect=execute):
@@ -57,6 +63,21 @@ class PlanningFeedbackTests(unittest.TestCase):
             self.assertEqual(result['summary'], 'draft')
             self.assertEqual(len(prompts), 2)
             self.assertIn('tree node lacks child', prompts[1])
+            receipt = (Path(directory) / 'planning_token_usage.json').read_text(encoding='utf-8')
+            self.assertNotIn('secret', receipt)
+            self.assertEqual([x['usage']['output_tokens'] for x in json.loads(receipt)['attempts']], [1, 2])
+
+    def test_unknown_for_incomplete_or_inconsistent_usage(self):
+        from wqb.codex_ai_worker import _planning_usage
+        event = dict(type='turn.completed', usage=dict(input_tokens=10, cached_input_tokens=11, output_tokens=2))
+        self.assertIsNone(_planning_usage(json.dumps(event)))
+        event['usage']['cached_input_tokens'] = 3
+        event['usage']['output_tokens'] = True
+        self.assertIsNone(_planning_usage(json.dumps(event)))
+        event['usage']['output_tokens'] = 2
+        self.assertIsNone(_planning_usage('\n'.join([json.dumps(event)] * 2)))
+        self.assertIsNone(_planning_usage('{"type":"turn.completed"'))
+        self.assertIsNone(_planning_usage('{"type":[]}'))
 
     def test_transport_failure_is_not_replayed(self):
         from wqb import codex_ai_worker as worker
@@ -70,6 +91,8 @@ class PlanningFeedbackTests(unittest.TestCase):
             self.assertEqual(fault['exception_type'], 'TimeoutExpired')
             self.assertEqual(fault['outcome'], 'unknown')
             self.assertNotIn('argv', fault)
+            usage = json.loads((Path(directory) / 'planning_token_usage.json').read_text(encoding='utf-8'))
+            self.assertEqual(usage['attempts'][0]['status'], 'unknown')
 
     def test_exhausted_known_drafts_return_explicit_empty_plan(self):
         from wqb import codex_ai_worker as worker

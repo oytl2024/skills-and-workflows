@@ -231,3 +231,7 @@ prove packaged acceptance and confirm no active task before replacing the EXE.
 Installed after remote equality at 2874377; health confirmed loaded revision
 e65352745b41906afa0960d5defe7667987290c3584ab94559181d330a6179a2.
 Only the previous installed binary was removed. The original task was not resumed.
+
+For planning Token telemetry, build 20261202-221936-1917 has the same installed
+binary-only swap boundary. Require remote equality and native acceptance first.
+Do not touch the EUR task, any research artifacts, credentials or browser state.

@@ -18,6 +18,33 @@ MAX_EVIDENCE_FILES = 2
 CODEX_TIMEOUT_SECONDS = 600
 MAX_RENDERED_INPUT_BYTES = 32000
 MAX_PLANNING_DRAFTS = 3
+PLANNING_TOKEN_FIELDS = ('input_tokens', 'cached_input_tokens', 'output_tokens')
+
+
+def _planning_usage(stdout: str) -> dict[str, int] | None:
+    """Input: Codex stdout JSONL. Output: allowlisted completed-turn counts or None."""
+    usage = None
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(event, dict):
+            return None
+        if event.get('type') in ('turn.failed', 'error'):
+            return None
+        if event.get('type') != 'turn.completed':
+            continue
+        counts = event.get('usage')
+        if usage is not None or not isinstance(counts, dict) or any(
+                type(counts.get(key)) is not int or counts[key] < 0 for key in PLANNING_TOKEN_FIELDS):
+            return None
+        if counts['cached_input_tokens'] > counts['input_tokens']:
+            return None
+        usage = {key: counts[key] for key in PLANNING_TOKEN_FIELDS}
+    return usage
 
 
 def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled) -> dict:
@@ -28,12 +55,16 @@ def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled) 
     """
     deadline = time.monotonic() + CODEX_TIMEOUT_SECONDS
     feedback = []
+    attempts = []
+    from wqb.runtime_control import _write
+    usage_path = output.parent / 'planning_token_usage.json'
     for attempt in range(MAX_PLANNING_DRAFTS):
         check_cancelled()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         command = list(argv)
+        command.insert(-1, '--json')
         if feedback:
             correction = json.dumps(feedback[-1], ensure_ascii=False)[:4000]
             command[-1] += '\nYour returned draft did not pass validation. Read the prior returned draft at ' + str(
@@ -46,23 +77,26 @@ def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled) 
             check_cancelled()
             return False
 
+        attempt_usage = dict(attempt=attempt + 1, status='unknown', usage=None)
+        attempts.append(attempt_usage)
+        _write(usage_path, dict(schema_version=1, attempts=attempts))
         try:
             result = _run_cancellable(command, remaining, cancelled, False)
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-            from wqb.runtime_control import _write
-            def tail(value):
-                """Input: optional diagnostic str/bytes. Output: bounded UTF-8 text, excluding command arguments."""
-                return (value.decode('utf-8', errors='replace') if isinstance(value, bytes) else str(value or ''))[-2000:]
             _write(output.parent / 'planning_fault.json', dict(exception_type=type(error).__name__,
-                attempt=attempt + 1, deadline_seconds=CODEX_TIMEOUT_SECONDS, outcome='unknown',
-                stdout_tail=tail(getattr(error, 'stdout', '')), stderr_tail=tail(getattr(error, 'stderr', ''))))
+                attempt=attempt + 1, deadline_seconds=CODEX_TIMEOUT_SECONDS, outcome='unknown'))
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired('Codex planning', error.timeout) from None
             raise
         if result.returncode:
-            from wqb.runtime_control import _write
             _write(output.parent / 'planning_fault.json', dict(exception_type='WorkerExit',
                 exit_code=result.returncode, attempt=attempt + 1, deadline_seconds=CODEX_TIMEOUT_SECONDS,
-                outcome='unknown', stdout_tail=result.stdout[-2000:], stderr_tail=result.stderr[-2000:]))
-            raise RuntimeError(f'Codex worker exited {result.returncode}: {result.stderr[-500:]}')
+                outcome='unknown'))
+            raise RuntimeError(f'Codex worker exited {result.returncode}')
+        usage = _planning_usage(result.stdout)
+        if usage is not None:
+            attempt_usage.update(status='measured', usage=usage)
+            _write(usage_path, dict(schema_version=1, attempts=attempts))
         check_cancelled()
         try:
             answer = json.loads(output.read_text(encoding='utf-8'))

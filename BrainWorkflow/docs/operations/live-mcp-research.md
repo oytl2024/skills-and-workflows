@@ -75,6 +75,17 @@ retain the platform capture timestamp and digest. Each lane still owns its
 tool quotas, field and dataset reads, validation, and selected evidence.
 This reduces repeated platform reads; it does not measure model token savings.
 
+## Planning Token Usage
+
+Each retrieval lane writes `planning_token_usage.json` next to its model
+output. The receipt records one entry per draft attempt, including rejected
+drafts. A successful Codex process with one valid `turn.completed` event
+records input, cached input and output tokens. Missing, malformed or failed
+usage stays unknown, never zero. Cached input is a subset of input; do not add
+it again when totaling tokens. Raw event streams are not persisted by the
+planning worker. This is planner usage, not API requests, research output
+quality, or a historical estimate for runs predating the receipt.
+
 ## Skill Maintenance
 
 The existing Compile knowledge action (or python -m wqb.cli compile-knowledge
