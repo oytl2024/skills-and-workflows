@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from wqb.lockfile import json_lock_transition_guard
+from wqb.measurement_window import recover_cached_window
 from wqb.research_seed_stage import normalize_measured_row
 from wqb.research_tree import advance_tree, execute_tree_round, _boundary, _load
 from wqb.runtime_control import RuntimePaused, _write, read_runtime_control
@@ -78,7 +79,7 @@ def _collect(run: Path, sources: list[tuple[Path, dict]]) -> list[dict]:
         for row in raw:
             if row['expression_hash'] not in plan['reserved_simulation_identities']:
                 raise ValueError('source result was not reserved by its tree plan')
-            measured = measured_row(row, run.name)
+            measured = measured_row(recover_cached_window(run, row), run.name)
             if row.get('experiment_arms'):
                 candidates = [candidate for candidate in plan['config_patch']['scheduled_hypotheses']
                     if candidate['bound_expression'] == row.get('expression')

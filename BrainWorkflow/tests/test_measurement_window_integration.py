@@ -22,6 +22,40 @@ ALPHA_ID = 'window-alpha'
 PERIOD = {'start': '2020-01-01', 'end': '2024-12-30'}
 
 
+class TreeWindowRoutingTests(unittest.TestCase):
+    def test_tree_reads_verified_lane_cache_without_rewriting_source(self):
+        from wqb.tree_runtime import _collect
+
+        detail, pnl, row = window_fixture()
+        proof = make_window_evidence(ALPHA_ID, detail, pnl)
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory) / 'lane-0'
+            cache = run / 'runtime/measurement_windows'
+            cache.mkdir(parents=True)
+            path = cache / (ALPHA_ID + '.json')
+            value = dict(alpha_detail=detail, pnl_recordset=pnl, receipt=proof)
+            path.write_text(json.dumps(value), encoding='utf-8')
+            source = Path(directory) / 'source'
+            with patch('wqb.tree_runtime.checked_research_rows', return_value=[row]):
+                items = [(source, {'reserved_simulation_identities': [row['expression_hash']]})]
+                self.assertEqual(_collect(run, items)[0].get('measurement_period'), PERIOD)
+                self.assertNotIn(EVIDENCE_KEY, row['metrics'])
+                value['pnl_recordset']['records'][-1][-1] = 8
+                path.write_text(json.dumps(value), encoding='utf-8')
+                self.assertIsNone(_collect(run, items)[0].get('measurement_period'))
+
+    def test_verified_pnl_fills_only_the_missing_reported_endpoint(self):
+        from wqb.research_tree import _measurements
+        from wqb.tree_runtime import measured_row
+
+        detail, pnl, row = window_fixture()
+        row['metrics'][EVIDENCE_KEY] = make_window_evidence(ALPHA_ID, detail, pnl)
+        measured = measured_row(row, 'lane-0')
+        self.assertEqual(_measurements([measured])[0]['status'], 'completed')
+        measured['metrics']['startDate'] = '2021-01-01'
+        self.assertEqual(_measurements([measured])[0]['status'], 'unknown')
+
+
 def window_fixture(*, passing=False, reported_end=False):
     """Input: baseline-pass/reported-end bools. Output: actual detail, PNL and submitted checked row dicts."""
     settings = dict(region='USA', delay=1, universe='TOP3000', decay=4)

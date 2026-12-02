@@ -14,7 +14,7 @@ from wqb.runtime_control import CONTROL_ENV, RuntimePaused, read_runtime_control
 
 
 class MeasurementWindowClientModeTests(unittest.TestCase):
-    def test_only_new_frozen_catalog_missions_request_window_evidence(self):
+    def test_only_matching_frozen_catalog_or_live_tree_requests_window_evidence(self):
         from wqb.cli import build_client
 
         with tempfile.TemporaryDirectory() as directory:
@@ -23,7 +23,10 @@ class MeasurementWindowClientModeTests(unittest.TestCase):
             base = dict(request_timeout_seconds=30, max_retries=2, base_backoff_seconds=1)
             for policy, admission, expected in (({}, None, False),
                     ({'preplanned_tree_version': 1}, None, False),
-                    ({'preplanned_tree_version': 1}, 'knowledge_catalog_v1', True)):
+                    ({'preplanned_tree_version': 1}, 'knowledge_catalog_v1', True),
+                    ({'live_mcp_version': 1}, None, False),
+                    ({'preplanned_tree_version': 1, 'live_mcp_version': True}, None, False),
+                    ({'preplanned_tree_version': 1, 'live_mcp_version': 1}, None, True)):
                 snapshot = dict(research_policy=policy)
                 if admission:
                     snapshot['resource_admission_policy'] = admission

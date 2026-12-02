@@ -210,3 +210,11 @@ Installed source revision2e2abba72e67976d8c9ec0ab199e8eda54b2e0c707acedc77a081e4
 was verified through the actual application's health endpoint. The task card
 shows the exact platform scope rejection and its refreshed report. No knowledge,
 research history,accounting,browser sessions or credentials were deleted.
+
+## EUR Measurement Patch Installation Audit (2026-12-02)
+
+Build 20261202-145358-0527 replaces only the existing installed BrainWorkflow
+binary bundle via the same audited installer and contained previous-bundle swap.
+Verify source synchronization, packaged proof and no active tasks first.
+Preserve both EUR lanes, their six accepted identities, original checked rows,
+raw-backed window receipts, and terminal report. No additional cleanup targets.

@@ -154,10 +154,12 @@ def build_client(config: dict[str, Any]) -> WQBClient:
             from wqb.resource_evidence import KNOWLEDGE_CATALOG_POLICY
             policy = snapshot.get('research_policy', {})
             version = policy.get('preplanned_tree_version')
+            live_version = policy.get('live_mcp_version')
             client.measurement_window_required = (
                 manifest.get('run_id') == Path(active).name
                 and type(version) is int and version == 1
-                and snapshot.get('resource_admission_policy') == KNOWLEDGE_CATALOG_POLICY)
+                and (snapshot.get('resource_admission_policy') == KNOWLEDGE_CATALOG_POLICY
+                     or (type(live_version) is int and live_version == 1)))
     return client
 
 

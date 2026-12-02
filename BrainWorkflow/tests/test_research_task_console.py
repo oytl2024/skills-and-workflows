@@ -98,3 +98,28 @@ class ResearchTaskConsoleTests(unittest.TestCase):
         ended = refresh_task(self.paths, task['task_id'])
         self.assertEqual(ended['status'], 'failed')
         self.assertTrue(Path(ended['report_path']).exists())
+
+    def test_failed_lane_does_not_end_running_sibling(self):
+        import json
+        from wqb.research_tasks import create_task, update_task, task_runs_root
+        from wqb.research_task_console import refresh_task
+        from wqb.research_group import create_group, resume_group
+
+        root = self.paths.runs_root
+        task = create_task(root, 'independent-lanes', dict(scope={}))
+        runtime = task_runs_root(root, task['task_id'])
+        group = create_group(runtime, [dict(run_id='lane-0', plan_digest='a'*64),
+            dict(run_id='lane-1', plan_digest='b'*64)],
+            dict(enable_live_api=False, max_runtime_seconds=3600, max_recoveries=3))
+        with patch('wqb.runtime_control.has_runtime_authority', return_value=True):
+            resume_group(Path(group['group_dir']), group['request_revision'])
+        update_task(root, task['task_id'], status='running', group_dir=group['group_dir'])
+        (runtime/'lane-0/runtime_status.json').write_text(
+            json.dumps(dict(status='blocked', reason='measurement fault')), encoding='utf-8')
+        sibling = runtime/'lane-1/runtime_status.json'
+        sibling.write_text(json.dumps(dict(status='running')), encoding='utf-8')
+        self.assertEqual(refresh_task(self.paths, task['task_id'])['status'], 'running')
+        sibling.write_text(json.dumps(dict(status='completed')), encoding='utf-8')
+        ended = refresh_task(self.paths, task['task_id'])
+        self.assertEqual(ended['status'], 'failed')
+        self.assertTrue(Path(ended['report_path']).is_file())

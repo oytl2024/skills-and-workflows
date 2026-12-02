@@ -259,7 +259,12 @@ def _measurements(rows: list) -> list:
                 state = 'unknown'
             if any(key in metric for key in ('startDate', 'endDate')):
                 reported = _period(dict(start=metric.get('startDate'), end=metric.get('endDate')))
-                if reported is None or reported != period:
+                from wqb.measurement_window import verified_window_period
+                verified = _period(verified_window_period(row))
+                partial_matches = period is not None and verified == period and all(
+                    key not in metric or metric[key] == endpoint.isoformat()
+                    for key, endpoint in zip(('startDate', 'endDate'), period))
+                if (reported is None or reported != period) and not partial_matches:
                     state = 'unknown'
         measured = dict(simulation_identity=identity, status=state,
             scope=row.get('scope'), period=row.get('measurement_period'),

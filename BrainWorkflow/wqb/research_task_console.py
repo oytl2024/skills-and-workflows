@@ -187,19 +187,20 @@ def refresh_task(paths, task_id: str) -> dict:
     observed = []
     for lane in group['lanes']:
         path = Path(row['runs_root']) / lane['run_id'] / 'runtime_status.json'
-        if path.exists():
-            observed.append(json.loads(path.read_text(encoding='utf-8')))
+        state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
         worker_path = path.parent / 'runtime/group_worker.json'
         if worker_path.exists():
             worker = json.loads(worker_path.read_text(encoding='utf-8'))
             if worker.get('status') in {'failed', 'unknown'}:
-                observed.append(dict(status='failed', reason='Lane process failed or execution outcome unknown'))
-            elif worker.get('status') == 'exited' and (not path.exists() or observed[-1].get('status') not in {'completed', 'completed_with_warnings', 'waiting_for_user', 'blocked', 'failed'}):
-                observed.append(dict(status='failed', reason='Lane process exited without a terminal research result'))
+                state = dict(status='failed', reason='Lane process failed or execution outcome unknown')
+            elif worker.get('status') == 'exited' and state.get('status') not in {'completed', 'completed_with_warnings', 'waiting_for_user', 'blocked', 'failed'}:
+                state = dict(status='failed', reason='Lane process exited without a terminal research result')
+        observed.append(state)
     failed = next((item for item in observed if item.get('status') in {'blocked', 'failed', 'aborted'}), None)
     waiting = next((item for item in observed if item.get('status') == 'waiting_for_user'), None)
     terminal = None
-    if failed:
+    ended = {'completed', 'completed_with_warnings', 'waiting_for_user', 'blocked', 'failed', 'aborted'}
+    if failed and (group['desired_state'] == 'paused' or all(item.get('status') in ended for item in observed)):
         terminal = ('stalled' if failed.get('reason') == 'no_progress_detected' else 'failed', failed.get('reason', 'Unresolved runtime fault'))
     elif waiting:
         stage = waiting.get('last_result', {}).get('current_stage')

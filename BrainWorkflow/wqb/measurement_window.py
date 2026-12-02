@@ -249,7 +249,7 @@ def _cache_path(client, alpha_id: str) -> Path | None:
     return _safe(root, relative)
 
 
-def _cached(path: Path, alpha_id: str, detail: dict) -> dict | None:
+def _cached(path: Path, alpha_id: str, detail: dict | None) -> dict | None:
     """Input: safe cache path/current Alpha. Output: rebuilt receipt only for exact raw Alpha match."""
     if not path.exists():
         return None
@@ -261,7 +261,27 @@ def _cached(path: Path, alpha_id: str, detail: dict) -> dict | None:
     receipt = make_window_evidence(alpha_id, cached['alpha_detail'], cached['pnl_recordset'])
     if receipt != cached['receipt']:
         raise ValueError('measurement cache raw/receipt integrity mismatch')
-    return receipt if receipt['alpha_sha256'] == _hash(detail) else None
+    return receipt if detail is None or receipt['alpha_sha256'] == _hash(detail) else None
+
+
+def recover_cached_window(run: Path, row: dict) -> dict:
+    """Input: owning lane Path and checked result dict. Output: row with bound local proof when available."""
+    metrics = row.get('metrics')
+    alpha_id = row.get('alpha_id')
+    if (not isinstance(metrics, dict) or EVIDENCE_KEY in metrics or metrics.get('endDate')
+            or not isinstance(alpha_id, str) or re.fullmatch(r'[A-Za-z0-9_-]{1,128}', alpha_id) is None):
+        return row
+    try:
+        path = _safe(run, 'runtime/measurement_windows/' + alpha_id + '.json')
+        receipt = _cached(path, alpha_id, None)
+        if receipt is not None:
+            recovered = {**row, 'metrics': {**metrics, EVIDENCE_KEY: receipt}}
+            if verified_window_period(recovered) is not None:
+                return recovered
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        # A missing or damaged cache never becomes a measured result.
+        pass
+    return row
 
 
 def _delay(value: str | None) -> float:
