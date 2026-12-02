@@ -23,6 +23,48 @@ PERIOD = {'start': '2020-01-01', 'end': '2024-12-30'}
 
 
 class TreeWindowRoutingTests(unittest.TestCase):
+    def test_inflight_recovery_matches_reordered_partial_batch(self):
+        from wqb.cli import RunRecorder, complete_in_flight_simulations
+
+        detail, pnl, row = window_fixture()
+        first = {**row, 'expression': '-rank(x)'}
+        first['expression_hash'] = simulation_identity_hash(first['expression'], first['settings'])
+        first_detail = {**detail, 'id': 'already', 'regular': {'code': first['expression']}}
+        pending = {**row, 'ai_plan_receipt': 'frozen', 'research_round_id': 'round'}
+        client = offline_window_client(detail, pnl)
+        client.get_json.side_effect = lambda path: first_detail if path.endswith('/already') else detail
+        with tempfile.TemporaryDirectory() as directory:
+            recorder = RunRecorder(Path(directory))
+            for event in (first, pending):
+                recorder.append_jsonl('simulation_events.jsonl', {**event, 'event': 'SUBMITTED',
+                    'progress_url': '/simulations/batch'})
+            recorder.append_jsonl('all_alphas.jsonl', first)
+            recorder.append_jsonl('simulation_events.jsonl', {**first, 'event': 'CHECKED', 'alpha_id': 'already'})
+            with patch('wqb.cli.poll_simulation', return_value={'status': 'COMPLETE'}), \
+                    patch('wqb.cli.resolve_multisimulation_alpha_ids', return_value=['already', ALPHA_ID]):
+                self.assertEqual(complete_in_flight_simulations(client, recorder), [ALPHA_ID])
+                self.assertEqual(complete_in_flight_simulations(client, recorder), [])
+            result = recorder.read_jsonl('all_alphas.jsonl')[-1]
+            self.assertEqual(result['settings'], row['settings'])
+            self.assertEqual(result['research_round_id'], 'round')
+            self.assertEqual(verified_window_period(result), PERIOD)
+
+    def test_unmatched_frozen_result_stays_unresolved(self):
+        from wqb.cli import RunRecorder, complete_in_flight_simulations
+
+        detail, pnl, row = window_fixture()
+        detail['settings']['delay'] = 0
+        client = offline_window_client(detail, pnl)
+        with tempfile.TemporaryDirectory() as directory:
+            recorder = RunRecorder(Path(directory))
+            recorder.append_jsonl('simulation_events.jsonl', {**row, 'event': 'SUBMITTED',
+                'ai_plan_receipt': 'frozen', 'progress_url': '/simulations/batch'})
+            with patch('wqb.cli.poll_simulation', return_value={'status': 'COMPLETE', 'alpha': ALPHA_ID}):
+                self.assertEqual(complete_in_flight_simulations(client, recorder), [])
+            self.assertEqual(recorder.read_jsonl('all_alphas.jsonl'), [])
+            self.assertEqual(recorder.read_jsonl('run_errors.jsonl')[-1]['status_code'],
+                             'FROZEN_ALPHA_IDENTITY_UNRESOLVED')
+
     def test_tree_reads_verified_lane_cache_without_rewriting_source(self):
         from wqb.tree_runtime import _collect
 

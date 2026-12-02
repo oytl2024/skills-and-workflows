@@ -72,13 +72,15 @@ def fetch_check_summary(
     max_check_retries: int = CHECK_RESPONSE_RETRIES,
     sleep_seconds: float = CHECK_RESPONSE_RETRY_SECONDS,
     sleep_func=time.sleep,
+    *,
+    alpha_detail: dict | None = None,
 ) -> CheckSummary:
     """Input: WQB client and alpha id. Output: classified check summary. Fetch alpha detail and check JSON."""
     cached = load_candidate_evidence(client, alpha_id)
     if cached is not None:
-        return classify_check_response(alpha_id, cached[0], _window_metrics(client, alpha_id, cached[1]))
+        return classify_check_response(alpha_id, cached[0], _window_metrics(client, alpha_id, cached[1], alpha_detail))
     evidence_revision = capture_evidence_revision(client, alpha_id)
-    alpha = client.get_json(f"/alphas/{alpha_id}")
+    alpha = alpha_detail if alpha_detail is not None else client.get_json(f"/alphas/{alpha_id}")
     metrics = alpha.get("is", {}) if isinstance(alpha, dict) else {}
     if not isinstance(metrics, dict):
         metrics = {}

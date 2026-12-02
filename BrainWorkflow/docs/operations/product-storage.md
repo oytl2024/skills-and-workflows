@@ -223,3 +223,8 @@ Installed after remote equality at 36a44e9. Only the previous installed binary
 was replaced and removed by the installer. Health confirmed loaded revision
 8c6edf4239dd07d9ca4f5461b9f11d456b6dcd3dbf5bc6fe4cdbb9778b09706a;
 the original EUR task remains failed and was not replayed.
+
+The follow-up result-identity build 20261202-150131-0967 has the same exact
+installation scope: only installed/BrainWorkflow and the installer-owned swap
+directory. Keep all task reports, frozen trees and receipts. Sync the patch,
+prove packaged acceptance and confirm no active task before replacing the EXE.

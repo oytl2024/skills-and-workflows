@@ -3018,6 +3018,31 @@ def submit_candidate_payloads(
     return summaries
 
 
+def _match_frozen_inflight(client, events: list[dict], alpha_ids: list[str]) -> list[tuple]:
+    """Input: pending frozen events and returned IDs. Output: unique event/ID/detail tuples."""
+    from wqb.measurement_window import _alpha_parts, _same_json
+
+    matches = {event['expression_hash']: [] for event in events}
+    if len(matches) != len(events) or len(set(alpha_ids)) != len(alpha_ids):
+        raise ValueError('duplicate frozen simulation or Alpha identity')
+    for alpha_id in alpha_ids:
+        detail = client.get_json(f'/alphas/{alpha_id}')
+        expression, reported, _ = _alpha_parts(alpha_id, detail)
+        candidates = [event for event in events if event.get('expression') == expression
+            and isinstance(event.get('settings'), dict)
+            and event['expression_hash'] == simulation_identity_hash(expression, event['settings'])
+            and all(key in reported and _same_json(value, reported[key])
+                    for key, value in event['settings'].items())]
+        if len(candidates) > 1:
+            raise ValueError('ambiguous frozen Alpha identity')
+        if candidates:
+            event = candidates[0]
+            matches[event['expression_hash']].append((event, alpha_id, detail))
+    if any(len(values) > 1 for values in matches.values()):
+        raise ValueError('multiple Alphas matched one frozen simulation')
+    return [values[0] for values in matches.values() if values]
+
+
 def complete_in_flight_simulations(client, recorder: RunRecorder) -> list[str]:
     """Input: WQB client and recorder. Output: completed alpha ids. Finish submitted simulations in a run."""
     events = recorder.read_jsonl("simulation_events.jsonl")
@@ -3026,6 +3051,8 @@ def complete_in_flight_simulations(client, recorder: RunRecorder) -> list[str]:
         for record in events
         if record.get("expression_hash") and record.get("event") in {"CHECKED", "ERROR"}
     }
+    terminal_hashes.update(row['expression_hash'] for row in recorder.read_jsonl('all_alphas.jsonl')
+        if row.get('status') == 'CHECKED' and row.get('alpha_id') and row.get('expression_hash'))
     completed_alpha_ids: list[str] = []
     candidate_rows: list[dict[str, Any]] = []
 
@@ -3113,10 +3140,28 @@ def complete_in_flight_simulations(client, recorder: RunRecorder) -> list[str]:
                     },
                 )
             continue
-        for event, alpha_id in zip(pending_events, alpha_ids):
+        frozen = any(event.get('ai_plan_receipt') for event in pending_events)
+        if frozen:
+            try:
+                pairs = _match_frozen_inflight(client, pending_events, alpha_ids)
+            except (ValueError, requests.exceptions.RequestException) as err:
+                record_recoverable_network_error(recorder, 'complete_in_flight_identity', err)
+                continue
+            matched = {event['expression_hash'] for event, _, _ in pairs}
+            unresolved = sorted({event['expression_hash'] for event in pending_events} - matched)
+            if unresolved:
+                recorder.append_jsonl('run_errors.jsonl', dict(
+                    stage='complete_in_flight_identity', status='RECOVERABLE',
+                    status_code='FROZEN_ALPHA_IDENTITY_UNRESOLVED', recoverable=True,
+                    message='No unique returned Alpha matched these frozen submissions',
+                    simulation_identities=unresolved))
+        else:
+            pairs = [(event, alpha_id, None) for event, alpha_id in zip(pending_events, alpha_ids)]
+        for event, alpha_id, detail in pairs:
             expression_hash = event.get("expression_hash")
             try:
-                summary = fetch_check_summary(client, alpha_id)
+                summary = (fetch_check_summary(client, alpha_id, alpha_detail=detail) if detail is not None
+                           else fetch_check_summary(client, alpha_id))
             except requests.exceptions.RequestException as err:
                 record_recoverable_network_error(
                     recorder,
@@ -3133,9 +3178,7 @@ def complete_in_flight_simulations(client, recorder: RunRecorder) -> list[str]:
                     },
                 )
                 continue
-            recorder.append_jsonl(
-                "simulation_events.jsonl",
-                {
+            checked_event = {
                     "event": "CHECKED",
                     "parent_alpha_id": event.get("parent_alpha_id"),
                     "expression_hash": expression_hash,
@@ -3143,11 +3186,11 @@ def complete_in_flight_simulations(client, recorder: RunRecorder) -> list[str]:
                     "operator_replacements": event.get("operator_replacements", {}),
                     "setting_overrides": event.get("setting_overrides", {}),
                     "setting_variant": event.get("setting_variant", {}),
-                },
-            )
+                }
             recorder.append_jsonl(
                 "all_alphas.jsonl",
                 {
+                    **({key: value for key, value in event.items() if key != 'event'} if frozen else {}),
                     "alpha_id": alpha_id,
                     "parent_alpha_id": event.get("parent_alpha_id"),
                     "expression_hash": expression_hash,
@@ -3165,6 +3208,7 @@ def complete_in_flight_simulations(client, recorder: RunRecorder) -> list[str]:
                     "setting_variant": event.get("setting_variant", {}),
                 },
             )
+            recorder.append_jsonl("simulation_events.jsonl", checked_event)
             completed_alpha_ids.append(alpha_id)
             terminal_hashes.add(str(expression_hash))
             if summary.hard_pass:
