@@ -238,3 +238,8 @@ Do not touch the EUR task, any research artifacts, credentials or browser state.
 Installed after remote equality at c382320; backend health matched
 ee71bb6a96c14d2f7d18134f76f0b8a6b4802e39cd8361c40d0671e199d66988.
 Only the prior binary bundle was replaced; the original EUR task hash matched.
+
+Platform rejection/Scout selector build 20261202-224131-3614 uses the same
+installed binary-only swap boundary. Require native checks and verified Git
+equality before installation. Both EUR tasks and ALL/LARGE rejection evidence
+remain untouched. Installation grants no retry, replan or submission authority.

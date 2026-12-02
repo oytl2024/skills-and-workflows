@@ -15,6 +15,16 @@ from wqb.runtime_control import _write
 
 
 class ResearchTreeTests(unittest.TestCase):
+    def test_explicit_platform_rejection_selects_frozen_fallback_only(self):
+        node = {'fallback': ['replacement'], 'expected': {
+            'baseline': {'simulation_identity': 'a'}, 'treatment': {'simulation_identity': 'b'}}}
+        routes = {'selected_node_ids': [], 'arm_states': {'baseline': 'unknown', 'treatment': 'completed'}}
+        row = {'simulation_identity': 'a', 'status': 'platform_rejected', 'platform_validation': 'expression'}
+        self.assertEqual(subject._platform_alternative(node, routes, [row])['selected_node_ids'], ['replacement'])
+        self.assertEqual(subject._platform_alternative(node, routes, [row])['arm_states']['baseline'], 'platform_rejected')
+        self.assertEqual(subject._platform_alternative(node, routes, [{**row, 'platform_validation': 'scope'}])['selected_node_ids'], [])
+        self.assertIsNone(subject._platform_alternative(node, routes, [{**row, 'status': 'unknown'}]))
+
     def setUp(self):
         """Input: TestCase. Output: None; compile sourced pairs in an isolated owning Start."""
         tmp = tempfile.TemporaryDirectory()
@@ -238,6 +248,19 @@ class ResearchTreeTests(unittest.TestCase):
         plan = self.advance(maximum=2)
         self.assertEqual(plan['selected_node_ids'], ['fallback'])
         self.assertEqual(len(plan['candidates']), 2)
+
+    def test_platform_alternative_dispatch_excludes_rejected_arm(self):
+        self.add_fallback()
+        self.freeze()
+        rejected = self.identities('root')['baseline']
+        result = self.advance([dict(expression_hash=rejected, status='platform_rejected',
+            platform_validation='expression'), self.checked(arm='treatment')], maximum=2)
+        self.assertEqual(result['status'], 'ready')
+        self.assertEqual(result['routes']['root']['branch_kind'], 'platform_fallback')
+        self.assertIsNone(result['comparisons']['root']['incumbent'])
+        self.assertEqual(result['selected_node_ids'], ['fallback'])
+        self.assertEqual({simulation_identity_hash(row['bound_expression'], row['settings'])
+                          for row in result['candidates']}, set(self.identities('fallback').values()))
 
     def test_negative_requires_actual_reverse_and_never_inverts_metrics(self):
         root = self.tree['nodes'][0]

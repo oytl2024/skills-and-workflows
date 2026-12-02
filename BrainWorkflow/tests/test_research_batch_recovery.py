@@ -10,6 +10,42 @@ from wqb.research_tasks import create_task, update_task, read_task
 
 
 class BatchRecoveryTests(unittest.TestCase):
+    def test_correction_input_uses_frozen_expression_and_settings(self):
+        from wqb.cli import simulation_identity_hash
+        from wqb.tree_runtime import _correction_inputs
+
+        settings = {'region': 'EUR', 'delay': 1, 'universe': 'TOP2500'}
+        identity = simulation_identity_hash('rank(close)', settings)
+        plan = dict(reserved_simulation_identities=[identity], config_patch=dict(scheduled_hypotheses=[
+            dict(bound_expression='rank(close)', settings=settings, ignored='untrusted')]))
+        self.assertEqual(_correction_inputs(plan, {identity: 'expression'}), [
+            dict(simulation_identity=identity, category='expression', expression='rank(close)', settings=settings)])
+        with self.assertRaises(ValueError):
+            _correction_inputs(plan, {'a'*64: 'expression'})
+        with self.assertRaises(ValueError):
+            _correction_inputs(plan, {identity: 'untrusted text'})
+
+    def test_only_definitive_structured_single_rejection_is_terminal(self):
+        from types import SimpleNamespace
+        from wqb.submission_attempts import platform_validation_rejection, terminal_submission_event
+
+        for status, headers, body, category in [
+            (400, {}, {'regular': ['invalid operator']}, 'expression'),
+            (400, {}, {'settings': {'region': ['unavailable']}}, 'scope'),
+            (400, {}, {'settings': {'decay': ['invalid']}}, 'settings'),
+            (429, {}, {'regular': ['error']}, None),
+            (400, {'Location': '/simulations/abc'}, {'regular': ['error']}, None),
+            (400, {}, {'message': 'unspecified'}, None),
+        ]:
+            with self.subTest(status=status, body=body):
+                error = SimpleNamespace(response=SimpleNamespace(
+                    status_code=status, headers=headers, json=lambda: body))
+                self.assertEqual(platform_validation_rejection(error), category)
+                row = dict(event='SUBMISSION_REJECTED', platform_validation=category)
+                self.assertEqual(terminal_submission_event(row), category is not None)
+                row['event'] = 'SUBMISSION_STARTED'
+                self.assertFalse(terminal_submission_event(row))
+
     def fixture(self, root):
         """Input: temporary root Path. Output: failed task/group/source/claims fixture."""
         from wqb.cli import simulation_identity_hash

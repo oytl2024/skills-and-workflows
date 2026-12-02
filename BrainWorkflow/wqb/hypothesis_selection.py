@@ -426,6 +426,10 @@ def select_hypothesis_batch(snapshot: dict, candidates: list[dict], maximum: int
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get('selected_scope'), dict):
         raise ValueError('missing frozen selected_scope')
     context = validate_operational_resource_context(snapshot)
+    policy = snapshot.get('research_policy', {})
+    live_tree = (type(policy.get('live_mcp_version')) is int and policy['live_mcp_version'] == 1
+                 and type(policy.get('preplanned_tree_version')) is int
+                 and policy['preplanned_tree_version'] == 1)
     for key in ('template_rows', 'data_ledger_rows', 'operator_rows'):
         if not isinstance(snapshot.get(key), list) or any(not isinstance(row, dict) for row in snapshot[key]):
             raise ValueError(f'missing or invalid frozen {key}')
@@ -441,10 +445,11 @@ def select_hypothesis_batch(snapshot: dict, candidates: list[dict], maximum: int
             if isinstance(identifier, str) and counts[identifier] != 1:
                 raise ValueError('duplicate candidate_id')
             identity, features, calls = _validate_candidate(snapshot, candidate, operational_context=context)
-            check = precheck_expression(candidate['bound_expression'], 'scout')
-            if not check.ok:
-                reasons[index].update(code='scout_complexity', detail='; '.join(check.reasons))
-                continue
+            if not live_tree:
+                check = precheck_expression(candidate['bound_expression'], 'scout')
+                if not check.ok:
+                    reasons[index].update(code='scout_complexity', detail='; '.join(check.reasons))
+                    continue
             eligible.append(dict(index=index, candidate=candidate, identity=identity, features=features, calls=calls))
         except (ValueError, TypeError, KeyError, AttributeError, SyntaxError, RecursionError) as exc:
             reasons[index].update(code='invalid_candidate', detail=str(exc))

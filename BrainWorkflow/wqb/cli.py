@@ -2719,9 +2719,10 @@ def candidate_row_from_summary(alpha_id: str, item: dict[str, Any], summary: Any
 
 def submitted_or_terminal_hashes(recorder: RunRecorder) -> set[str]:
     """Input: run recorder. Output: expression hashes set. Find planned items already sent or terminal."""
+    from wqb.submission_attempts import terminal_submission_event
     hashes: set[str] = set()
     for record in recorder.read_jsonl("simulation_events.jsonl"):
-        if record.get("event") in {"SUBMITTED", "CHECKED", "ERROR"} and record.get("expression_hash"):
+        if terminal_submission_event(record) and record.get("expression_hash"):
             hashes.add(str(record["expression_hash"]))
     for record in recorder.read_jsonl("all_alphas.jsonl"):
         if record.get("expression_hash"):
@@ -2954,7 +2955,10 @@ def submit_candidate_payloads(
             raise
         except requests.exceptions.RequestException as err:
             if definitive_submission_rejection(err):
-                finish_submission_attempt(recorder, [item], attempt_id, "SUBMISSION_REJECTED")
+                from wqb.submission_attempts import platform_validation_rejection
+                category = platform_validation_rejection(err) if item.get('ai_plan_receipt') else None
+                finish_submission_attempt(recorder, [item], attempt_id, "SUBMISSION_REJECTED",
+                    **({'platform_validation': category} if category else {}))
             record_recoverable_network_error(recorder, f"{stage_prefix}_submit", err, item)
             if is_http_status_error(err, 429):
                 record_rate_limit(

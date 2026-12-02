@@ -97,6 +97,27 @@ def write_source_metadata(
 
 
 class SourceBridgeTests(unittest.TestCase):
+    def test_settled_platform_rejection_is_feedback_not_script_fault(self):
+        from wqb.source_bridge import _decision_for_source
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            identity = 'a' * 64
+            item = dict(expression_hash=identity, expression='rank(x)')
+            (source / 'planned_candidates.jsonl').write_text(json.dumps(item)+'\n', encoding='utf-8')
+            events = source / 'simulation_events.jsonl'
+            start = dict(item, event='SUBMISSION_STARTED', attempt_id='attempt')
+            reject = dict(item, event='SUBMISSION_REJECTED', attempt_id='attempt',
+                          platform_validation='expression')
+            events.write_text(json.dumps(start)+'\n'+json.dumps(reject)+'\n', encoding='utf-8')
+            decision = _decision_for_source(source, '2026-12-02T00:00:00Z', require_complete_batch=True)
+            self.assertEqual(decision.action, 'platform_validation_rejected')
+            self.assertEqual(decision.metadata['rejections'], {identity: 'expression'})
+            with events.open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps(dict(start, expression_hash='b'*64, attempt_id='other'))+'\n')
+            self.assertEqual(_decision_for_source(source, '2026-12-02T00:00:00Z',
+                require_complete_batch=True).action, 'maintenance_blocker')
+
     def test_strict_tree_recovers_pending_checks_even_when_another_candidate_exists(self):
         """Input: complete mixed checked batch with one candidate and pending checks. Output: recover pending identities first."""
         from wqb.source_bridge import _decision_for_source

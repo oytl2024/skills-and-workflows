@@ -86,6 +86,21 @@ it again when totaling tokens. Raw event streams are not persisted by the
 planning worker. This is planner usage, not API requests, research output
 quality, or a historical estimate for runs predating the receipt.
 
+## Platform Validation Feedback
+
+A definitive structured single-simulation HTTP 400 without a progress address
+is recorded against the original identity. It does not authorize resubmitting
+that identity. Batch fallback, pending submissions and cooldown remain distinct.
+After settlement, expression or local-setting rejection can route to an
+already-frozen fallback; the rejected arm contributes no measured signal or
+incumbent. Scope rejection cannot change region, delay or universe. Without an
+executable alternative, record platform feedback separately from script faults.
+This does not yet launch an additional model planner.
+
+Frozen live MCP preplanned trees use their verified expression/binding contract
+instead of the legacy Scout heuristic depth cap. Pair completeness, dedup and
+authority checks remain mandatory.
+
 ## Skill Maintenance
 
 The existing Compile knowledge action (or python -m wqb.cli compile-knowledge

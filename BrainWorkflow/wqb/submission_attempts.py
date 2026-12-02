@@ -6,6 +6,32 @@ from typing import Any
 from uuid import uuid4
 
 
+def platform_validation_rejection(error: Exception) -> str | None:
+    """Input: single-simulation HTTP error. Output: allowlisted rejection category or None."""
+    response = getattr(error, 'response', None)
+    if getattr(response, 'status_code', None) != 400 or response.headers.get('Location'):
+        return None
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(body, dict):
+        return None
+    settings = body.get('settings')
+    if isinstance(settings, dict) and settings:
+        if any(settings.get(key) for key in ('region', 'delay', 'universe', 'instrumentType')):
+            return 'scope'
+        return 'settings'
+    return 'expression' if body.get('regular') else None
+
+
+def terminal_submission_event(event: dict) -> bool:
+    """Input: durable submission event dict. Output: bool; do not replay resolved identities."""
+    kind = event.get('event')
+    return kind in ('SUBMITTED', 'CHECKED', 'ERROR') or (
+        kind == 'SUBMISSION_REJECTED' and event.get('platform_validation') in ('scope', 'settings', 'expression'))
+
+
 def start_submission_attempt(recorder: Any, items: list[dict[str, Any]], stage: str) -> str:
     """Input: recorder, candidate rows and stage. Output: attempt ID. Persist intent before the platform POST."""
     attempt_id = uuid4().hex

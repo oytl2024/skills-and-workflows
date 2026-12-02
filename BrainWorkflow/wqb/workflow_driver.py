@@ -381,7 +381,7 @@ def run_workflow_driver(
                     update_runtime_status(run, recovery_attempts=used + 1, recovery_rate_limit_source=source)
                 sleep_func(WAIT_SLICE_SECONDS)
                 continue
-            if action in {"maintenance-blocker", "readiness-blocked", "enable-live-api-required", "source-batch-runner-missing",
+            if action in {"maintenance-blocker", "platform-validation-rejected", "readiness-blocked", "enable-live-api-required", "source-batch-runner-missing",
                           "research-loop-blocked", "research-mission-authority-required"} or result.get("status") == "failed":
                 runtime_status, reason = "blocked", action or "stage_failed"
                 if action == 'research-loop-blocked' and result.get('pause_reason') in RESOURCE_ACTIONS:
@@ -393,7 +393,7 @@ def run_workflow_driver(
             if no_progress >= int(config.get("runtime_no_progress_limit", DEFAULT_NO_PROGRESS_LIMIT)):
                 runtime_status, reason = "blocked", "no_progress_detected"
                 break
-        if runtime_status == "blocked" and reason not in {*RESOURCE_ACTIONS, "maintenance_confirmation_required"}:
+        if runtime_status == "blocked" and reason not in {*RESOURCE_ACTIONS, "maintenance_confirmation_required", "platform-validation-rejected"}:
             blocker = classify_blocker({**result, "next_action": reason})
             case = ensure_recovery_case(run, blocker, now_func())
             case = advance_scripted_recovery(run, case, config, now_func())

@@ -129,6 +129,19 @@ def candidate_for(snapshot, identifier, *, mechanism=None, skeleton=None, window
 
 
 class HypothesisSelectionTests(unittest.TestCase):
+    def test_live_frozen_tree_does_not_apply_legacy_complexity_heuristic(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from wqb.hypothesis_selection import select_hypothesis_batch
+
+        snapshot = selection_fixture()
+        candidate = candidate_for(snapshot, 'a')
+        with patch('wqb.hypothesis_selection.precheck_expression',
+                   return_value=SimpleNamespace(ok=False, reasons=['nesting_depth 4 exceeds 3'])):
+            self.assertFalse(select_hypothesis_batch(snapshot, [candidate], 1)['selected'])
+            snapshot['research_policy'] = dict(live_mcp_version=1, preplanned_tree_version=1)
+            self.assertEqual(select_hypothesis_batch(snapshot, [candidate], 1)['selected'], [candidate])
+
     def test_operational_validator_is_available_and_legacy_remains_default(self):
         from wqb import hypothesis_selection as selection
         self.assertTrue(callable(getattr(selection, 'validate_operational_resource_context', None)))

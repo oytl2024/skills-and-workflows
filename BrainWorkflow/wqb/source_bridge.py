@@ -470,6 +470,7 @@ def _source_is_compatible(source: Path, expected: dict[str, Any]) -> bool:
 
 def _planned_candidate_state(source: Path) -> tuple[bool, bool]:
     """Input: source run directory. Output: has-planned and has-unresolved flags. Subtract submitted or terminal identities."""
+    from wqb.submission_attempts import terminal_submission_event
     planned_rows = _read_jsonl(source / "planned_candidates.jsonl")
     planned_hashes = {
         str(row.get("expression_hash", "")).strip()
@@ -480,7 +481,7 @@ def _planned_candidate_state(source: Path) -> tuple[bool, bool]:
     completed_hashes = {
         str(row.get("expression_hash", "")).strip()
         for row in _read_jsonl(source / "simulation_events.jsonl")
-        if str(row.get("event", "")).upper() in {"SUBMITTED", "CHECKED", "ERROR"}
+        if terminal_submission_event(row)
         and str(row.get("expression_hash", "")).strip()
     }
     return bool(planned_rows), bool(planned_hashes - completed_hashes)
@@ -577,7 +578,8 @@ def _pending_checks_decision(source: Path, now: str) -> SourceBridgeDecision:
 def _decision_for_source(source: Path, now: str, *, require_complete_batch: bool = False) -> SourceBridgeDecision | None:
     """Input: one compatible source and timestamp. Output: recovery decision or none. Classify durable source evidence."""
     events_path = source / "simulation_events.jsonl"
-    uncertain = uncertain_submission_hashes(_read_jsonl(events_path))
+    events = _read_jsonl(events_path)
+    uncertain = uncertain_submission_hashes(events)
     if uncertain:
         return SourceBridgeDecision(
             "maintenance_blocker", "uncertain simulation submission requires platform reconciliation",
@@ -586,6 +588,7 @@ def _decision_for_source(source: Path, now: str, *, require_complete_batch: bool
         )
     candidate_path = source / "candidates.csv"
     complete = not _has_in_flight_simulation(events_path) and not _planned_candidate_state(source)[1]
+    rejections = _settled_platform_rejections(source, events) if require_complete_batch and complete else {}
     can_import = not require_complete_batch or complete
     outcome = None
     if require_complete_batch and complete:
@@ -595,7 +598,7 @@ def _decision_for_source(source: Path, now: str, *, require_complete_batch: bool
             outcome = {"outcome": "missing_results"}
         if outcome['outcome'] == 'pending_review':
             can_import = False
-    if _candidate_file_valid(source) and can_import:
+    if _candidate_file_valid(source) and can_import and not rejections:
         return SourceBridgeDecision(
             "import_existing",
             "valid source candidates found",
@@ -620,7 +623,7 @@ def _decision_for_source(source: Path, now: str, *, require_complete_batch: bool
     _, unresolved = _planned_candidate_state(source)
     if (outcome["outcome"] in {"repairable_signal", "qualified", "no_signal"}
             and not _has_in_flight_simulation(events_path)
-            and (outcome["outcome"] != "no_signal" or not unresolved) and can_import):
+            and (outcome["outcome"] != "no_signal" or not unresolved) and can_import and not rejections):
         return SourceBridgeDecision(
             "import_research_outcome", "checked source research ready for triage",
             source.name, str(source), [str(source / "all_alphas.jsonl")],
@@ -663,6 +666,10 @@ def _decision_for_source(source: Path, now: str, *, require_complete_batch: bool
         )
     if require_complete_batch and complete and outcome['outcome'] == 'pending_review':
         return _pending_checks_decision(source, now)
+    if rejections:
+        return SourceBridgeDecision(
+            'platform_validation_rejected', 'platform rejected a frozen experiment',
+            source.name, str(source), [str(events_path)], {'rejections': rejections})
     planned_path = source / "planned_candidates.jsonl"
     has_planned, has_unresolved = _planned_candidate_state(source)
     if has_unresolved:
@@ -692,6 +699,27 @@ def _decision_for_source(source: Path, now: str, *, require_complete_batch: bool
             [str(planned_path), str(events_path)],
         )
     return None
+
+
+def _settled_platform_rejections(source: Path, events: list[dict]) -> dict:
+    """Input: source Path and durable events. Output: planned rejected identities and categories."""
+    from wqb.submission_attempts import terminal_submission_event
+    planned = {row.get('expression_hash') for row in _read_jsonl(source / 'planned_candidates.jsonl')}
+    started, rejected, accepted = set(), {}, set()
+    for event in events:
+        identity, attempt = event.get('expression_hash'), event.get('attempt_id')
+        if not isinstance(identity, str) or identity not in planned:
+            continue
+        kind = event.get('event')
+        if kind in ('SUBMITTED', 'CHECKED'):
+            accepted.add(identity)
+        if not isinstance(attempt, str) or not attempt:
+            continue
+        if kind == 'SUBMISSION_STARTED':
+            started.add((attempt, identity))
+        elif kind == 'SUBMISSION_REJECTED' and (attempt, identity) in started and terminal_submission_event(event):
+            rejected[identity] = event['platform_validation']
+    return {identity: category for identity, category in sorted(rejected.items()) if identity not in accepted}
 
 
 def _bind_decision(

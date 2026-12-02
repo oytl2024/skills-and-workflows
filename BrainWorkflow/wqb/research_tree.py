@@ -393,6 +393,25 @@ def _global_excluded(run: Path, snapshot: dict) -> set:
     return excluded
 
 
+def _platform_alternative(node: dict, route: dict, rows: list[dict]) -> dict | None:
+    """Input: frozen node, normal route and owned evidence. Output: explicit rejection route or None."""
+    rejected = {_row_identity(row): row['platform_validation'] for row in rows
+                if row.get('status') == 'platform_rejected'
+                and row.get('platform_validation') in ('expression', 'settings', 'scope')}
+    blocked = {arm: rejected[expected['simulation_identity']] for arm, expected in node['expected'].items()
+               if expected['simulation_identity'] in rejected}
+    if not blocked:
+        return None
+    children = list(node['fallback']) if 'scope' not in blocked.values() else []
+    return {**route, 'status': 'branched' if children else 'platform_rejected',
+            'branch_kind': 'platform_fallback' if children else 'none',
+            'selected_node_ids': children, 'selected_arm_ids': [], 'selected_simulation_identities': [],
+            'confirmation_simulation_identities': [],
+            'arm_states': {**route['arm_states'], **dict.fromkeys(blocked, 'platform_rejected')},
+            'reasons': [dict(code='platform_validation', path=arm, message=category)
+                        for arm, category in sorted(blocked.items())]}
+
+
 def _advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
     """Input: run Path, incremental existing checked rows, maximum int. Output: durable bounded candidate plan dict."""
     if type(maximum) is not int or maximum < 0:
@@ -414,6 +433,13 @@ def _advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
         for node_id in selected:
             node = nodes[node_id]
             route = route_pair(node, measurements)
+            alternative = _platform_alternative(node, route, rows)
+            if alternative is not None:
+                routes[node_id] = alternative
+                comparisons[node_id] = dict(outcome='inconclusive', incumbent=None,
+                                            reasons=['platform_rejected_arm'])
+                selected.extend(key for key in alternative['selected_node_ids'] if key not in selected)
+                continue
             routes[node_id] = route
             comparisons[node_id] = _comparison(node, rows, route, snapshot)
             for ref, comparison in _reverse_comparisons(node, rows, route, snapshot, attachment['resources']).items():
@@ -517,7 +543,8 @@ def _advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
             codes = {wait['code'] for wait in result['waits']}
             status = ('recover' if codes - {'insufficient_pair_budget'} else 'budget_wait' if codes else
                       'inconclusive' if 'inconclusive' in statuses else 'recover' if 'recover' in statuses else
-                      'waiting' if 'waiting' in statuses else 'finished')
+                      'waiting' if 'waiting' in statuses else
+                      'platform_rejected' if 'platform_rejected' in statuses else 'finished')
             return result | dict(status=status)
         result.update(status='ready')
         patch = dict(hypothesis_binding_version=2, hypothesis_execution_kind='paired_scout', scheduled_template=None,

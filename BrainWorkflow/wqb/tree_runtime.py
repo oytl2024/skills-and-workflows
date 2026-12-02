@@ -145,6 +145,26 @@ def verify_tree_results(run: Path) -> dict:
     return tree
 
 
+def _correction_inputs(plan: dict, rejections: dict) -> list[dict]:
+    """Input: verified plan/rejection map. Output: exact frozen experiments for correction."""
+    from wqb.cli import simulation_identity_hash
+
+    reserved = set(plan['reserved_simulation_identities'])
+    if len(rejections) > MAXIMUM or not rejections.keys() <= reserved:
+        raise ValueError('platform rejection outside consumed plan')
+    candidates = {}
+    for row in plan['config_patch']['scheduled_hypotheses']:
+        expression, settings = row['bound_expression'], row['settings']
+        identity = simulation_identity_hash(expression, settings)
+        candidates[identity] = {'expression': expression, 'settings': deepcopy(settings)}
+    result = []
+    for identity, category in sorted(rejections.items()):
+        if category not in ('expression', 'settings', 'scope') or identity not in candidates:
+            raise ValueError('invalid platform correction identity or category')
+        result.append(dict(simulation_identity=identity, category=category, **candidates[identity]))
+    return result
+
+
 def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = False,
                   source_batch_runner=None, complete_in_flight_runner=None, retry_planned_runner=None) -> dict:
     """Input: owning Path/config/time, authority bool/existing runners. Output: next-action/tree dict.
@@ -159,14 +179,21 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
             _boundary(run)
         except RuntimePaused as error:
             return dict(next_action='runtime-paused', message=str(error))
-        _load(run)
+        attachment, _ = _load(run)
         sources = _sources(run)
         _collect(run, sources)
+        platform_feedback = []
         # Reconcile an existing source before funding further branches; a single
         # early candidate never means the entire pair/batch has completed.
-        for source, _ in sources:
+        for source, plan in sources:
             decision = _decision_for_source(source, now, require_complete_batch=True)
             if decision is None or decision.action in {'import_existing', 'import_research_outcome'}:
+                continue
+            if decision.action == 'platform_validation_rejected':
+                from wqb.research_tree import _verify_plan
+                _verify_plan(run, attachment, plan)
+                inputs = _correction_inputs(plan, decision.metadata['rejections'])
+                platform_feedback.append({**decision.to_dict(), 'correction_inputs': inputs})
                 continue
             action = decision.action
             if action in {'rate_limit_wait', 'maintenance_blocker'}:
@@ -208,10 +235,17 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
         # Check recovery may replace pending observations. Only terminal source
         # batches enter immutable tree decisions, never their intermediate checks.
         rows = _collect(run, sources)
-        tree = advance_tree(run, rows, MAXIMUM)
+        rejected = [{'status': 'platform_rejected', 'platform_validation': item['category'],
+                     'expression_hash': item['simulation_identity']}
+                    for source in platform_feedback for item in source['correction_inputs']]
+        if any(row['platform_validation'] == 'scope' for row in rejected):
+            return dict(next_action='platform-validation-rejected', platform_feedback=platform_feedback)
+        tree = advance_tree(run, rows + rejected, MAXIMUM)
         if tree['status'] == 'stopped':
             return dict(next_action='runtime-paused', tree=tree)
         if tree['status'] == 'finished':
+            if not rows and platform_feedback:
+                return dict(next_action='platform-validation-rejected', platform_feedback=platform_feedback, tree=tree)
             _boundary(run)
             _publish(run, tree, rows, sources, now)
             return dict(next_action='workflow-auto-continue', tree=tree, tree_complete=True)
@@ -226,6 +260,8 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
                     daily_simulation_budget=budget))
                 return dict(next_action='daily-budget-wait', tree=tree, daily_simulation_budget=budget,
                             required_pair_count=needed)
+            if platform_feedback and tree['status'] != 'waiting':
+                return dict(next_action='platform-validation-rejected', platform_feedback=platform_feedback, tree=tree)
             return dict(next_action='maintenance-blocker', tree=tree,
                         message='Tree evidence or original finite source authority requires reconciliation')
         if not enable_live_api:
