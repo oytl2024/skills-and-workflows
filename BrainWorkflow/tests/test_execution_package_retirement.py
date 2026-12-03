@@ -55,6 +55,8 @@ class ExecutionRetirementTests(unittest.TestCase):
                 sha256=benchmark_rulebook_digest(rules),
                 rules=[benchmark_rule_to_dict(row) for row in rules]))
         self.fixture.manifest['start_snapshot']['research_policy']['deterministic_repair'] = True
+        if getattr(self, 'simulate_successor', False):
+            self.fixture.manifest['start_snapshot']['platform_correction_model_attempts'] = 1
         self.package.enable()
         if getattr(self, 'simulate_repair', False):
             from tests.test_repair_search import search_fixture
@@ -75,13 +77,16 @@ class ExecutionRetirementTests(unittest.TestCase):
         self.fixture.tree['nodes'] = self.fixture.tree['nodes'][:1]
         self.fixture.tree['nodes'][0]['targets'] = dict(baseline=[], treatment=[])
         self.fixture.freeze()
+        if getattr(self, 'simulate_successor', False):
+            self.activate_successor_fixture()
         self.source = self.run.parent / 'exact-source'
 
         def execute(config, metadata):
             """Input: existing tree config/metadata dicts. Output: local measured source, no requests."""
             self.source.mkdir()
             sharpe, fitness = getattr(self, 'seed_metrics', (.1, .1))
-            rows = [self.fixture.checked(arm=arm, sharpe=sharpe, fitness=fitness,
+            pair = 'fallback' if getattr(self, 'simulate_successor', False) else 'root'
+            rows = [self.fixture.checked(name=pair, arm=arm, sharpe=sharpe, fitness=fitness,
                 failed=['LOW_SHARPE'], pending=[]) for arm in ('baseline', 'treatment')]
             (self.source / 'run_meta.jsonl').write_text(json.dumps(dict(
                 ai_plan_receipt=config['ai_plan_receipt'], research_round_id=config['research_round_id']))+'\n')
@@ -143,6 +148,55 @@ class ExecutionRetirementTests(unittest.TestCase):
                          'waiting_for_user' if getattr(self, 'leave_waiting', False) else 'completed', completed)
         if not hasattr(self, 'seed_metrics'):
             self.assertEqual(self.read('stages/scout_seed/seed_selection.json')['selected'], [])
+
+    def activate_successor_fixture(self):
+        """Input: original sealed fixture. Output: real rejection and activation with an offline replacement pair."""
+        from wqb.execution_package import (SUCCESSOR_PACKAGE_DIR, activate_successor_execution_package,
+            load_execution_package)
+
+        run = self.run
+        original = load_execution_package(run)
+        source = run.parent / 'rejected-source'
+
+        def reject(config, metadata):
+            """Input: dispatched original plan. Output: definitive rejection journal."""
+            source.mkdir()
+            (source / 'run_meta.jsonl').write_text(json.dumps(dict(ai_plan_receipt=config['ai_plan_receipt'],
+                research_round_id=metadata['tree_plan_id'])) + '\n', encoding='utf-8')
+            planned = [dict(expression_hash=identity) for identity in self.fixture.identities('root').values()]
+            events = []
+            for number, row in enumerate(planned):
+                events.extend([dict(row, event='SUBMISSION_STARTED', attempt_id=str(number)),
+                    dict(row, event='SUBMISSION_REJECTED', attempt_id=str(number), platform_validation='expression')])
+            for name, rows in [('planned_candidates.jsonl', planned), ('simulation_events.jsonl', events)]:
+                (source / name).write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+            return {'run_dir': str(source)}
+
+        tree_runtime.continue_tree(run, {}, NOW, enable_live_api=True, source_batch_runner=reject)
+        rejected = tree_runtime.continue_tree(run, {}, NOW)
+        self.assertEqual(rejected['next_action'], 'platform-validation-rejected')
+        tree = rejected['tree']
+        draft = {'status': 'completed', 'input_sha256': 'offline', 'result_sha256': 'offline'}
+        brief = dict(scope=self.fixture.scope, tree_digest=tree['tree_digest'], decision_id=tree['decision_id'],
+                     candidates=rejected['correction_candidates'])
+        _write(run / 'runtime/tree_correction_attempt.json', dict(status='draft_recorded', brief=brief, draft=draft))
+        package_dir = run / SUCCESSOR_PACKAGE_DIR / run.name
+        package_dir.mkdir(parents=True)
+        original_manifest = self.fixture.manifest
+        self.fixture.manifest = deepcopy(original_manifest)
+        self.fixture.manifest['start_snapshot'].pop('platform_correction_model_attempts')
+        self.fixture.manifest['correction_origin'] = dict(original_seal=original['seal']['content_sha256'],
+            tree_digest=tree['tree_digest'], decision_id=tree['decision_id'], receipt=draft)
+        self.fixture.tree['nodes'][0].update(pair_ref='fallback',
+            expected_simulation_identities=self.fixture.identities('fallback'))
+        self.fixture.run = self.package.run = package_dir
+        try:
+            self.package.enable()
+            self.fixture.freeze()
+        finally:
+            self.fixture.run = self.package.run = run
+            self.fixture.manifest = original_manifest
+        activate_successor_execution_package(run, NOW)
 
     def submitted(self, client, payload):
         """Input: fake client/submission dict. Output: fake progress URL; capture real runtime payload only."""
@@ -503,6 +557,32 @@ class ExecutionRetirementTests(unittest.TestCase):
         child = next(row for row in proof['summary']['checked_rows'] if row['alpha_id'] == 'child')
         self.assertEqual(set(child['pending']), {'SELF_CORRELATION', 'PROD_CORRELATION'})
         self.assertFalse(child['hard_pass'])
+
+
+class SuccessorCollectionTests(unittest.TestCase):
+    def test_terminal_proof_retires_both_revisions_and_preserves_rejected_evidence(self):
+        from wqb.execution_package import SUCCESSOR_PACKAGE_DIR, TREE_PATH
+        from wqb.execution_package_lifecycle import load_retired_summary, retire_execution_package
+        from wqb.execution_package_storage import load_archived_successor_tree
+
+        case = ExecutionRetirementTests()
+        case.simulate_successor = True
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        proof = case.proof()
+        self.assertTrue(proof['eligible'])
+        self.assertIn('execution_revision', proof['summary'])
+        rejected = case.run.parent / 'rejected-source/simulation_events.jsonl'
+        self.assertIn(str(rejected), {row['path'] for row in proof['evidence_refs']})
+        original_journal = rejected.read_bytes()
+        outcome = retire_execution_package(case.run, NOW)
+        self.assertEqual(outcome['status'], 'retired')
+        self.assertFalse((case.run / TREE_PATH).exists())
+        self.assertFalse((case.run / SUCCESSOR_PACKAGE_DIR / case.run.name / TREE_PATH).exists())
+        self.assertEqual(rejected.read_bytes(), original_journal)
+        attachment, _ = load_archived_successor_tree(case.run)
+        self.assertEqual(load_retired_summary(case.run)['tree_digest'], attachment['tree_digest'])
+        self.assertEqual(retire_execution_package(case.run, NOW)['removed_count'], 0)
 
 
 if __name__ == '__main__':

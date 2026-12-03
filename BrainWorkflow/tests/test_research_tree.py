@@ -295,6 +295,60 @@ class ResearchTreeTests(unittest.TestCase):
         retained = json.loads((self.run / 'runtime/tree_execution.json').read_text())['retained_expression_hashes']
         self.assertIn(self.identities('reverse')['treatment'], retained)
 
+    def test_rejected_reverse_confirmation_finishes_as_platform_rejection(self):
+        reverse = self.identities('reverse')
+        self.tree['nodes'][0]['reverse'] = {arm: dict(pair_ref='reverse', arm_id=arm,
+            simulation_identity=identity, interpretation='Frozen opposite response.', targets=[])
+            for arm, identity in reverse.items()}
+        self.freeze()
+        subject.execute_tree_round(self.run, lambda *_: {})
+        original = [self.checked(sharpe=-1), self.checked(arm='treatment', sharpe=-1)]
+        for row in original:
+            row['metrics']['returns'] = -.1
+        self.assertEqual(len(subject.execute_tree_round(self.run, lambda *_: {}, original)['candidates']), 2)
+        result = self.advance([dict(expression_hash=reverse['baseline'], status='platform_rejected',
+                                    platform_validation='expression'), self.checked('reverse', 'treatment')])
+        self.assertEqual(result['status'], 'platform_rejected', (result['routes'], result['waits']))
+        self.assertEqual(result['routes']['root']['reasons'][0]['path'], 'reverse:baseline')
+        self.assertFalse(result['candidates'])
+        self.assertFalse(result['accepted_incumbents'])
+
+    def test_successor_plans_do_not_read_or_overwrite_original_plan_directory(self):
+        from unittest.mock import patch
+
+        self.freeze()
+        original = self.advance()
+        attachment, snapshot = subject._load(self.run)
+        changed = deepcopy(attachment)
+        changed['tree_digest'] = 'successor-digest'
+        with patch('wqb.execution_package.load_active_execution_package', return_value=dict(
+                attachment=changed, snapshot=snapshot, manifest={'correction_origin': {}})):
+            successor = subject.advance_tree(self.run, [], 30, successor=True)
+            dispatched = subject.execute_tree_round(self.run, lambda config, _: {
+                'receipt': config['ai_plan_receipt']}, successor=True)
+            self.assertEqual(dispatched['executor_result']['receipt'], successor['config_patch']['ai_plan_receipt'])
+            self.assertNotIn('executor_result', subject.execute_tree_round(self.run, lambda *_:
+                self.fail('successor already handed off'), successor=True))
+        original_path = Path(original['config_patch']['ai_plan_receipt'])
+        successor_path = Path(successor['config_patch']['ai_plan_receipt'])
+        self.assertNotEqual(original_path.parent, successor_path.parent)
+        self.assertTrue(original_path.is_file())
+        self.assertTrue(successor_path.is_file())
+
+    def test_peer_dedup_includes_verified_successor_reservations(self):
+        from unittest.mock import patch
+
+        peer = self.run.parent / 'peer'
+        receipt = peer / subject.SUCCESSOR_PLANS / 'tree-plan-fixture.json'
+        _write(receipt, {'reserved_simulation_identities': ['successor-reserved']})
+        attachment = {'tree_digest': 'successor'}
+        with patch.object(subject, '_load', return_value=(attachment, {})) as load, \
+                patch.object(subject, '_verify_plan') as verify:
+            self.assertIn('successor-reserved', subject._global_excluded(self.run, {}))
+            load.assert_called_once_with(peer, successor=True)
+            verify.assert_called_once_with(peer, attachment,
+                {'reserved_simulation_identities': ['successor-reserved']}, successor=True)
+
     def test_stop_boundary_preserves_unsubmitted_plan_and_does_not_call_executor(self):
         self.freeze()
         plan = self.advance()

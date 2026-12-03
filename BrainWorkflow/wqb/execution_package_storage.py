@@ -15,6 +15,7 @@ from wqb.semantic_compilation import _safe
 
 
 ARCHIVE_INDEX = 'runtime/execution_package/payload_archive.json'
+REVISION_ARCHIVE_INDEX = 'runtime/execution_package/revision_archive.json'
 OBJECT_ROOT = 'runtime/execution_package/objects/'
 MAX_COMPRESSED_BYTES = MAX_LOCAL_INPUT_BYTES + 1024 * 1024
 MAX_ARCHIVED_INPUTS = 32
@@ -58,6 +59,16 @@ def _owner_seal(run: Path) -> tuple[dict, str]:
             or seal['content_sha256'] != _digest({k: v for k, v in seal.items() if k != 'content_sha256'})):
         raise ValueError('package archive owner changed')
     return seal, seal_hash
+
+
+def _object_owner(run: Path) -> Path:
+    """Input: checked package root. Output: same-lane object store root, short enough for Windows staging."""
+    from wqb.execution_package import SUCCESSOR_PACKAGE_DIR
+
+    outer = run.parents[2] if len(run.parents) > 2 else run
+    if run.name == outer.name and run == _safe(outer, SUCCESSOR_PACKAGE_DIR + '/' + outer.name):
+        return outer
+    return run
 
 
 def _inputs(seal: dict) -> dict:
@@ -118,7 +129,7 @@ def read_archived_input(run: Path, relative: str) -> bytes:
     if row is None:
         raise ValueError('requested input is not archived')
     try:
-        compressed = _bytes(run, row['object_path'], MAX_COMPRESSED_BYTES)
+        compressed = _bytes(_object_owner(run), row['object_path'], MAX_COMPRESSED_BYTES)
         if len(compressed) != row['gzip_bytes'] or _hash(compressed) != row['gzip_sha256']:
             raise ValueError('compressed package object changed')
         with gzip.GzipFile(fileobj=io.BytesIO(compressed), mode='rb') as stream:
@@ -149,7 +160,7 @@ def prepare_package_archive(run: Path) -> dict:
                 raise ValueError('package payload changed before archival preparation')
             compressed = gzip.compress(raw, mtime=0)
             object_path = OBJECT_ROOT + digest + '.json.gz'
-            _write_immutable_source(_safe(run, object_path), compressed)
+            _write_immutable_source(_safe(_object_owner(run), object_path), compressed)
             entries.append(dict(path=path, sha256=digest, size=len(raw), object_path=object_path,
                 gzip_sha256=_hash(compressed), gzip_bytes=len(compressed)))
         if load_execution_package(run)['seal'] != package['seal']:
@@ -160,3 +171,53 @@ def prepare_package_archive(run: Path) -> dict:
         for row in entries:
             read_archived_input(run, row['path'])
         return index
+
+
+def prepare_revision_archives(run: Path) -> dict:
+    """Input: owning lane with active successor. Output: archive lineage receipt, never collection authority."""
+    from wqb.execution_package import (SUCCESSOR_ACTIVATION_PATH, SUCCESSOR_PACKAGE_DIR,
+        load_active_execution_package)
+
+    run = _root(run)
+    activation, activation_hash = _read(run, SUCCESSOR_ACTIVATION_PATH)
+    successor = load_active_execution_package(run)
+    nested = _safe(run, SUCCESSOR_PACKAGE_DIR + '/' + run.name)
+    original_index = prepare_package_archive(run)
+    successor_index = prepare_package_archive(nested)
+    if (_read(run, SUCCESSOR_ACTIVATION_PATH)[1] != activation_hash
+            or load_active_execution_package(run)['seal']['content_sha256'] != activation['successor_seal']
+            or successor['seal']['content_sha256'] != activation['successor_seal']):
+        raise ValueError('execution revision changed while preparing archives')
+    receipt = dict(schema_version=1, run_id=run.name, activation_sha256=activation_hash,
+        original_archive=original_index['content_sha256'], successor_archive=successor_index['content_sha256'])
+    _store_immutable(run, REVISION_ARCHIVE_INDEX, receipt)
+    return receipt
+
+
+def load_archived_successor_tree(run: Path) -> tuple[dict, dict]:
+    """Input: owning lane. Output: archived tree and sealed snapshot for history only, even after collection."""
+    import json
+    from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH, SUCCESSOR_PACKAGE_DIR
+
+    run = _root(run)
+    nested = _safe(run, SUCCESSOR_PACKAGE_DIR + '/' + run.name)
+    receipt, _ = _read(run, REVISION_ARCHIVE_INDEX)
+    activation, activation_hash = _read(run, SUCCESSOR_ACTIVATION_PATH)
+    original_seal, _ = _owner_seal(run)
+    successor_seal, _ = _owner_seal(nested)
+    original = load_package_archive(run)
+    successor = load_package_archive(nested)
+    expected = dict(schema_version=1, run_id=run.name, activation_sha256=activation_hash,
+        original_archive=original['content_sha256'], successor_archive=successor['content_sha256'])
+    manifest, _ = _read(nested, 'run_manifest.json')
+    origin = manifest.get('correction_origin', {})
+    if (_digest(receipt) != _digest(expected) or activation.get('run_id') != run.name
+            or activation.get('original_seal') != original_seal['content_sha256']
+            or activation.get('successor_seal') != successor_seal['content_sha256']
+            or origin.get('original_seal') != activation['original_seal']
+            or origin.get('decision_id') != activation.get('original_decision_id')):
+        raise ValueError('successor revision archive lineage changed')
+    attachment = json.loads(read_archived_input(nested, TREE_PATH))
+    if attachment.get('manifest_sha256') != successor_seal['manifest_sha256']:
+        raise ValueError('archived successor tree owner differs')
+    return attachment, manifest['start_snapshot']

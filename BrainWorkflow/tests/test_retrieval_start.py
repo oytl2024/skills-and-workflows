@@ -3,12 +3,114 @@ from copy import deepcopy
 import hashlib
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests import test_preplanned_start as fixtures
 
 
 class RetrievalStartTests(unittest.TestCase):
+    def test_correction_worker_authenticates_owner_before_tool_read(self):
+        from pathlib import Path
+        from wqb.retrieval_research_planning import authenticated_design_task
+
+        owner = {'brief_sha256': 'original'}
+        task = dict(status='running', identity=dict(config=dict(retrieval_correction_owner=owner)))
+        with patch('wqb.retrieval_research_planning.read_design_task', return_value=task), \
+                patch('wqb.retrieval_research_planning._validate_generation'), \
+                patch('wqb.retrieval_research_planning._check_correction_owner',
+                      side_effect=InterruptedError('owning lane stopped')) as check:
+            with self.assertRaisesRegex(InterruptedError, 'lane stopped'):
+                authenticated_design_task(Path('task'))
+            check.assert_called_once_with(Path('task'), owner)
+
+    def test_correction_owner_rejects_copied_directory_and_closed_claim(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from wqb.retrieval_research_planning import CORRECTION_TASK_DIR, _check_correction_owner, _digest
+
+        with TemporaryDirectory() as temporary:
+            lane = Path(temporary)
+            directory = lane / CORRECTION_TASK_DIR
+            directory.mkdir(parents=True)
+            brief = {'decision_id': 'original'}
+            owner = dict(lane=str(lane), brief_sha256=_digest(brief))
+            claim = lane / 'runtime/tree_correction_attempt.json'
+            claim.write_text(json.dumps(dict(status='started', brief=brief)), encoding='utf-8')
+            with patch('wqb.research_tree._boundary') as boundary:
+                _check_correction_owner(directory, owner)
+                with self.assertRaisesRegex(ValueError, 'outside its owning lane'):
+                    _check_correction_owner(directory.with_name('copied'), owner)
+                claim.write_text(json.dumps(dict(status='draft_recorded', brief=brief)), encoding='utf-8')
+                with self.assertRaisesRegex(InterruptedError, 'not active'):
+                    _check_correction_owner(directory, owner)
+                boundary.assert_called_once_with(lane)
+
+    def test_correction_draft_read_rejects_changed_lineage_before_compilation(self):
+        from pathlib import Path
+        from wqb.retrieval_research_planning import _digest, read_platform_correction
+
+        scope = dict(region='EUR', universe='TOP2500', delay=1)
+        candidate = dict(category='expression', simulation_identity='a' * 64,
+            expression='rank(pulse)', settings=scope)
+        feedback = dict(scope=scope, tree_digest='tree', decision_id='decision', candidates=[candidate])
+        answer = {'summary': 'replacement'}
+        receipt = dict(status='completed', input_sha256='input', result_sha256=_digest(answer))
+        task = dict(status='completed', input_sha256='input', answer=answer, result=dict(receipt),
+            identity=dict(scope=scope, objective=dict(platform_correction={key: feedback[key]
+                for key in ('tree_digest', 'decision_id', 'candidates')}),
+                config=dict(correction_excluded_identities=['a' * 64])))
+        with patch('wqb.retrieval_research_planning.read_design_task', return_value=task), \
+                patch('wqb.retrieval_research_planning._resolve_answer', return_value={'answer': answer}) as compile_draft:
+            actual = read_platform_correction(Path('task'), feedback, receipt)
+            self.assertEqual(actual, {'answer': answer})
+            with self.assertRaisesRegex(ValueError, 'lineage'):
+                read_platform_correction(Path('task'), {**feedback, 'decision_id': 'other'}, receipt)
+            with self.assertRaisesRegex(ValueError, 'lineage'):
+                read_platform_correction(Path('task'), feedback, {**receipt, 'result_sha256': 'other'})
+            compile_draft.assert_called_once_with(task, answer)
+
+    def test_correction_reuses_bounded_retrieval_with_exact_scope(self):
+        from pathlib import Path
+        from wqb.retrieval_research_planning import prepare_platform_correction
+
+        scope = dict(instrument_type='EQUITY', region='EUR', universe='TOP2500', delay=1)
+        rejected = dict(category='expression', simulation_identity='a' * 64,
+            expression='rank(pulse)', settings=dict(region='EUR', universe='TOP2500', delay=1),
+            response_body='must not reach planner')
+        brief = dict(scope=scope, tree_digest='b' * 64, decision_id='c' * 64, candidates=[rejected])
+        directory = Path('uncreated-correction-task')
+        config = dict(retrieval_max_queries=1000, retrieval_max_validations=2, retrieval_max_returned_bytes=1000)
+        with patch('wqb.retrieval_research_planning._check_correction_owner'), \
+                patch('wqb.retrieval_research_planning.prepare_retrieval_design', return_value=dict(
+                status='completed', input_sha256='input', result_sha256='result', resources={'large': True})) as prepare:
+            actual = prepare_platform_correction(directory, Path('knowledge'), scope, dict(option_id='test'),
+                config, brief, model_runner=lambda _: {}, check_cancelled=lambda: None)
+            _, _, chosen_scope, objective, configured = prepare.call_args.args
+            self.assertEqual(chosen_scope, scope)
+            self.assertNotIn('response_body', objective['platform_correction']['candidates'][0])
+            self.assertEqual(configured['correction_excluded_identities'], ['a' * 64])
+            self.assertLess(configured['retrieval_max_queries'], 1000)
+            self.assertEqual(configured['retrieval_max_validations'], 2)
+            self.assertNotIn('resources', actual)
+            with self.assertRaisesRegex(ValueError, 'scope'):
+                prepare_platform_correction(directory, Path('knowledge'), {**scope, 'region': 'USA'}, {},
+                    config, brief, model_runner=lambda _: {}, check_cancelled=lambda: None)
+            prepare.assert_called_once()
+
+    def test_correction_excludes_compiled_identity_not_hypothesis_label(self):
+        from wqb.cli import simulation_identity_hash
+        from wqb.retrieval_research_planning import _check_correction_identities
+
+        settings = dict(region='EUR', universe='TOP2500', delay=1, decay=4)
+        rejected = simulation_identity_hash('rank(pulse)', settings)
+        arm = dict(binding=dict(bound_expression='rank(pulse)'), settings=settings)
+        receipts = [dict(compiled=dict(experiment=dict(arms=[arm])))]
+        _check_correction_identities({}, receipts)
+        with self.assertRaisesRegex(ValueError, 'platform_rejected_identity'):
+            _check_correction_identities(dict(correction_excluded_identities=[rejected]), receipts)
+        arm['settings'] = {**settings, 'decay': 8}
+        _check_correction_identities(dict(correction_excluded_identities=[rejected]), receipts)
+
     def test_expression_tool_plan_freezes_with_script_derived_identities(self):
         from wqb.preplanned_start import prepare_preplanned_start
         from wqb.retrieval_research_planning import query_design_task
@@ -17,7 +119,9 @@ class RetrievalStartTests(unittest.TestCase):
         config['parallel_workflows']=2
         config['expression_tool_version']=1
         config['research_policy']['expression_tool_version']=1
+        config['research_policy']['platform_correction_model_attempts']=1
         calls=[]
+        task_dirs=[]
         def model(directory,brief):
             from wqb.retrieval_research_planning import authenticated_design_task
             self.assertEqual(authenticated_design_task(directory)['brief'], brief,
@@ -26,7 +130,13 @@ class RetrievalStartTests(unittest.TestCase):
             source=self.fixture.resources[number]['field_rows'][0]
             node=dict(kind='field',dataset_id=source['dataset_id'],field_id=source['field_id'])
             compiled=query_design_task(directory,'compile',dict(expression=node))
+            task_dirs.append(directory)
             self.assertTrue(compiled['valid'],compiled)
+            self.assertNotIn('annotation_context', compiled)
+            traits=query_design_task(directory,'validate',dict(selection=[{
+                key: node[key] for key in ('dataset_id', 'field_id')}]))
+            self.assertTrue(traits['valid'],traits)
+            self.assertIn('annotation_context',traits)
             calls.append(compiled['expression'])
             answer=dict(summary='A hypothesis. A competing explanation.',selection=[],history_selection=[],
                 data_characteristics=[],designs=[dict(design_version=4,hypothesis='Multiple sentences.\nUnknown timing is not a rejection.',
@@ -39,16 +149,128 @@ class RetrievalStartTests(unittest.TestCase):
             checked=query_design_task(directory,'validate',dict(selection=[],answer=answer))
             self.assertTrue(checked['valid'],checked)
             return answer
-        result=prepare_preplanned_start(self.fixture.paths,self.fixture.option,self.fixture.authority,config,
+        authority = dict(self.fixture.authority, enable_live_api=True)
+        result=prepare_preplanned_start(self.fixture.paths,self.fixture.option,authority,config,
             model_runner=lambda _:self.fail('legacy model'),retrieval_model_runner=model)
         self.assertEqual(result['status'],'completed',result)
         self.assertTrue(calls)
         from wqb.execution_package import load_execution_context
         run=self.fixture.paths.run_root/result['group']['lanes'][0]['run_id']
+        manifest = json.loads((run / 'run_manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest['start_snapshot']['platform_correction_model_attempts'], 1)
         with patch('wqb.exploration_eligibility._validate_operational_exploration_sources',
                 side_effect=AssertionError('sealed execution must not reopen global knowledge')):
             frozen=load_execution_context(run)
         self.assertEqual(frozen['experiments'][0]['expression_tool_version'],1)
+        from wqb.execution_package import load_active_execution_package, load_execution_package
+        from wqb.retrieval_research_planning import read_design_task
+        from wqb.tree_runtime import continue_tree, verify_tree_results
+        from wqb.cli import simulation_identity_hash
+        original = load_execution_package(run)
+        recorded = read_design_task(task_dirs[0])
+        from wqb.research_group_driver import _lane_correction_planner
+        owner = _lane_correction_planner(self.fixture.paths, run, manifest, {'ai_executor': 'codex'})
+        with patch('wqb.research_tree._boundary'), \
+                patch('wqb.retrieval_research_planning.create_retrieval_model_runner', return_value=model), \
+                patch('wqb.retrieval_research_planning.prepare_platform_correction',
+                      return_value={'status': 'completed'}) as prepare_correction:
+            self.assertEqual(owner({'stub': True}), {'status': 'completed'})
+            self.assertEqual(prepare_correction.call_args.args[2], manifest['selected_scope'])
+            self.assertNotIn('retrieval_owner', prepare_correction.call_args.args[4])
+        alternative = deepcopy(recorded['answer'])
+        pair = alternative['designs'][0]
+        pair['baseline'] = dict(kind='binary', operator='*', left=pair['baseline'],
+                                right=dict(kind='literal', value=2))
+        pair['treatment']['right']['value'] = 3
+        model_answer = Mock(return_value=alternative)
+        scope = manifest['selected_scope']
+        period = original['snapshot']['measurement_period']
+        now = '2026-12-02T00:00:00Z'
+
+        def fake_transport(config, meta):
+            """Input: frozen plan and metadata. Output: local simulation journal, no network."""
+            source = run.parent / ('source-' + meta['tree_plan_id'][:10])
+            source.mkdir()
+            def save(name, rows):
+                (source / name).write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+            save('run_meta.jsonl', [dict(ai_plan_receipt=config['ai_plan_receipt'],
+                                       research_round_id=meta['tree_plan_id'])])
+            rows = [dict(expression=row['bound_expression'], settings=row['settings'],
+                         expression_hash=simulation_identity_hash(row['bound_expression'], row['settings']))
+                    for row in config['scheduled_hypotheses']]
+            save('planned_candidates.jsonl', rows)
+            if meta['tree_digest'] == original['attachment']['tree_digest']:
+                events = []
+                for index, row in enumerate(rows):
+                    events.extend([dict(row, event='SUBMISSION_STARTED', attempt_id=str(index)),
+                        dict(row, event='SUBMISSION_REJECTED', attempt_id=str(index), platform_validation='expression')])
+                save('simulation_events.jsonl', events)
+            else:
+                save('all_alphas.jsonl', [dict(row, status='CHECKED', alpha_id='corrected-' + str(index),
+                    metrics=dict(sharpe=0, fitness=0, returns=0, turnover=.2), hard_pass=False,
+                    failed=['LOW_SHARPE'], pending=[], scope=scope, test_period=period,
+                    measurement_period=period, measurement_scope='IS') for index, row in enumerate(rows)])
+                save('simulation_events.jsonl', [dict(row, event='CHECKED') for row in rows])
+            return dict(run_dir=str(source))
+
+        transport = Mock(side_effect=fake_transport)
+        from wqb.research_group_driver import initialize_group_runtime, start_group_workers
+        group = initialize_group_runtime(self.fixture.paths, result['group'])
+        start_group_workers(self.fixture.paths, group, expected_revision=group['request_revision'],
+                            config={}, spawn_runner=Mock(return_value=Mock(pid=123)))
+        with patch('wqb.retrieval_research_planning.create_retrieval_model_runner', return_value=model_answer):
+            transitions = [continue_tree(run, config, now, enable_live_api=True,
+                source_batch_runner=transport, correction_planner=owner) for _ in range(4)]
+            self.assertIn('correction_activation', transitions[1], transitions[1].get('correction_attempt'))
+            self.assertTrue(transitions[3].get('tree_complete'), transitions[3]['next_action'])
+            successor = load_active_execution_package(run)
+            self.assertEqual(verify_tree_results(run)['tree_digest'], successor['attachment']['tree_digest'])
+        model_answer.assert_called_once()
+        self.assertEqual(transport.call_count, 2)
+        self.assertNotEqual(successor['attachment']['tree_digest'], original['attachment']['tree_digest'])
+        self.assertEqual(load_execution_package(run), original)
+        from wqb.execution_package_storage import load_archived_successor_tree, prepare_revision_archives, read_archived_input
+        from wqb.cli import _live_gate_kwargs
+        from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH, SUCCESSOR_PACKAGE_DIR, TREE_PATH
+        from wqb.repair_search import _frozen_policy
+        archive = prepare_revision_archives(run)
+        self.assertEqual(prepare_revision_archives(run), archive)
+        self.assertEqual(json.loads(read_archived_input(run, TREE_PATH)), original['attachment'])
+        replacement = run / SUCCESSOR_PACKAGE_DIR / run.name
+        self.assertEqual(json.loads(read_archived_input(replacement, TREE_PATH)), successor['attachment'])
+        from wqb.execution_retirement import _closed_original_sources, _tree
+        refs = {}
+        _closed_original_sources(run, original, transitions[1]['correction_activation'], refs)
+        projection, decision, observations = _tree(run, successor, refs, successor=True)
+        self.assertEqual(decision['tree_digest'], projection['tree_digest'])
+        self.assertEqual(len(observations), 2)
+        self.assertTrue(any('tree-plan-' in name and 'cp' in name for name in refs))
+        path = replacement / TREE_PATH
+        from wqb.execution_package_lifecycle import RETIRED_RECEIPT
+        from wqb.research_tree import _global_excluded
+        sibling = run.parent / result['group']['lanes'][1]['run_id']
+        marker = run / RETIRED_RECEIPT
+        marker.write_text('{}', encoding='utf-8')
+        with patch('wqb.execution_package.load_active_execution_package', side_effect=AssertionError('archive only')):
+            exact = path.read_bytes()
+            path.unlink()
+            try:
+                self.assertEqual(load_archived_successor_tree(run), (successor['attachment'], successor['snapshot']))
+                with patch('wqb.execution_package_lifecycle.load_retired_summary'):
+                    excluded = _global_excluded(sibling, {})
+                self.assertTrue(set(successor['attachment']['execution_simulation_identities']) <= excluded)
+            finally:
+                path.write_bytes(exact)
+                marker.unlink()
+        live_config = dict(active_workflow_run_dir=str(run), knowledge_root=manifest['knowledge_root'],
+                           **{key: scope[key] for key in ('region', 'universe', 'delay')})
+        gate = _live_gate_kwargs(live_config, run)
+        self.assertEqual(gate['start_snapshot'], successor['snapshot'])
+        self.assertEqual(gate['execution_run_dir'], run / SUCCESSOR_PACKAGE_DIR / run.name)
+        _, digest = _frozen_policy(run)
+        self.assertEqual(digest, successor['seal']['manifest_sha256'])
+        activation_bytes = (run / SUCCESSOR_ACTIVATION_PATH).read_bytes()
+        (run / SUCCESSOR_ACTIVATION_PATH).unlink()
         from wqb.repair_search import prepare_persisted_search,verify_persisted_search
         from wqb.cli import simulation_identity_hash
         arm=frozen['experiments'][0]['arms'][1]
@@ -59,6 +281,22 @@ class RetrievalStartTests(unittest.TestCase):
         self.assertTrue(plan['variants'],plan)
         self.assertEqual(plan['decision']['edit'],'transform')
         self.assertEqual(verify_persisted_search(run,plan),plan)
+        (run / SUCCESSOR_ACTIVATION_PATH).write_bytes(activation_bytes)
+        from wqb.execution_package_lifecycle import load_retired_summary, retire_execution_package
+        from wqb.execution_package_storage import _owner_seal
+        proof = dict(eligible=True, run_id=run.name, seal={'sha256': _owner_seal(run)[1]}, summary=dict(
+            run_id=run.name, authority={key: original['seal'][key] for key in ('manifest_sha256', 'snapshot_sha256')},
+            authority_changed=False, grants_final_submission_authority=False,
+            execution_revision={'activation': json.loads(activation_bytes)}))
+        with patch('wqb.execution_retirement.terminal_retirement_proof', return_value=proof), \
+                patch('wqb.console_api._lane', return_value={}):
+            collected = retire_execution_package(run, now)
+            self.assertEqual(retire_execution_package(run, now)['removed_count'], 0)
+        self.assertEqual(collected['status'], 'retired')
+        self.assertFalse(path.exists())
+        self.assertFalse((run / TREE_PATH).exists())
+        self.assertFalse(load_retired_summary(run)['authority_changed'])
+        self.assertTrue(set(successor['attachment']['execution_simulation_identities']) <= _global_excluded(sibling, {}))
 
     def test_contract_bootstrap_is_separate_from_knowledge_sources(self):
         from wqb.preplanned_start import prepare_preplanned_start

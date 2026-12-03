@@ -52,6 +52,8 @@ MAXIMUM = 30
 LOCK_SECONDS = 5.0
 LOCK_POLL_SECONDS = .05
 ATTACHMENT = 'runtime/experiment_tree.json'
+ORIGINAL_PLANS = 'runtime/research_plans'
+SUCCESSOR_PLANS = 'runtime/cp'
 
 
 def _digest(value: object) -> str:
@@ -157,9 +159,15 @@ def freeze_tree(run: Path, proposed_tree: dict, resources: dict) -> dict:
     return deepcopy(attachment)
 
 
-def _load(run: Path) -> tuple[dict, dict]:
+def _load(run: Path, *, successor: bool = False) -> tuple[dict, dict]:
     """Input: owning run Path. Output: authenticated attachment/snapshot tuple, never fresh planning."""
     from wqb.execution_package import package_enabled, load_execution_package
+    if successor:
+        from wqb.execution_package import load_active_execution_package
+        package = load_active_execution_package(run)
+        if 'correction_origin' not in package['manifest']:
+            raise ValueError('successor execution package is not active')
+        return package['attachment'], package['snapshot']
     manifest = _read(run, 'run_manifest.json')
     if package_enabled(manifest.get('start_snapshot', {})):
         package = load_execution_package(run)
@@ -203,12 +211,12 @@ def _row_identity(row: dict) -> str | None:
     return row.get('expression_hash', row.get('simulation_identity'))
 
 
-def _evidence(run: Path, attachment: dict, incoming: list[dict]) -> tuple[list, list]:
+def _evidence(run: Path, attachment: dict, incoming: list[dict], *, successor: bool = False) -> tuple[list, list]:
     """Input: run/frozen attachment/incremental rows. Output: durable raw evidence and existing plans lists."""
     if (type(incoming) is not list or len(incoming) > MAX_MEASUREMENTS or
             any(type(row) is not dict for row in incoming)):
         raise ValueError('checked_rows must be an object list')
-    directory = _safe(run, 'runtime/research_plans')
+    directory = _safe(run, SUCCESSOR_PLANS if successor else ORIGINAL_PLANS)
     plans, rows = [], []
     if directory.exists():
         for path in sorted(directory.glob('tree-*.json')):
@@ -223,7 +231,7 @@ def _evidence(run: Path, attachment: dict, incoming: list[dict]) -> tuple[list, 
                     raise ValueError('tree decision evidence changed')
                 rows.extend(saved['checked_rows'])
             elif path.name.startswith('tree-plan-'):
-                _verify_plan(run, attachment, saved)
+                _verify_plan(run, attachment, saved, successor=successor)
                 plans.append(saved)
     known = set(attachment['execution_simulation_identities'])
     unique = {}
@@ -296,15 +304,20 @@ def _comparison(node: dict, rows: list, route: dict, snapshot: dict) -> dict:
     return compare_versions(parent, child, policy, frozen_node=node)
 
 
-def _verify_plan(run: Path, attachment: dict, plan: dict) -> None:
+def _verify_plan(run: Path, attachment: dict, plan: dict, *, successor: bool = False,
+                 archived_snapshot: dict | None = None) -> None:
     """Input: run/attachment/persisted receipt dict. Output: None; verify immutable logical reservation."""
     if (plan.get('plan_id') != _plan_id(plan) or plan.get('status') != 'ready' or
             ('consumption_audit' in plan and plan['consumption_audit'] != {'handed_off': True})):
         raise ValueError('persisted tree plan changed')
     patch = plan['config_patch']
-    sidecar = _safe(run, 'runtime/research_plans/tree-plan-' + plan['plan_id'] + '.experiments.json')
+    namespace = SUCCESSOR_PLANS if successor else ORIGINAL_PLANS
+    snapshot = archived_snapshot
+    if snapshot is None:
+        snapshot = _load(run, successor=True)[1] if successor else _read(run, 'run_manifest.json')['start_snapshot']
+    sidecar = _safe(run, namespace + '/tree-plan-' + plan['plan_id'] + '.experiments.json')
     if (plan['tree_digest'] != attachment['tree_digest'] or
-            patch['hypothesis_snapshot'] != _read(run, 'run_manifest.json')['start_snapshot'] or
+            patch['hypothesis_snapshot'] != snapshot or
             not sidecar.is_file() or hashlib.sha256(sidecar.read_bytes()).hexdigest() != plan['sidecar_sha256']):
         raise ValueError('tree plan sidecar/snapshot changed')
     expected = dict(schema_version=1, manifest_sha256=attachment['manifest_sha256'],
@@ -355,10 +368,11 @@ def _plan_id(plan: dict) -> str:
     return _digest(payload)
 
 
-def _project(run: Path, plan: dict) -> dict:
+def _project(run: Path, plan: dict, *, successor: bool = False) -> dict:
     """Input: owning run Path/stored logical plan. Output: existing executor config and metadata dict."""
     result = deepcopy(plan['result'])
-    receipt = _safe(run, 'runtime/research_plans/tree-plan-' + plan['plan_id'] + '.json')
+    namespace = SUCCESSOR_PLANS if successor else ORIGINAL_PLANS
+    receipt = _safe(run, namespace + '/tree-plan-' + plan['plan_id'] + '.json')
     patch = deepcopy(plan['config_patch'])
     patch.update(ai_plan_receipt=str(receipt), experiment_sidecar_path=str(receipt.with_suffix('.experiments.json')),
                  experiment_sidecar_sha256=plan['sidecar_sha256'], research_round_id=plan['plan_id'])
@@ -373,22 +387,33 @@ def _global_excluded(run: Path, snapshot: dict) -> set:
     for peer in run.parent.iterdir():
         if not peer.is_dir() or peer == run or peer.is_symlink() or peer.is_junction():
             continue
-        directory = _safe(peer, 'runtime/research_plans')
-        if directory.exists():
+        for namespace in (ORIGINAL_PLANS, SUCCESSOR_PLANS):
+            successor = namespace == SUCCESSOR_PLANS
+            directory = _safe(peer, namespace)
+            if not directory.exists():
+                continue
             attachment = None
+            archived_snapshot = None
             for path in directory.glob('tree-plan-*.json'):
                 if path.name.endswith('.experiments.json'):
                     continue
                 plan = _read(peer, path.relative_to(peer).as_posix())
                 if attachment is None:
                     from wqb.execution_package_lifecycle import RETIRED_RECEIPT, load_retired_summary
-                    if _safe(peer, RETIRED_RECEIPT).exists():
+                    if successor and _safe(peer, RETIRED_RECEIPT).exists():
+                        from wqb.execution_package_storage import load_archived_successor_tree
+                        load_retired_summary(peer)
+                        attachment, archived_snapshot = load_archived_successor_tree(peer)
+                    elif successor:
+                        attachment, _ = _load(peer, successor=True)
+                    elif _safe(peer, RETIRED_RECEIPT).exists():
                         from wqb.execution_package_storage import read_archived_input
                         load_retired_summary(peer)
                         attachment = json.loads(read_archived_input(peer, ATTACHMENT))
                     else:
                         attachment = _read(peer, ATTACHMENT)
-                _verify_plan(peer, attachment, plan)
+                _verify_plan(peer, attachment, plan, successor=successor,
+                             **({'archived_snapshot': archived_snapshot} if archived_snapshot is not None else {}))
                 excluded.update(plan['reserved_simulation_identities'])
     return excluded
 
@@ -400,6 +425,12 @@ def _platform_alternative(node: dict, route: dict, rows: list[dict]) -> dict | N
                 and row.get('platform_validation') in ('expression', 'settings', 'scope')}
     blocked = {arm: rejected[expected['simulation_identity']] for arm, expected in node['expected'].items()
                if expected['simulation_identity'] in rejected}
+    rejected_confirmations = {
+        'reverse:' + arm: rejected[reverse['simulation_identity']]
+        for arm, reverse in node.get('reverse', {}).items()
+        if route['arm_states'].get(arm, '').startswith('reverse_') and reverse['simulation_identity'] in rejected
+    }
+    blocked.update(rejected_confirmations)
     if not blocked:
         return None
     children = list(node['fallback']) if 'scope' not in blocked.values() else []
@@ -412,12 +443,13 @@ def _platform_alternative(node: dict, route: dict, rows: list[dict]) -> dict | N
                         for arm, category in sorted(blocked.items())]}
 
 
-def _advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
+def _advance_tree(run: Path, checked_rows: list[dict], maximum: int, *, successor: bool = False) -> dict:
     """Input: run Path, incremental existing checked rows, maximum int. Output: durable bounded candidate plan dict."""
     if type(maximum) is not int or maximum < 0:
         raise ValueError('maximum must be a nonnegative integer')
     run = _root(run)
-    attachment, snapshot = _load(run)
+    attachment, snapshot = _load(run, successor=successor)
+    namespace = SUCCESSOR_PLANS if successor else ORIGINAL_PLANS
     empty = dict(schema_version=1, tree_digest=attachment['tree_digest'], status='recover',
         candidates=[], config_patch=None, plan_id=None, selected_node_ids=[], routes={}, comparisons={},
         decision_id=None, accepted_incumbents={}, waits=[], submission_qualified=False)
@@ -425,7 +457,7 @@ def _advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
     # executor IO or the existing runtime/group submission locks.
     with json_lock_transition_guard(run.parent / 'tree_planning_guard', LOCK_SECONDS, LOCK_POLL_SECONDS,
                                     'tree planning busy'):
-        rows, plans = _evidence(run, attachment, checked_rows)
+        rows, plans = _evidence(run, attachment, checked_rows, successor=successor)
         measurements = _measurements(rows)
         nodes = {node['node_id']: node for node in attachment['tree']['nodes']}
         selected = list(attachment['tree']['roots'])
@@ -461,7 +493,7 @@ def _advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
                         routes=routes, comparisons=comparisons)
         decision['decision_id'] = _digest(decision)
         result['decision_id'] = decision['decision_id']
-        _store_immutable(run, 'runtime/research_plans/tree-decision-' + decision['decision_id'] + '.json', decision)
+        _store_immutable(run, namespace + '/tree-decision-' + decision['decision_id'] + '.json', decision)
         try:
             _boundary(run)
         except RuntimePaused as error:
@@ -493,7 +525,7 @@ def _advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
                 result['waits'].append(dict(code='reserved_route_no_longer_valid', plan_id=plan['plan_id']))
                 continue
             if remaining == identities and len(remaining) <= cap:
-                return _project(run, plan) | dict(routes=routes, comparisons=comparisons,
+                return _project(run, plan, successor=successor) | dict(routes=routes, comparisons=comparisons,
                     accepted_incumbents=result['accepted_incumbents'], selected_node_ids=result['selected_node_ids'],
                     decision_id=result['decision_id'], waits=result['waits'])
             if remaining == identities:
@@ -560,25 +592,27 @@ def _advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
             identity=dict(manifest_sha256=attachment['manifest_sha256'], settings=deepcopy(controls)), config_patch=patch,
             selection=selection, reserved_simulation_identities=sorted(funded))
         plan['plan_id'] = _plan_id(plan)
-        relative = 'runtime/research_plans/tree-plan-' + plan['plan_id']
+        relative = namespace + '/tree-plan-' + plan['plan_id']
         sidecar_path = _store_immutable(run, relative + '.experiments.json', sidecar)
         plan['sidecar_sha256'] = hashlib.sha256(sidecar_path.read_bytes()).hexdigest()
         patch.update(ai_plan_receipt=str(_safe(run, relative + '.json')),
             experiment_sidecar_path=str(sidecar_path), experiment_sidecar_sha256=plan['sidecar_sha256'],
             research_round_id=plan['plan_id'])
         _store_immutable(run, relative + '.json', plan)
-        return _project(run, plan)
+        return _project(run, plan, successor=successor)
 
 
-def _publish_summary(run: Path, result: dict) -> dict:
+def _publish_summary(run: Path, result: dict, *, successor: bool = False) -> dict:
     """Input: owning run Path/derived result dict. Output: same result; publish disposable Console/Seed read model."""
-    attachment = _read(run, ATTACHMENT)
+    from wqb.execution_package import SUCCESSOR_PACKAGE_DIR
+    authority = SUCCESSOR_PACKAGE_DIR + '/' + run.name + '/' + ATTACHMENT if successor else ATTACHMENT
+    attachment = _load(run, successor=True)[0] if successor else _read(run, ATTACHMENT)
     incumbents = result['accepted_incumbents']
     summary = {key: deepcopy(result[key]) for key in (
         'schema_version', 'tree_digest', 'status', 'plan_id', 'decision_id', 'selected_node_ids',
         'routes', 'comparisons', 'accepted_incumbents', 'waits', 'submission_qualified')}
     summary.update(run_id=run.name, kind='derived_tree_execution',
-        authority=ATTACHMENT, evidence_directory='runtime/research_plans',
+        authority=authority, evidence_directory=SUCCESSOR_PLANS if successor else ORIGINAL_PLANS,
         nodes=attachment['tree']['nodes'], simulation_count=attachment['simulation_count'],
         incumbent_expression_hashes=sorted({row['expression_hash'] for row in incumbents.values()}),
         incumbent_alpha_ids=sorted({row['alpha_id'] for row in incumbents.values()}),
@@ -588,13 +622,13 @@ def _publish_summary(run: Path, result: dict) -> dict:
     return result
 
 
-def advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
+def advance_tree(run: Path, checked_rows: list[dict], maximum: int, *, successor: bool = False) -> dict:
     """Input: owning run Path/incremental checked rows/list/cap int. Output: plan dict and derived persisted read model."""
     run = _root(run)
     with json_lock_transition_guard(_safe(run, 'runtime/tree_projection_guard'),
             LOCK_SECONDS, LOCK_POLL_SECONDS, 'tree projection busy'):
         try:
-            result = _advance_tree(run, checked_rows, maximum)
+            result = _advance_tree(run, checked_rows, maximum, successor=successor)
         except (OSError, ValueError, KeyError, TypeError):
             # A previous read model cannot stay ready when its provenance is no
             # longer authentic. Keep source evidence untouched and surface error.
@@ -612,23 +646,24 @@ def advance_tree(run: Path, checked_rows: list[dict], maximum: int) -> dict:
             _boundary(run)
         except RuntimePaused as error:
             result.update(status='stopped', candidates=[], config_patch=None, waits=[str(error)])
-        return _publish_summary(run, result)
+        return _publish_summary(run, result, successor=successor)
 
 
 def execute_tree_round(run: Path, executor, checked_rows: list[dict] | None = None,
-                       maximum: int = MAXIMUM) -> dict:
+                       maximum: int = MAXIMUM, *, successor: bool = False) -> dict:
     """Input: owning run, existing executor callable, optional rows/cap. Output: plan and executor result dict."""
-    result = advance_tree(run, checked_rows or [], maximum)
+    result = advance_tree(run, checked_rows or [], maximum, successor=successor)
     if result['status'] != 'ready':
         return result
     run = _root(run)
     try:
         _boundary(run)
-        relative = 'runtime/research_plans/tree-plan-' + result['plan_id'] + '.json'
+        namespace = SUCCESSOR_PLANS if successor else ORIGINAL_PLANS
+        relative = namespace + '/tree-plan-' + result['plan_id'] + '.json'
         with json_lock_transition_guard(_safe(run, relative), LOCK_SECONDS, LOCK_POLL_SECONDS, 'tree dispatch busy'):
-            attachment, _ = _load(run)
+            attachment, _ = _load(run, successor=successor)
             plan = _read(run, relative)
-            _verify_plan(run, attachment, plan)
+            _verify_plan(run, attachment, plan, successor=successor)
             if plan.get('consumption_audit'):
                 return result | dict(status='recover', candidates=[], config_patch=None,
                                      waits=[dict(code='executor_handoff_requires_reconciliation')])
@@ -639,7 +674,7 @@ def execute_tree_round(run: Path, executor, checked_rows: list[dict] | None = No
         return result | dict(status='stopped', candidates=[], config_patch=None, waits=[str(error)])
     # Reproject the durable handoff before external code can fail or be killed.
     # The ready compiler receipt remains readable by the existing generator.
-    advance_tree(run, [], maximum)
+    advance_tree(run, [], maximum, successor=successor)
     _boundary(run)
     output = executor(result['config_patch'], dict(tree_plan_id=result['plan_id'],
         tree_digest=result['tree_digest'], workflow_stage='scout'))
@@ -649,13 +684,14 @@ def execute_tree_round(run: Path, executor, checked_rows: list[dict] | None = No
 def source_tree_patch(run: Path, config: dict) -> dict:
     """Input: owning run Path/executor config. Output: verified exact existing tree patch, never a new plan."""
     run = _root(run)
-    attachment, _ = _load(run)
     path = Path(config.get('ai_plan_receipt', ''))
-    if path.parent != _safe(run, 'runtime/research_plans') or not path.name.startswith('tree-plan-'):
+    successor = path.parent == _safe(run, SUCCESSOR_PLANS)
+    if (not successor and path.parent != _safe(run, ORIGINAL_PLANS)) or not path.name.startswith('tree-plan-'):
         raise ValueError('source tree receipt must belong to owning run')
+    attachment, _ = _load(run, successor=successor)
     plan = _read(run, path.relative_to(run).as_posix())
-    _verify_plan(run, attachment, plan)
-    patch = _project(run, plan)['config_patch']
+    _verify_plan(run, attachment, plan, successor=successor)
+    patch = _project(run, plan, successor=successor)['config_patch']
     if any(config.get(key) != value for key, value in patch.items()):
         raise ValueError('source tree config differs from authenticated plan')
     from wqb.cli import _hypothesis_source_selection

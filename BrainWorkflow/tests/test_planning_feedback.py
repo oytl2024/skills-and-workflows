@@ -8,6 +8,25 @@ from unittest.mock import patch
 
 
 class PlanningFeedbackTests(unittest.TestCase):
+    def test_single_attempt_does_not_retry_a_returned_invalid_draft(self):
+        from wqb import codex_ai_worker as worker
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'answer.json'
+
+            def execute(argv, *_):
+                """Input: fake command. Output: a returned but invalid draft."""
+                output.write_text('{"summary": "invalid"}', encoding='utf-8')
+                return subprocess.CompletedProcess(argv, 0, '', '')
+
+            with patch('wqb.ai_checkpoints._run_cancellable', side_effect=execute) as dispatch:
+                result = worker._run_planning_feedback(['codex', 'exec', 'initial'], output,
+                    lambda _: dict(valid=False, diagnostics=[{'code': 'invalid_tree'}]),
+                    lambda: None, max_drafts=1)
+                dispatch.assert_called_once()
+            self.assertIn('invalid_tree', result['summary'])
+            self.assertEqual(result['designs'], [])
+
     def test_nonzero_exit_saves_bounded_fault_without_retry(self):
         from wqb import codex_ai_worker as worker
         with tempfile.TemporaryDirectory() as directory, patch('wqb.ai_checkpoints._run_cancellable',

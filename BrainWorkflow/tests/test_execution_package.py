@@ -14,6 +14,85 @@ from wqb.runtime_control import _write
 
 
 class ExecutionPackageTests(unittest.TestCase):
+    def test_successor_without_terminal_evidence_never_archives_or_collects(self):
+        from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH
+        from wqb.execution_package_lifecycle import retire_execution_package
+
+        _write(self.run / SUCCESSOR_ACTIVATION_PATH, {})
+        with patch('wqb.execution_package_lifecycle.prepare_revision_archives') as archive, \
+                self.assertRaises(ValueError):
+            retire_execution_package(self.run, '2026-12-03T10:00:00Z')
+        archive.assert_not_called()
+        self.assertTrue((self.run / SUCCESSOR_ACTIVATION_PATH).exists())
+
+    def test_active_package_fails_closed_on_changed_successor_seal(self):
+        from wqb import execution_package as package
+
+        original = {'seal': {'content_sha256': 'original'}}
+        successor = {'seal': {'content_sha256': 'successor'}, 'manifest': {
+            'correction_origin': {'decision_id': 'decision'}}}
+        with patch.object(package, 'load_execution_package', return_value=original), \
+                patch.object(package, 'load_successor_execution_package', return_value=successor):
+            self.assertIs(package.load_active_execution_package(self.run), original)
+            _write(self.run / package.SUCCESSOR_ACTIVATION_PATH, dict(schema_version=1,
+                run_id=self.run.name, original_seal='original', original_decision_id='decision',
+                successor_seal='successor', request_revision='offline', max_runtime_seconds=3600))
+            self.assertIs(package.load_active_execution_package(self.run), successor)
+            successor['seal']['content_sha256'] = 'changed'
+            with self.assertRaisesRegex(ValueError, 'activation'):
+                package.load_active_execution_package(self.run)
+
+    def test_successor_stage_reuses_sealer_with_saved_answer_without_run_authority(self):
+        from wqb import execution_package as package
+
+        base = dict(run_id=self.run.name, knowledge_root=str(self.fixture.vault), start_snapshot={
+            'platform_correction_model_attempts': 1, 'research_policy': {'plan_depth': 2, 'initial_hypotheses': 4}})
+        original = dict(manifest=deepcopy(base), snapshot=base['start_snapshot'],
+                        seal={'content_sha256': 'original'})
+        answer = {'summary': 'validated replacement'}
+        draft = dict(answer=answer, resources={'field_rows': []}, repair_search_policy={'rules': []})
+        receipt = dict(status='completed', input_sha256='input', result_sha256='answer')
+        feedback = dict(tree_digest='tree', decision_id='decision')
+        _write(self.run / 'runtime/tree_correction_attempt.json', dict(
+            status='draft_recorded', brief=feedback, draft=receipt))
+        with patch.object(package, 'load_execution_package', return_value=original), \
+                patch.object(package, 'load_successor_execution_package', return_value={'seal': 'second'}), \
+                patch('wqb.research_tree._boundary'), \
+                patch('wqb.initial_research_planning._load_task', return_value=dict(
+                    manifest=base, attached_manifest=original['manifest'])), \
+                patch('wqb.retrieval_research_planning.read_platform_correction', return_value=draft), \
+                patch('wqb.initial_research_planning.prepare_initial_research', return_value={'status': 'completed'}) as seal:
+            result = package.stage_successor_execution_package(self.run, feedback, receipt)
+        directory, _, _ = seal.call_args.args
+        staged = json.loads((directory / 'run_manifest.json').read_text(encoding='utf-8'))
+        self.assertNotIn('platform_correction_model_attempts', staged['start_snapshot'])
+        self.assertFalse((directory / 'runtime_control.json').exists())
+        self.assertEqual(seal.call_args.kwargs['model_runner']({}), answer)
+        self.assertEqual(result, {'seal': 'second'})
+
+    def test_successor_loader_preserves_original_and_enforces_scope_and_identity(self):
+        from wqb import execution_package as package
+
+        snapshot = dict(platform_correction_model_attempts=1, measurement_period={'start': '2020-01-01'})
+        original = dict(seal={'content_sha256': 'old'}, snapshot=snapshot,
+            manifest={'selected_scope': {'region': 'EUR'}},
+            attachment={'tree_digest': 'old-tree', 'execution_simulation_identities': ['a']})
+        successor = dict(seal={'content_sha256': 'new'}, snapshot=deepcopy(snapshot),
+            manifest=deepcopy(original['manifest']),
+            attachment={'tree_digest': 'new-tree', 'execution_simulation_identities': ['b']})
+        expected = self.run / package.SUCCESSOR_PACKAGE_DIR / self.run.name
+        with patch.object(package, 'load_execution_package', side_effect=lambda path:
+                original if path == self.run else successor) as load:
+            self.assertIs(package.load_successor_execution_package(self.run), successor)
+            self.assertEqual([call.args[0] for call in load.call_args_list], [self.run, expected])
+            successor['attachment']['execution_simulation_identities'] = ['a']
+            with self.assertRaisesRegex(ValueError, 'reuses'):
+                package.load_successor_execution_package(self.run)
+            successor['attachment']['execution_simulation_identities'] = ['b']
+            successor['manifest']['selected_scope']['region'] = 'USA'
+            with self.assertRaisesRegex(ValueError, 'scope'):
+                package.load_successor_execution_package(self.run)
+
     def setUp(self):
         """Input: TestCase. Output: isolated source-certified tree fixture; no network/model."""
         self.fixture = fixtures.ResearchTreeTests()

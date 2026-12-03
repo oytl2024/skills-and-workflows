@@ -47,18 +47,21 @@ def _planning_usage(stdout: str) -> dict[str, int] | None:
     return usage
 
 
-def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled) -> dict:
+def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, *,
+                           max_drafts: int = MAX_PLANNING_DRAFTS) -> dict:
     """Input: owned CLI args/output Path/validation and Stop callbacks. Output: valid or explicitly incomplete plan.
 
     Only returned drafts can be corrected. All rounds share the original 600-second
     task deadline and owner query budgets; timeout/nonzero/unknown outcomes never retry.
     """
+    if type(max_drafts) is not int or not 1 <= max_drafts <= MAX_PLANNING_DRAFTS:
+        raise ValueError('invalid planning draft budget')
     deadline = time.monotonic() + CODEX_TIMEOUT_SECONDS
     feedback = []
     attempts = []
     from wqb.runtime_control import _write
     usage_path = output.parent / 'planning_token_usage.json'
-    for attempt in range(MAX_PLANNING_DRAFTS):
+    for attempt in range(max_drafts):
         check_cancelled()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -477,7 +480,9 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                 return dict(valid=False, budget_exhausted=True, diagnostics=[dict(code='planning_budget', message=str(error))])
             return dict(receipt, answer=normalized) if receipt.get('valid') else receipt
 
-        answer = _run_planning_feedback(argv, model_output, validate_plan, check_task)
+        correction = 'correction_excluded_identities' in retrieval_task['identity']['config']
+        answer = _run_planning_feedback(argv, model_output, validate_plan, check_task,
+                                        max_drafts=1 if correction else MAX_PLANNING_DRAFTS)
         result = None
     elif explanation:
         from wqb.ai_checkpoints import _run_cancellable

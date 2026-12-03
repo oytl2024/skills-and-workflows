@@ -202,6 +202,7 @@ def auto_continue_workflow(
     retry_planned_runner: Callable[[str], dict[str, object]] | None = None,
     repair_executor: Callable[[Path, dict[str, Any], list[dict[str, Any]], int], list[dict[str, Any]]] | None = None,
     discovery_executor: Callable | None = None,
+    correction_planner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, object]:
     """Input: paths, config, timestamp, live flag, optional runners. Output: workflow summary after the next safe action."""
     from wqb.discovery_runtime import DiscoveryRuntimeExecutor
@@ -241,7 +242,8 @@ def auto_continue_workflow(
                 progress = continue_tree(Path(status['run_dir']), config, now,
                     enable_live_api=enable_live_api, source_batch_runner=source_batch_runner,
                     complete_in_flight_runner=complete_in_flight_runner,
-                    retry_planned_runner=retry_planned_runner)
+                    retry_planned_runner=retry_planned_runner,
+                    correction_planner=correction_planner if enable_live_api else None)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 return _planning_blocked_result(orchestrator, Path(status['run_dir']), now,
                                                 'Preplanned tree evidence invalid: ' + str(error))

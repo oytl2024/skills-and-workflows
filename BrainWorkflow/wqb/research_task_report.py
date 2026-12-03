@@ -12,6 +12,7 @@ from wqb.research_tasks import read_task, update_task, TERMINAL, _safe
 
 POINT_FILES = frozenset({'all_alphas.jsonl', 'repair_attempts.jsonl'})
 ERROR_FILES = frozenset({'run_errors.jsonl'})
+PLANNING_USAGE_MAX_BYTES = 64_000
 POINT_KEYS = frozenset({'expression', 'regular', 'settings', 'alpha_id', 'expression_hash', 'parent_alpha_id',
     'parent_expression_hash', 'metrics', 'is', 'checks', 'failed', 'pending', 'hard_pass', 'score', 'signal',
     'status', 'outcome', 'decision', 'comparison', 'reason', 'node_id', 'arm_id', 'timestamp', 'created_at',
@@ -38,15 +39,73 @@ def _json_block(value) -> str:
     return '\n```json\n' + json.dumps(_clean(value), ensure_ascii=False, indent=2, allow_nan=False).replace('```', '\\u0060\\u0060\\u0060') + '\n```\n'
 
 
+def _platform_rejections(status: dict) -> list[dict]:
+    """Input: persisted runtime status. Output: unique typed rejection inputs, never raw responses."""
+    result = status.get('last_result')
+    if not isinstance(result, dict) or result.get('next_action') != 'platform-validation-rejected':
+        return []
+    feedback = result.get('platform_feedback')
+    if not isinstance(feedback, list):
+        return []
+    accepted = {}
+    for source in feedback:
+        inputs = source.get('correction_inputs') if isinstance(source, dict) else None
+        for item in inputs if isinstance(inputs, list) else []:
+            if not isinstance(item, dict) or item.get('category') not in ('expression', 'settings', 'scope'):
+                continue
+            identity = item.get('simulation_identity')
+            if (isinstance(identity, str) and re.fullmatch('[0-9a-f]{64}', identity)
+                    and isinstance(item.get('expression'), str) and isinstance(item.get('settings'), dict)):
+                accepted.setdefault(identity, {key: item[key] for key in
+                    ('simulation_identity', 'category', 'expression', 'settings')})
+    return list(accepted.values())
+
+
+def _planning_tokens(paths: list[Path]) -> dict:
+    """Input: task-local usage receipt paths. Output: measured subtotal and explicit coverage gaps."""
+    from wqb.codex_ai_worker import PLANNING_TOKEN_FIELDS
+    subtotal = dict.fromkeys(PLANNING_TOKEN_FIELDS, 0)
+    measured = uncertain = unreadable = 0
+    for path in paths:
+        try:
+            if path.stat().st_size > PLANNING_USAGE_MAX_BYTES:
+                raise ValueError('oversized planning receipt')
+            receipt = json.loads(path.read_text(encoding='utf-8'))
+            attempts = receipt['attempts']
+            if type(receipt.get('schema_version')) is not int or receipt['schema_version'] != 1 or not isinstance(attempts, list):
+                raise ValueError('invalid planning receipt')
+            if any(not isinstance(row, dict) or type(row.get('attempt')) is not int or row['attempt'] != number
+                   for number, row in enumerate(attempts, 1)):
+                raise ValueError('invalid attempt order')
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            unreadable += 1
+            continue
+        for row in attempts:
+            usage = row.get('usage')
+            if (row.get('status') != 'measured' or not isinstance(usage, dict)
+                    or any(type(usage.get(key)) is not int or usage[key] < 0 for key in PLANNING_TOKEN_FIELDS)
+                    or usage['cached_input_tokens'] > usage['input_tokens']):
+                uncertain += 1
+                continue
+            measured += 1
+            for key in subtotal:
+                subtotal[key] += usage[key]
+    return dict(receipts_found=len(paths), unreadable_receipts=unreadable,
+                measured_attempts=measured, uncertain_attempts=uncertain,
+                measured_subtotal=subtotal if measured else None)
+
+
 def render_report(task: dict) -> str:
     """Input: terminal task dict. Output: Markdown trajectory/errors with explicit missing or unknown observations."""
     root = _safe(Path(task['runs_root']))
-    points, errors, trees, repairs, finals, routing = [], [], [], [], [], []
+    points, errors, trees, repairs, finals, routing, usage_paths = [], [], [], [], [], [], []
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or path.is_junction():
             raise ValueError('linked report evidence')
         if not path.is_file():
             continue
+        if path.name == 'planning_token_usage.json':
+            usage_paths.append(path)
         if path.name in POINT_FILES | ERROR_FILES:
             with path.open(encoding='utf-8') as stream:
                 for number, line in enumerate(stream, 1):
@@ -96,7 +155,12 @@ def render_report(task: dict) -> str:
                     if isinstance(row.get('repair'), dict):
                         repairs.append(dict(path=str(path.relative_to(root)), repair=row['repair']))
                 elif path.name == 'runtime_status.json' and row.get('status') in {'blocked', 'failed'}:
-                    errors.append(dict(path=str(path.relative_to(root)), **{key: row[key] for key in ('status', 'reason', 'current_stage', 'recovery_case') if key in row}))
+                    error = dict(path=str(path.relative_to(root)), **{key: row[key] for key in
+                        ('status', 'reason', 'current_stage', 'recovery_case') if key in row})
+                    rejections = _platform_rejections(row)
+                    if rejections:
+                        error['platform_rejections'] = rejections
+                    errors.append(error)
                 elif path.name == 'repair_execution.json':
                     for attempt in row.get('attempts', []):
                         plan = attempt.get('plan', {})
@@ -107,7 +171,8 @@ def render_report(task: dict) -> str:
             except (ValueError, TypeError, KeyError):
                 errors.append(dict(code='unreadable_runtime_record', path=str(path.relative_to(root))))
     metadata = {key: task[key] for key in ('task_id', 'selection', 'status', 'reason', 'created_at', 'ended_at')}
-    metadata.update(report_version=1, point_count=len(points), error_count=len(errors))
+    metadata.update(report_version=1, point_count=len(points), error_count=len(errors),
+                    planning_tokens=_planning_tokens(usage_paths))
     lines = ['<!-- research-task-report:v1 -->', '# ' + task['task_id'], _json_block(metadata),
         '## Initial Hypotheses And Planned Tree', _json_block(trees) if trees else 'No sealed tree was recorded.',
         '## Optimization Trajectory',

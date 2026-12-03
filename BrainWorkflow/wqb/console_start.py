@@ -36,7 +36,8 @@ START_CONFIG_FIELDS = (
 )
 START_POLICY_FIELDS = ('preplanned_tree_version', 'paired_scout', 'exploration_scout',
     'exploration_policy_version', 'parallel_workflows', 'plan_depth', 'initial_hypotheses',
-    'execution_package_version', 'multiplier_scope_version', 'retrieval_design_version', 'direct_knowledge_version', 'expression_tool_version', 'live_mcp_version')
+    'execution_package_version', 'multiplier_scope_version', 'retrieval_design_version', 'direct_knowledge_version',
+    'expression_tool_version', 'live_mcp_version', 'platform_correction_model_attempts')
 
 
 def load_start_config(paths) -> dict:
@@ -88,6 +89,12 @@ def load_start_config(paths) -> dict:
     retrieval = clean['research_policy'].get('retrieval_design_version', 0)
     if type(retrieval) is not int or retrieval not in (0, 1):
         raise ValueError('retrieval_design_version must be integer 0 or 1')
+    correction = clean['research_policy'].get('platform_correction_model_attempts', 0)
+    if type(correction) is not int or correction not in (0, 1):
+        raise ValueError('platform_correction_model_attempts must be integer 0 or 1')
+    if correction and (version != 1 or retrieval != 1 or clean.get('expression_tool_version') != 1
+                       or not package_enabled(clean)):
+        raise ValueError('platform_correction_model_attempts requires sealed retrieval expression planning')
     from wqb.multiplier_scope import multiplier_enabled
     multiplier_enabled(clean)
     if 'multiplier_preparation_policy' in config:

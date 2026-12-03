@@ -566,6 +566,10 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
         supplied_repair = deepcopy(config.get('repair_search_policy'))
         from wqb.expression_planning import expression_mode
         generic=expression_mode(config)
+        correction_attempts = config.get('research_policy', {}).get('platform_correction_model_attempts', 0)
+        if (type(correction_attempts) is not int or correction_attempts not in (0, 1)
+                or (correction_attempts and not (retrieval and generic))):
+            raise ValueError('platform_correction_model_attempts requires 0 or 1 and retrieval expression planning')
         default_rulebook = None
         if supplied_repair is None:
             from wqb.repair_rulebook import load_repair_rulebook
@@ -580,6 +584,8 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
             identity['retrieval_design_version'] = retrieval
         if generic:
             identity['expression_tool_version']=1
+        if correction_attempts:
+            identity['platform_correction_model_attempts'] = correction_attempts
         if direct:
             identity['direct_knowledge_version'] = 1
             identity['resource_admission_policy'] = DIRECT_POLICY
@@ -659,6 +665,8 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                     manifest['start_snapshot']['measurement_period'] = deepcopy(period)
                     manifest['start_snapshot']['repair_search_policy'] = repair
                     manifest['start_snapshot']['repair_search_diagnostics'] = deepcopy(REPAIR_DIAGNOSTICS)
+                    if correction_attempts:
+                        manifest['start_snapshot']['platform_correction_model_attempts'] = correction_attempts
                     if retrieval:
                         origin = retrieval_tasks[lane_index]
                         manifest['start_snapshot']['initial_design_origin'] = {

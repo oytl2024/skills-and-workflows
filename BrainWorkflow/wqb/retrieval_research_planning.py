@@ -17,6 +17,10 @@ TASK_PATH = 'runtime/retrieval_research_planning/task.json'
 CHECKPOINT_TYPE = 'retrieval_research_plan'
 MAX_TASK_BYTES = 16_000_000
 MAX_TOOL_ARGUMENT_BYTES = 64_000
+CORRECTION_TOOL_CAPS = {'retrieval_max_queries': 12, 'retrieval_max_validations': 6,
+                        'retrieval_max_returned_bytes': 64_000}
+CORRECTION_CANDIDATE_KEYS = ('category', 'simulation_identity', 'expression', 'settings')
+CORRECTION_TASK_DIR = 'runtime/platform_correction_design'
 MAX_SELECTION = 30
 MAX_HISTORY_SELECTION = 12
 MAX_CONTRACT_CHARS = 8000
@@ -28,10 +32,12 @@ CONFIG_KEYS = ('instrument_type', 'region', 'delay', 'universe', 'decay', 'neutr
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'language',
     'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',
-    'retrieval_max_validations', 'retrieval_max_returned_bytes', 'expression_tool_version', 'independent_tasks_version', 'live_mcp_version')
+    'retrieval_max_validations', 'retrieval_max_returned_bytes', 'expression_tool_version', 'independent_tasks_version',
+    'live_mcp_version', 'correction_excluded_identities', 'retrieval_correction_owner')
 TOOL_CONTRACTS = {
     'compile': dict(arguments=dict(expression='structural AST object, not a formula string'),
-        purpose='New expression-tool mode: build/type-check a scoped expression and return its receipt/diagnostics.'),
+        purpose='Build/type-check a scoped expression and return its receipt/diagnostics. '
+                'Use validate with selection only when field traits are needed.'),
     'contract': dict(arguments=dict(section='overview|composition_contract|tool_contracts|output_schema',
         start='character offset >=0', length='integer 1..8000'),
         purpose='Task-owned planning rules, not raw/wiki sources. Read these before constructing a plan.'),
@@ -134,6 +140,9 @@ def authenticated_design_task(directory: Path) -> dict:
     if task['status'] != 'running':
         raise ValueError('query requires the owning running design task')
     identity = task['identity']
+    correction_owner = identity['config'].get('retrieval_correction_owner')
+    if correction_owner is not None:
+        _check_correction_owner(directory, correction_owner)
     _validate_generation(task)
     owner = identity['config'].get('retrieval_owner')
     if owner:
@@ -145,6 +154,22 @@ def authenticated_design_task(directory: Path) -> dict:
                 or request.get('source_intent') != _source_intent(runs)):
             raise InterruptedError('retrieval task Start stopped, superseded or changed')
     return task
+
+
+def _check_correction_owner(directory: Path, owner: dict) -> None:
+    """Input: worker directory and bound lane claim. Output: None, or cancellation if ownership has ended."""
+    from wqb.research_tree import _boundary
+    from wqb.runtime_control import RuntimePaused
+    lane = Path(owner['lane']).absolute()
+    if directory.absolute() != _safe(lane, CORRECTION_TASK_DIR):
+        raise ValueError('correction worker is outside its owning lane')
+    claim = json.loads(_safe(lane, 'runtime/tree_correction_attempt.json').read_text(encoding='utf-8'))
+    if claim.get('status') != 'started' or _digest(claim.get('brief')) != owner['brief_sha256']:
+        raise InterruptedError('correction claim is not active')
+    try:
+        _boundary(lane)
+    except RuntimePaused as error:
+        raise InterruptedError('owning correction lane stopped') from error
 
 
 def _identities(answer: dict) -> list[tuple[str, str]]:
@@ -278,6 +303,24 @@ def _selected_history(task: dict, selected: list) -> dict:
         input_digest=view['input_digest']), requested_scope=deepcopy(task['identity']['scope']), groups=result)
 
 
+def _check_correction_identities(config: dict, receipts: list[dict]) -> None:
+    """Input: authenticated task config and compiled receipts. Output: None or rejected replay diagnostic."""
+    if 'correction_excluded_identities' not in config:
+        return
+    excluded = config['correction_excluded_identities']
+    if (not isinstance(excluded, list) or not excluded or any(
+            not isinstance(value, str) or len(value) != 64 or any(c not in '0123456789abcdef' for c in value)
+            for value in excluded)):
+        raise ValueError('invalid correction exclusion identities')
+    from wqb.cli import simulation_identity_hash
+    seen = set(excluded)
+    for receipt in receipts:
+        for arm in receipt['compiled']['experiment']['arms']:
+            identity = simulation_identity_hash(arm['binding']['bound_expression'], arm['settings'])
+            if identity in seen:
+                raise ValueError('platform_rejected_identity: corrected experiment still matches ' + identity)
+
+
 def _resolve_answer(task: dict, answer: dict) -> dict:
     """Input: task/proposed complete answer. Output: validated selected resources/answer/Repair, without writing a package."""
     from wqb.initial_research_planning import _compiled_graph
@@ -318,6 +361,7 @@ def _resolve_answer(task: dict, answer: dict) -> dict:
     brief['output_schema']['properties'].pop('history_selection')
     brief['output_schema']['required'].remove('history_selection')
     _, _, receipts, _ = _compiled_graph(actual_answer, resources, identity['scope'], brief)
+    _check_correction_identities(identity['config'], receipts)
     used = {(b['dataset_id'], b['field_id']) for item in receipts
             for b in item['compiled']['experiment']['context_bindings'].values()}
     used.update((b['dataset_id'], b['field_id']) for item in receipts
@@ -435,6 +479,56 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
     return result
 
 
+def prepare_platform_correction(directory: Path, knowledge: Path, scope: dict, option: dict,
+                                config: dict, feedback: dict, *, model_runner, check_cancelled) -> dict:
+    """Input: original lane scope/option/config and claimed feedback. Output: small validated draft receipt."""
+    if feedback['scope'] != scope:
+        raise ValueError('correction scope differs from the owning Start')
+    candidates = []
+    for item in feedback['candidates']:
+        if item['category'] not in ('expression', 'settings') or any(
+                type(item['settings'].get(key)) is not type(scope[key]) or item['settings'][key] != scope[key]
+                for key in ('region', 'universe', 'delay')):
+            raise ValueError('correction scope or category is not eligible')
+        candidates.append({key: deepcopy(item[key]) for key in CORRECTION_CANDIDATE_KEYS})
+    excluded = sorted({item['simulation_identity'] for item in candidates})
+    owner = dict(lane=str(directory.absolute().parent.parent), brief_sha256=_digest(feedback))
+    _check_correction_owner(directory, owner)
+    bounded = dict(config, correction_excluded_identities=excluded, retrieval_correction_owner=owner,
+                   initial_hypotheses=1)
+    _check_correction_identities(bounded, [])
+    for key, cap in CORRECTION_TOOL_CAPS.items():
+        limit = bounded.get(key, cap)
+        if type(limit) is not int or limit <= 0:
+            raise ValueError('invalid owning retrieval budget')
+        bounded[key] = min(limit, cap)
+    objective = dict(option, platform_correction=dict(tree_digest=feedback['tree_digest'],
+        decision_id=feedback['decision_id'], candidates=candidates,
+        instruction='Propose one replacement mechanism test in the same scope. Do not reuse rejected identities.'))
+    result = prepare_retrieval_design(directory, knowledge, scope, objective, bounded,
+        model_runner=model_runner, check_cancelled=check_cancelled)
+    return {key: result[key] for key in ('status', 'input_sha256', 'result_sha256') if key in result}
+
+
+def read_platform_correction(directory: Path, feedback: dict, receipt: dict) -> dict:
+    """Input: owning task path, exact original feedback and receipt. Output: freshly validated draft, not execution authority."""
+    task = read_design_task(directory)
+    identity = task['identity']
+    recorded = identity['objective'].get('platform_correction', {})
+    candidates = [{key: item[key] for key in CORRECTION_CANDIDATE_KEYS} for item in feedback['candidates']]
+    if (task['status'] != 'completed' or receipt.get('status') != 'completed'
+            or identity['scope'] != feedback['scope'] or not candidates
+            or recorded.get('candidates') != candidates
+            or any(recorded.get(key) != feedback[key] for key in ('tree_digest', 'decision_id'))
+            or task['input_sha256'] != receipt.get('input_sha256')
+            or task['result'].get('result_sha256') != receipt.get('result_sha256')
+            or _digest(task['answer']) != receipt.get('result_sha256')
+            or identity['config'].get('correction_excluded_identities') != sorted(
+                {item['simulation_identity'] for item in candidates})):
+        raise ValueError('correction draft lineage differs from owning rejection')
+    return _resolve_answer(task, task['answer'])
+
+
 def query_design_task(directory: Path, operation: str, arguments: dict) -> dict:
     """Input: task Path/op/args. Output: quota-accounted local response; no client-side file writes."""
     from wqb.research_tool_service import request_tool
@@ -497,10 +591,10 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
             if not expression_mode(identity['config']) or set(arguments) != {'expression'}:
                 raise ValueError('compile requires expression_tool_version1 and expression argument')
             fields=selected_fields([dict(baseline=arguments['expression'])])
-            resources,context,_=_resolved_context(task,_identities(dict(selection=fields)),
+            resources,_,_=_resolved_context(task,_identities(dict(selection=fields)),
                 operator_names=_operator_names(arguments['expression']))
             result=compile_expression(arguments['expression'],resources,identity['scope'])
-            return dict(result,annotation_context=context,authority='offline_only')
+            return dict(result,authority='offline_only')
         except (ValueError,TypeError,KeyError,OSError) as error:
             return dict(valid=False,diagnostics=[dict(code=type(error).__name__,path='$',message=str(error))],authority='offline_only')
     if operation != 'validate':
@@ -532,6 +626,7 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
                 validate_hypothesis_design(dict(summary='Offline proposed experiment.',
                     designs=[arguments['design']]), resources['evidence_pack'], SemanticPolicy())['designs'][0])
             receipt = validate_exploration(normalized, resources, identity['scope'])
+            _check_correction_identities(identity['config'], [receipt])
             expressions = [arm['binding']['bound_expression'] for arm in receipt['compiled']['experiment']['arms']]
         elif 'answer' in arguments:
             _resolve_answer(task, dict(arguments['answer'], selection=arguments.get('selection',[])))

@@ -474,22 +474,28 @@ def _live_gate_kwargs(config: dict[str, Any], run_dir: Path) -> dict[str, Any]:
         from wqb.workflow_stage_adapters import _snapshot_schedule_inputs
         try:
             active = Path(config['active_workflow_run_dir'])
-            manifest = json.loads((active / 'run_manifest.json').read_text(encoding='utf-8'))
+            from wqb.execution_package import (SUCCESSOR_ACTIVATION_PATH, SUCCESSOR_PACKAGE_DIR,
+                load_active_execution_package, package_enabled)
+            execution_package_dir = active
+            if (active / SUCCESSOR_ACTIVATION_PATH).exists():
+                manifest = load_active_execution_package(active)['manifest']
+                execution_package_dir = active / SUCCESSOR_PACKAGE_DIR / active.name
+            else:
+                manifest = json.loads((active / 'run_manifest.json').read_text(encoding='utf-8'))
             if (manifest.get('run_id') != active.name
                     or Path(manifest['knowledge_root']).resolve() != Path(result['knowledge_root']).resolve()):
                 raise ValueError('source readiness manifest identity/root mismatch')
             snapshot = manifest['start_snapshot']
             from wqb.exploration_eligibility import exploration_scout_enabled, validate_operational_exploration
             if exploration_scout_enabled(snapshot.get('research_policy')):
-                validate_operational_exploration(active, Path(result['knowledge_root']), snapshot)
+                validate_operational_exploration(execution_package_dir, Path(result['knowledge_root']), snapshot)
             scope = {key: result[key] for key in ('region', 'delay', 'universe')}
             _snapshot_schedule_inputs(snapshot, manifest['selected_option_id'], scope)
             if any(manifest['selected_scope'][key] != scope[key] for key in scope):
                 raise ValueError('source readiness manifest scope mismatch')
             result['start_snapshot'] = snapshot
-            from wqb.execution_package import package_enabled
             if package_enabled(snapshot):
-                result['execution_run_dir'] = active
+                result['execution_run_dir'] = execution_package_dir
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise ResearchPlanningBlocked('invalid source readiness context: ' + str(error)) from error
     return result

@@ -133,18 +133,23 @@ def _stable_id(kind: str, value) -> str:
     return kind + ':' + hashlib.sha256(_canonical(value).encode()).hexdigest()
 
 
-def _tree_nodes(run: Path, tree: dict, rows: list[dict]) -> list[dict]:
+def _tree_nodes(run: Path, tree: dict, rows: list[dict], *, successor: bool = False) -> list[dict]:
     """Input: run Path/frozen tree dict/progress rows. Output: pair nodes with actual arm evidence/routing."""
     if tree.get('schema_version') != 1 or tree.get('status') == 'rejected':
         raise ValueError('unsupported or rejected experiment tree')
     if tree.get('run_id', run.name) != run.name:
         raise ValueError('tree belongs to another run')
     execution = _read(run, 'runtime/tree_execution.json', optional=True) or {}
+    if successor and execution.get('tree_digest') != tree.get('tree_digest'):
+        original = _read(run, 'runtime/experiment_tree.json')
+        if execution.get('run_id') == run.name and execution.get('tree_digest') == original.get('tree_digest'):
+            execution = {}  # Activation is durable before the first successor projection.
     if execution and (execution.get('run_id') != run.name or
                       execution.get('tree_digest') != tree.get('tree_digest')):
         raise ValueError('tree execution identity mismatch')
     # Only the owning engine decision records supply checked rows, never arbitrary root JSON.
-    directory = _safe(run, run / 'runtime/research_plans')
+    from wqb.research_tree import ORIGINAL_PLANS, SUCCESSOR_PLANS
+    directory = _safe(run, run / (SUCCESSOR_PLANS if successor else ORIGINAL_PLANS))
     decisions = sorted(directory.glob('tree-decision-*.json'))
     if len(decisions) > MAX_ROWS:
         raise ValueError('too many tree decisions')
@@ -248,10 +253,11 @@ def _repair_nodes(repair: dict) -> list[dict]:
     return attempts
 
 
-def _tree_progress(run: Path, tree: dict) -> dict:
+def _tree_progress(run: Path, tree: dict, *, successor: bool = False) -> dict:
     """Input: owning run Path/tree dict. Output: bounded exact consumed-source progress; local reads only."""
     from wqb.tree_runtime import _sources
-    directory = _safe(run, run / 'runtime/research_plans')
+    from wqb.research_tree import ORIGINAL_PLANS, SUCCESSOR_PLANS
+    directory = _safe(run, run / (SUCCESSOR_PLANS if successor else ORIGINAL_PLANS))
     for index, path in enumerate(directory.glob('tree-plan-*.json')):
         if index >= MAX_ROWS:
             raise ValueError('too many tree plans')
@@ -264,7 +270,7 @@ def _tree_progress(run: Path, tree: dict) -> dict:
             continue
         _read(source, 'run_meta.jsonl', optional=True, lines=True)
     rows = []
-    for source, plan in _sources(run):
+    for source, plan in _sources(run, successor=successor):
         if plan.get('tree_digest') != tree.get('tree_digest'):
             raise ValueError('source plan tree identity mismatch')
         source = _safe(run.parent, source)
@@ -293,7 +299,10 @@ def _lane(run: Path, state=None, progress=None) -> dict:
                 or view.get('stage') != state.get('current_stage')):
             raise ValueError('retired Console projection differs from completed owner')
         return view
-    tree = _read(run, 'runtime/experiment_tree.json', optional=True)
+    from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH, load_active_execution_package
+    successor = _safe(run, run / SUCCESSOR_ACTIVATION_PATH).exists()
+    tree = (load_active_execution_package(run)['attachment'] if successor
+            else _read(run, 'runtime/experiment_tree.json', optional=True))
     if tree is None:
         tree = _read(run, 'experiment_tree.json', optional=True)
     manifest = _read(run, 'run_manifest.json', optional=True) or {}
@@ -308,7 +317,7 @@ def _lane(run: Path, state=None, progress=None) -> dict:
     if tree_mode:
         if tree is None:
             raise ValueError('preplanned lane is missing frozen tree')
-        progress = _tree_progress(run, tree)
+        progress = _tree_progress(run, tree, successor=successor)
     elif progress is not None and progress.get('source_run_dir'):
         projected_source = _safe(run.parent, Path(progress['source_run_dir']))
         if projected_source.parent != run.parent or projected_source != source:
@@ -321,7 +330,7 @@ def _lane(run: Path, state=None, progress=None) -> dict:
         progress = load_strategy_progress(source)
     nodes = [_node(row) for row in _rows(progress.get('rows', []))]
     if tree is not None:
-        nodes = _tree_nodes(run, tree, _rows(progress.get('rows', [])))
+        nodes = _tree_nodes(run, tree, _rows(progress.get('rows', [])), successor=successor)
     ids = [node['node_id'] for node in nodes]
     if any(not isinstance(key, str) or not SAFE_ID.fullmatch(key) for key in ids) or len(set(ids)) != len(ids):
         raise ValueError('missing or conflicting node identity')

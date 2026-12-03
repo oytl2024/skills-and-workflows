@@ -10,12 +10,21 @@ from wqb import tree_runtime as subject
 
 class TreeRuntimeTests(unittest.TestCase):
     def setUp(self):
+        self.prepare_tree()
+
+    def prepare_tree(self, *, fallback=False, correction=False):
         """Input: TestCase. Output: isolated source-certified tree fixture, not a live run."""
         from tests.test_research_tree import ResearchTreeTests
         self.fixture = ResearchTreeTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.run = self.fixture.run
+        if fallback:
+            self.fixture.add_fallback()
+        if correction:
+            from wqb.runtime_control import _write
+            self.fixture.manifest['start_snapshot']['platform_correction_model_attempts'] = 1
+            _write(self.run / 'run_manifest.json', self.fixture.manifest)
         self.fixture.freeze()
         self.config = dict(region='USA', delay=1, universe='TOP3000', instrument_type='EQUITY')
 
@@ -84,15 +93,18 @@ class TreeRuntimeTests(unittest.TestCase):
         from wqb.workflow_auto_continue import auto_continue_workflow
         state = dict(active=True, status='paused', current_stage='scout_seed',
                      run_dir=str(self.run), pause_reason='checked research results required')
+        planner = Mock()
         with patch('wqb.workflow_auto_continue.WorkflowOrchestrator') as constructor, \
                 patch('wqb.research_rounds.reconcile_research_budget_wait', return_value={'status':'unchanged'}), \
                 patch('wqb.research_seed_stage.preplanned_research_enabled', return_value=True), \
                 patch('wqb.tree_runtime.continue_tree', return_value={'next_action':'workflow-auto-continue'}) as tree, \
                 patch('wqb.workflow_auto_continue.inspect_scout_seed_source_bridge') as legacy:
             constructor.return_value.status.return_value = state
-            result = auto_continue_workflow(Mock(), {}, '2026-10-23T00:00:00Z')
+            result = auto_continue_workflow(Mock(), {}, '2026-10-23T00:00:00Z',
+                                            enable_live_api=True, correction_planner=planner)
             self.assertEqual(result['current_stage'], 'scout_seed')
             tree.assert_called_once()
+            self.assertIs(tree.call_args.kwargs['correction_planner'], planner)
             legacy.assert_not_called()
             constructor.return_value.resume.assert_not_called()
 
@@ -105,6 +117,149 @@ class TreeRuntimeTests(unittest.TestCase):
         row['metrics'].update(startDate='2020-01-01', endDate='2025-12-31')
         normalized = subject.measured_row(row, self.run.name)
         self.assertEqual(normalized['measurement_period'], self.fixture.period)
+
+    def test_prior_platform_rejection_does_not_mask_identity_recovery(self):
+        from wqb.source_bridge import SourceBridgeDecision
+
+        subject.continue_tree(self.run, self.config, '2026-10-23T00:00:00Z',
+                              enable_live_api=True, source_batch_runner=self.source)
+        rejected = self.fixture.identities('root')['baseline']
+        decision = SourceBridgeDecision('platform_validation_rejected', 'definitive rejection',
+                                        metadata={'rejections': {rejected: 'expression'}})
+        unauthorized = Mock()
+        with patch.object(subject, '_decision_for_source', return_value=decision):
+            result = subject.continue_tree(self.run, self.config, '2026-10-23T00:00:01Z',
+                                           enable_live_api=True, correction_planner=unauthorized)
+        unauthorized.assert_not_called()
+        self.assertEqual(result['next_action'], 'platform-validation-rejected')
+        self.assertEqual(result['tree']['status'], 'platform_rejected')
+        self.assertEqual([item['simulation_identity'] for item in result['correction_candidates']], [rejected])
+        with patch.object(subject, '_decision_for_source', return_value=decision), \
+                patch.object(subject, 'advance_tree', return_value={
+                    'status': 'recover', 'waits': [{'code': 'identity_recovery_required'}]}):
+            result = subject.continue_tree(self.run, self.config, '2026-10-23T00:00:01Z')
+        self.assertEqual(result['next_action'], 'maintenance-blocker')
+        self.assertEqual(result['tree']['waits'][0]['code'], 'identity_recovery_required')
+
+    def test_correction_handoff_does_not_recall_planner_after_unknown(self):
+        from wqb.source_bridge import SourceBridgeDecision
+
+        self.prepare_tree(correction=True)
+        now = '2026-10-23T00:00:00Z'
+        subject.continue_tree(self.run, self.config, now, enable_live_api=True,
+                              source_batch_runner=self.source)
+        rejected = self.fixture.identities('root')['baseline']
+        decision = SourceBridgeDecision('platform_validation_rejected', 'definitive rejection',
+                                        metadata={'rejections': {rejected: 'expression'}})
+        planner = Mock(side_effect=ValueError('model outcome unknown'))
+        with patch.object(subject, '_decision_for_source', return_value=decision):
+            with patch('wqb.research_planning.hypothesis_authorized_maximum', return_value=1):
+                blocked = subject.continue_tree(self.run, self.config, now, enable_live_api=True,
+                                                correction_planner=planner)
+            self.assertEqual(blocked['correction_attempt']['status'], 'insufficient_pair_budget')
+            self.assertFalse((self.run / 'runtime/tree_correction_attempt.json').exists())
+            planner.assert_not_called()
+            for _ in range(2):
+                output = subject.continue_tree(self.run, self.config, now, enable_live_api=True,
+                                               correction_planner=planner)
+                self.assertEqual(output['correction_attempt']['status'], 'outcome_unknown')
+        planner.assert_called_once()
+        brief = planner.call_args.args[0]
+        self.assertEqual(brief['scope'], self.fixture.scope)
+        self.assertEqual(brief['candidates'][0]['simulation_identity'], rejected)
+
+    def test_stop_during_correction_prevents_dispatch(self):
+        from wqb.runtime_control import _write
+        from wqb.source_bridge import SourceBridgeDecision
+
+        self.prepare_tree(correction=True)
+        now = '2026-10-23T00:00:00Z'
+        runner = Mock(side_effect=self.source)
+        subject.continue_tree(self.run, self.config, now, enable_live_api=True, source_batch_runner=runner)
+        decision = SourceBridgeDecision('platform_validation_rejected', 'definitive rejection',
+            metadata={'rejections': {self.fixture.identities('root')['baseline']: 'expression'}})
+        control_path = self.run / 'runtime_control.json'
+
+        def stop_and_return(_brief):
+            """Input: correction brief. Output: draft receipt after injecting a durable Stop."""
+            control = json.loads(control_path.read_text(encoding='utf-8'))
+            _write(control_path, dict(control, desired_state='paused'))
+            return {'status': 'completed'}
+
+        with patch.object(subject, '_decision_for_source', return_value=decision):
+            result = subject.continue_tree(self.run, self.config, now, enable_live_api=True,
+                source_batch_runner=runner, correction_planner=stop_and_return)
+        self.assertEqual(result['next_action'], 'runtime-paused')
+        runner.assert_called_once()
+
+    def test_activation_refuses_unmatched_consumed_plan(self):
+        from wqb.execution_package import activate_successor_execution_package
+
+        subject.continue_tree(self.run, self.config, '2026-10-23T00:00:00Z',
+                              enable_live_api=True, source_batch_runner=lambda *_: {})
+        with self.assertRaisesRegex(ValueError, 'unmatched consumed tree plan'):
+            activate_successor_execution_package(self.run, '2026-10-23T00:00:01Z')
+
+    def test_activation_replays_settled_decision_without_changing_authority(self):
+        from wqb import execution_package as package
+        from wqb.source_bridge import SourceBridgeDecision
+
+        self.prepare_tree(correction=True)
+        now = '2026-10-23T00:00:00Z'
+        subject.continue_tree(self.run, self.config, now, enable_live_api=True, source_batch_runner=self.source)
+        decision = SourceBridgeDecision('platform_validation_rejected', 'definitive rejection',
+            metadata={'rejections': {self.fixture.identities('root')['baseline']: 'expression'}})
+        before = (self.run / 'runtime_control.json').read_bytes()
+        draft = dict(status='completed', input_sha256='input', result_sha256='draft')
+        with patch.object(subject, '_decision_for_source', return_value=decision), \
+                patch('wqb.source_bridge._decision_for_source', return_value=decision):
+            with patch.object(package, 'stage_successor_execution_package'), \
+                    patch.object(package, 'activate_successor_execution_package'):
+                outcome = subject.continue_tree(self.run, self.config, now, enable_live_api=True,
+                                                correction_planner=lambda _: draft)
+            self.assertEqual(outcome['next_action'], 'workflow-auto-continue')
+            brief = outcome['correction_attempt']['brief']
+            original = dict(seal={'content_sha256': 'original'}, attachment=subject._load(self.run)[0])
+            successor = dict(seal={'content_sha256': 'successor'}, manifest={'correction_origin': dict(
+                original_seal='original', tree_digest=brief['tree_digest'], decision_id=brief['decision_id'], receipt=draft)})
+            with patch.object(package, 'load_execution_package', return_value=original), \
+                    patch.object(package, 'load_successor_execution_package', return_value=successor):
+                activation = package.activate_successor_execution_package(self.run, now)
+                self.assertEqual(package.activate_successor_execution_package(self.run, now), activation)
+        self.assertEqual(activation['successor_seal'], 'successor')
+        self.assertEqual((self.run / 'runtime_control.json').read_bytes(), before)
+
+    def test_platform_rejection_dispatches_only_frozen_fallback_once(self):
+        from wqb.cli import simulation_identity_hash
+        from wqb.source_bridge import SourceBridgeDecision
+
+        self.prepare_tree(fallback=True)
+        runner = Mock(side_effect=self.source)
+        now = '2026-10-23T00:00:00Z'
+        first = subject.continue_tree(self.run, self.config, now, enable_live_api=True,
+                                      source_batch_runner=runner)
+        rejected_source = Path(first['tree']['executor_result']['run_dir'])
+        (rejected_source / 'all_alphas.jsonl').write_text(
+            json.dumps(self.fixture.checked(arm='treatment')) + '\n')
+        decision = SourceBridgeDecision('platform_validation_rejected', 'definitive rejection',
+            metadata={'rejections': {self.fixture.identities('root')['baseline']: 'expression'}})
+
+        def inspect_source(path, *_args, **_kwargs):
+            """Input: source Path. Output: settled rejection for the original batch only."""
+            return decision if path == rejected_source else None
+
+        with patch.object(subject, '_decision_for_source', side_effect=inspect_source):
+            second = subject.continue_tree(self.run, self.config, now, enable_live_api=True,
+                                           source_batch_runner=runner)
+            subject.continue_tree(self.run, self.config, now, enable_live_api=True,
+                                  source_batch_runner=runner)
+        self.assertEqual(second['tree']['selected_node_ids'], ['fallback'])
+        self.assertNotIn('correction_candidates', second)
+        self.assertEqual(runner.call_count, 2)
+        config, _ = runner.call_args.args
+        self.assertEqual({simulation_identity_hash(row['bound_expression'], row['settings'])
+                          for row in config['scheduled_hypotheses']},
+                         set(self.fixture.identities('fallback').values()))
 
     def test_two_levels_publish_all_measured_rows_only_after_tree_finishes(self):
         from wqb.cli import simulation_identity_hash
@@ -132,6 +287,36 @@ class TreeRuntimeTests(unittest.TestCase):
         rows = subject.checked_research_rows(self.run)
         self.assertEqual(len(rows), 4)
         subject.verify_tree_results(self.run)
+
+    def test_active_successor_dispatches_and_publishes_its_own_revision(self):
+        from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH
+        from wqb.runtime_control import _write
+
+        attachment, snapshot = subject._load(self.run)
+        alternative = dict(attachment, tree_digest='corrected-tree')
+        package = dict(attachment=alternative, snapshot=snapshot, manifest={'correction_origin': {}})
+        _write(self.run / SUCCESSOR_ACTIVATION_PATH, {})
+
+        def complete_pair(config, metadata):
+            """Input: replacement executor request. Output: fake transport with two checked observations."""
+            self.assertEqual(Path(config['ai_plan_receipt']).parent.name, 'cp')
+            result = self.source(config, metadata)
+            checked = [self.fixture.checked(arm=arm, sharpe=0) for arm in ('baseline', 'treatment')]
+            Path(result['run_dir'], 'all_alphas.jsonl').write_text(
+                ''.join(json.dumps(row) + '\n' for row in checked), encoding='utf-8')
+            return result
+
+        runner = Mock(side_effect=complete_pair)
+        with patch('wqb.execution_package.load_active_execution_package', return_value=package), \
+                patch.object(subject, '_decision_for_source', return_value=None):
+            subject.continue_tree(self.run, self.config, '2026-10-23T00:00:00Z',
+                                  enable_live_api=True, source_batch_runner=runner)
+            final = subject.continue_tree(self.run, self.config, '2026-10-23T00:00:01Z',
+                                          enable_live_api=True, source_batch_runner=runner)
+            self.assertTrue(final['tree_complete'])
+            self.assertEqual(subject.verify_tree_results(self.run)['tree_digest'], 'corrected-tree')
+        runner.assert_called_once()
+        self.assertFalse((self.run / 'runtime/research_plans').exists())
 
 
 if __name__ == '__main__':

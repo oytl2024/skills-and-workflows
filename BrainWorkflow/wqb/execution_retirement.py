@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import sys
 
 from wqb.execution_package import load_execution_package, SEAL_PATH
@@ -293,10 +294,11 @@ def _source_final(root: Path, refs: dict) -> None:
             raise ValueError('source_checks_outstanding: ' + str(path))
 
 
-def _tree(run: Path, package: dict, refs: dict) -> tuple[dict, dict, list[dict]]:
+def _tree(run: Path, package: dict, refs: dict, *, successor: bool = False) -> tuple[dict, dict, list[dict]]:
     """Input: owner/package/refs. Output: final tree projection, verified final decision, original Scout rows."""
     from wqb import research_tree as tree
     from wqb.tree_runtime import measured_row
+    namespace = tree.SUCCESSOR_PLANS if successor else tree.ORIGINAL_PLANS
     attachment, snapshot = package['attachment'], package['snapshot']
     projection = _read(run, 'runtime/tree_execution.json', refs)
     imported = _read(run, 'stages/scout_seed/scout_seed_import.json', refs)
@@ -306,7 +308,7 @@ def _tree(run: Path, package: dict, refs: dict) -> tuple[dict, dict, list[dict]]
             or imported.get('tree_digest') != attachment['tree_digest']
             or imported.get('decision_id') != projection.get('decision_id')):
         raise ValueError('tree_terminal_identity_invalid')
-    paths = _files(run, 'runtime/research_plans', refs)
+    paths = _files(run, namespace, refs)
     plans, decisions = {}, {}
     for path in paths:
         value = _read(run, path.relative_to(run).as_posix(), refs)
@@ -318,7 +320,7 @@ def _tree(run: Path, package: dict, refs: dict) -> tuple[dict, dict, list[dict]]
                 raise ValueError('tree_decision_damaged: ' + str(path))
             decisions[value['decision_id']] = value
         elif path.name.startswith('tree-plan-') and not path.name.endswith('.experiments.json'):
-            tree._verify_plan(run, attachment, value)
+            tree._verify_plan(run, attachment, value, successor=successor)
             plans[value['plan_id']] = value
     decision = decisions.get(projection.get('decision_id'))
     if decision is None:
@@ -356,7 +358,7 @@ def _tree(run: Path, package: dict, refs: dict) -> tuple[dict, dict, list[dict]]
         seen.add(plan_id)
         metadata = _read(source, 'run_meta.jsonl', refs, lines=True)
         if not metadata or any(row.get('research_round_id') != plan_id or
-                row.get('ai_plan_receipt') != str(run / ('runtime/research_plans/tree-plan-' + plan_id + '.json'))
+                row.get('ai_plan_receipt') != str(run / (namespace + '/tree-plan-' + plan_id + '.json'))
                 for row in metadata):
             raise ValueError('source_metadata_binding_invalid')
         source_rows = _checked(source, refs)
@@ -691,6 +693,43 @@ def _candidate_records(run: Path, package: dict, state: dict, checked: list, rec
     return result
 
 
+def _sealed_refs(directory: Path, package: dict, refs: dict) -> dict:
+    """Input: sealed directory, verified package and proof references. Output: seal pinned to exact input bytes."""
+    seal = package['seal']
+    _read(directory, 'run_manifest.json', refs)
+    saved_seal = _read(directory, SEAL_PATH, refs)
+    _read(directory, 'runtime/experiment_tree.json', refs)
+    if (saved_seal != seal or refs[str(directory / 'run_manifest.json')]['sha256'] != seal['manifest_sha256']
+            or refs[str(directory / 'runtime/experiment_tree.json')]['sha256'] != seal['tree_sha256']):
+        raise ValueError('package_changed_during_proof')
+    for row in seal['certificate_refs'] + [seal['data_characteristics']]:
+        _read(directory, row['path'], refs)
+        if refs[str(directory / row['path'])]['sha256'] != row['sha256']:
+            raise ValueError('package_payload_changed_during_proof: ' + row['path'])
+    return seal
+
+
+def _closed_original_sources(run: Path, original: dict, activation: dict, refs: dict) -> None:
+    """Input: original package/activation and proof refs. Output: none after proving old handoffs are settled."""
+    from wqb import research_tree as tree
+    from wqb.tree_runtime import _sources
+
+    namespace = tree.ORIGINAL_PLANS
+    _files(run, namespace, refs)
+    decision_id = activation['original_decision_id']
+    if not re.fullmatch(r'[0-9a-f]{64}', decision_id):
+        raise ValueError('original_correction_decision_invalid')
+    decision = _read(run, namespace + '/tree-decision-' + decision_id + '.json', refs)
+    if (decision.get('decision_id') != decision_id or decision.get('tree_digest') != original['attachment']['tree_digest']
+            or tree._digest({key: value for key, value in decision.items() if key != 'decision_id'}) != decision_id):
+        raise ValueError('original_correction_decision_invalid')
+    for source, plan in _sources(run, require_all=True):
+        tree._verify_plan(run, original['attachment'], plan)
+        _read(source, 'run_meta.jsonl', refs, lines=True)
+        _read(source, 'all_alphas.jsonl', refs, lines=True, optional=True)
+        _source_final(source, refs)
+
+
 def terminal_retirement_proof(run: Path) -> dict:
     """Input: owning run Path. Output: identity-bound terminal evidence/summary dict, or precise ValueError.
 
@@ -701,19 +740,19 @@ def terminal_retirement_proof(run: Path) -> dict:
     refs = {}
     try:
         state = _state_and_control(run, refs)
-        package = load_execution_package(run)
-        seal = package['seal']
-        _read(run, 'run_manifest.json', refs)
-        saved_seal = _read(run, SEAL_PATH, refs)
-        _read(run, 'runtime/experiment_tree.json', refs)
-        if (saved_seal != seal or refs[str(run / 'run_manifest.json')]['sha256'] != seal['manifest_sha256']
-                or refs[str(run / 'runtime/experiment_tree.json')]['sha256'] != seal['tree_sha256']):
-            raise ValueError('package_changed_during_proof')
-        for row in seal['certificate_refs'] + [seal['data_characteristics']]:
-            _read(run, row['path'], refs)
-            if refs[str(run / row['path'])]['sha256'] != row['sha256']:
-                raise ValueError('package_payload_changed_during_proof: ' + row['path'])
-        projection, decision, originals = _tree(run, package, refs)
+        from wqb.execution_package import (SUCCESSOR_ACTIVATION_PATH, SUCCESSOR_PACKAGE_DIR,
+            load_active_execution_package)
+        original = load_execution_package(run)
+        authority_seal = _sealed_refs(run, original, refs)
+        activation = _read(run, SUCCESSOR_ACTIVATION_PATH, refs, optional=True)
+        directory = run
+        package, seal = original, authority_seal
+        if activation is not None:
+            package = load_active_execution_package(run)
+            directory = _path(run, SUCCESSOR_PACKAGE_DIR + '/' + run.name)
+            seal = _sealed_refs(directory, package, refs)
+            _closed_original_sources(run, original, activation, refs)
+        projection, decision, originals = _tree(run, package, refs, successor=activation is not None)
         checked = _checked(run, refs)
         _source_final(run, refs)
         seed, repair = _seed_and_repair(run, package, projection, originals, refs, checked)
@@ -726,14 +765,16 @@ def terminal_retirement_proof(run: Path) -> dict:
         from wqb.research_record import record_repair_attempts
         if record_repair_attempts(ResearchRecord(**record), repair['attempts']).repair != record['repair']:
             raise ValueError('record_repair_evidence_missing_or_changed')
-        annotation = _read(run, seal['data_characteristics']['path'], refs)
+        annotation = _read(directory, seal['data_characteristics']['path'], refs)
         summary = dict(run_id=run.name, objective=state['objective'], tree_digest=projection['tree_digest'],
             decision_id=decision['decision_id'], status='completed', tree_status='finished',
             tree=deepcopy(package['attachment']['tree']), routes=decision['routes'],
             comparisons=decision['comparisons'], accepted_incumbents=projection['accepted_incumbents'],
             checked_rows=checked, seed=seed, repair=repair, annotations=annotation, candidate_evidence=candidates,
             research_record=record, authority_changed=False, grants_final_submission_authority=False,
-            authority=dict(manifest_sha256=seal['manifest_sha256'], snapshot_sha256=seal['snapshot_sha256']))
+            authority=dict(manifest_sha256=authority_seal['manifest_sha256'], snapshot_sha256=authority_seal['snapshot_sha256']))
+        if activation is not None:
+            summary['execution_revision'] = dict(activation=activation, manifest_sha256=seal['manifest_sha256'])
         if len(json.dumps(summary, allow_nan=False).encode()) > MAX_SUMMARY_BYTES:
             raise ValueError('summary_bound_exceeded: retain evidence; never truncate')
         # Detect changes during the read. The owning transaction still supplies
@@ -746,7 +787,7 @@ def terminal_retirement_proof(run: Path) -> dict:
                 raise ValueError('evidence_changed_during_proof: ' + str(path))
         return dict(schema_version=1, kind='execution_package_terminal_proof', eligible=True,
             run_id=run.name, run_dir=str(run), seal=dict(refs[str(run / SEAL_PATH)],
-                content_sha256=seal['content_sha256'], manifest_sha256=seal['manifest_sha256']),
+                content_sha256=authority_seal['content_sha256'], manifest_sha256=authority_seal['manifest_sha256']),
             record_evidence=record_refs, evidence_refs=sorted(refs.values(), key=lambda row: row['path']),
             summary=summary, summary_sha256=_digest(summary))
     except (OSError, KeyError, TypeError, UnicodeError) as error:

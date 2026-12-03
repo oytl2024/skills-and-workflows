@@ -6,6 +6,42 @@ import unittest
 
 
 class ResearchTaskReportTests(unittest.TestCase):
+    def test_report_exposes_measured_token_subtotal_and_unknown_attempts(self):
+        from wqb.research_task_report import render_report
+
+        with TemporaryDirectory() as temporary:
+            run = Path(temporary)
+            (run / 'planning_token_usage.json').write_text(json.dumps(dict(schema_version=1, attempts=[
+                dict(attempt=1, status='measured', usage=dict(input_tokens=100, cached_input_tokens=40,
+                    output_tokens=10, irrelevant='not for export')),
+                dict(attempt=2, status='unknown', usage=None)])), encoding='utf-8')
+            report = render_report(dict(runs_root=str(run), task_id='test', selection={},
+                status='failed', reason='', created_at='', ended_at=''))
+            metrics = json.loads(report.split('```json\n', 1)[1].split('\n```', 1)[0])['planning_tokens']
+            self.assertEqual(metrics['measured_subtotal'], dict(input_tokens=100, cached_input_tokens=40,
+                output_tokens=10))
+            self.assertEqual(metrics['uncertain_attempts'], 1)
+            self.assertNotIn('not for export', report)
+
+    def test_report_retains_structured_platform_rejection_not_response_body(self):
+        from wqb.research_task_report import render_report
+
+        with TemporaryDirectory() as temporary:
+            run = Path(temporary)
+            inputs = dict(category='settings', simulation_identity='c' * 64,
+                          expression='rank(rejected_field)', settings={'region': 'EUR'},
+                          response_body='private-platform-body')
+            (run / 'runtime_status.json').write_text(json.dumps(dict(status='blocked',
+                reason='platform-validation-rejected', last_result=dict(
+                    next_action='platform-validation-rejected', platform_feedback=[dict(
+                        correction_inputs=[inputs, {**inputs, 'category': 'unknown'}])]))), encoding='utf-8')
+            report = render_report(dict(runs_root=str(run), task_id='test', selection={},
+                status='failed', reason='platform-validation-rejected', created_at='', ended_at=''))
+            self.assertEqual(report.count('rank(rejected_field)'), 1)
+            self.assertIn('"category": "settings"', report)
+            self.assertIn('c' * 64, report)
+            self.assertNotIn('private-platform-body', report)
+
     def test_summary_reads_report_without_duplicate_ledger_or_raw_export(self):
         from wqb.research_tasks import create_task, task_runs_root, update_task
         from wqb.research_task_report import publish_report

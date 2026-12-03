@@ -112,6 +112,20 @@ class ConsoleRetrievalProgressTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 console_start.load_start_config(self.paths)
 
+    def test_explicit_correction_grant_survives_console_config(self):
+        config = self.paths.configuration_root / 'configs/workflow_local.json'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        key = 'platform_correction_model_attempts'
+        policy = dict(preplanned_tree_version=1, execution_package_version=1,
+                      retrieval_design_version=1, expression_tool_version=1)
+        for value in (0, 1, True, 2):
+            config.write_text(json.dumps({'research_policy': {**policy, key: value}}))
+            if type(value) is int and value in (0, 1):
+                self.assertEqual(console_start.load_start_config(self.paths)['research_policy'][key], value)
+            else:
+                with self.assertRaisesRegex(ValueError, key):
+                    console_start.load_start_config(self.paths)
+
     def test_old_lane_binding_is_hidden_when_durable_start_moves_to_next_task(self):
         active = copy.deepcopy(self.row)
         active['multiplier_preparation']['retrieval_task']['input_sha256'] = 'next-task'

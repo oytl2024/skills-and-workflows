@@ -5,10 +5,11 @@ import os
 import re
 from pathlib import Path
 
-from wqb.execution_package import _digest, _read, _root
+from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH, SUCCESSOR_PACKAGE_DIR, _digest, _read, _root
 from wqb.execution_package_storage import (
-    ARCHIVE_INDEX, MAX_LOCAL_INPUT_BYTES, _bytes, _owner_seal,
-    load_package_archive, prepare_package_archive, read_archived_input,
+    ARCHIVE_INDEX, REVISION_ARCHIVE_INDEX, MAX_LOCAL_INPUT_BYTES, _bytes, _owner_seal,
+    load_archived_successor_tree, load_package_archive, prepare_package_archive, prepare_revision_archives,
+    read_archived_input,
 )
 from wqb.exploration_eligibility import _store_immutable
 from wqb.lockfile import json_lock_transition_guard
@@ -34,8 +35,12 @@ def load_retired_summary(run: Path) -> dict:
         summary, summary_hash = _read(run, receipt['summary_path'])
         archive = load_package_archive(run)
         _, archive_hash = _read(run, ARCHIVE_INDEX)
-        if (set(receipt) != {'schema_version', 'kind', 'run_id', 'retired_at', 'seal_sha256',
+        keys = {'schema_version', 'kind', 'run_id', 'retired_at', 'seal_sha256',
                 'summary_path', 'summary_sha256', 'archive_sha256', 'proof_path', 'proof_sha256', 'content_sha256'}
+        successor = _safe(run, SUCCESSOR_ACTIVATION_PATH).exists()
+        if successor:
+            keys.add('revision_archive_sha256')
+        if (set(receipt) != keys
                 or type(receipt['schema_version']) is not int or receipt['schema_version'] != 1
                 or receipt['kind'] != 'retired_execution_package' or receipt['run_id'] != run.name
                 or receipt['seal_sha256'] != seal_hash or receipt['summary_sha256'] != summary_hash
@@ -57,6 +62,13 @@ def load_retired_summary(run: Path) -> dict:
             raise ValueError('retirement terminal proof changed')
         if any(summary.get(key) != value for key, value in proof['summary'].items()):
             raise ValueError('retired summary differs from terminal proof')
+        if successor:
+            activation, _ = _read(run, SUCCESSOR_ACTIVATION_PATH)
+            _, revision_hash = _read(run, REVISION_ARCHIVE_INDEX)
+            if (receipt['revision_archive_sha256'] != revision_hash
+                    or proof['summary'].get('execution_revision', {}).get('activation') != activation):
+                raise ValueError('retired successor archive differs from terminal proof')
+            load_archived_successor_tree(run)
         return summary
     except (OSError, KeyError, TypeError) as error:
         raise ValueError('retired package history is missing or malformed') from error
@@ -82,22 +94,30 @@ def _collect_entry(run: Path, row: dict) -> int:
 
 def _collect(run: Path) -> dict:
     """Input: committed retired owner Path. Output: idempotent exact-input collection receipt; never directory sweeps."""
-    load_retired_summary(run)
-    index = load_package_archive(run)
+    summary = load_retired_summary(run)
+    inputs = [(run, load_package_archive(run))]
+    if 'execution_revision' in summary:
+        nested = _safe(run, SUCCESSOR_PACKAGE_DIR + '/' + run.name)
+        inputs.append((nested, load_package_archive(nested)))
     removed_count = removed_bytes = 0
     # Verify every retained object before removing any remaining expanded input.
-    for row in index['entries']:
-        read_archived_input(run, row['path'])
-    for row in index['entries']:
-        existed = _safe(run, row['path']).exists()
-        removed_bytes += _collect_entry(run, row)
-        removed_count += int(existed)
-    objects = {row['object_path']: row['gzip_bytes'] for row in index['entries']}
-    total_bytes = sum(row['size'] for row in index['entries'])
+    for directory, index in inputs:
+        for row in index['entries']:
+            read_archived_input(directory, row['path'])
+    objects, total_bytes = {}, 0
+    for directory, index in inputs:
+        for row in index['entries']:
+            existed = _safe(directory, row['path']).exists()
+            removed_bytes += _collect_entry(directory, row)
+            removed_count += int(existed)
+            objects[row['object_path']] = row['gzip_bytes']
+            total_bytes += row['size']
     complete = dict(schema_version=1, run_id=run.name, status='retired',
         input_bytes=total_bytes, archive_object_bytes=sum(objects.values()),
         reclaimed_payload_bytes=total_bytes - sum(objects.values()),
         archive_sha256=_read(run, ARCHIVE_INDEX)[1])
+    if len(inputs) == 2:
+        complete['revision_archive_sha256'] = _read(run, REVISION_ARCHIVE_INDEX)[1]
     _store_immutable(run, COLLECTION_RECEIPT, complete)
     return dict(complete, removed_count=removed_count, removed_bytes=removed_bytes)
 
@@ -159,7 +179,11 @@ def retire_execution_package(run: Path, now: str, *, worker_owner_id: str = '') 
                     return _collect(run)
             proof = terminal_retirement_proof(run)
             summary = dict(proof['summary'], console_projection=_lane(run))
-            prepare_package_archive(run)
+            successor = 'execution_revision' in proof['summary']
+            if successor:
+                prepare_revision_archives(run)
+            else:
+                prepare_package_archive(run)
             with _collection_fences(run):
                 if terminal_retirement_proof(run) != proof or _lane(run) != summary['console_projection']:
                     raise ValueError('terminal package evidence changed before retirement commit')
@@ -176,6 +200,8 @@ def retire_execution_package(run: Path, now: str, *, worker_owner_id: str = '') 
                     summary_sha256=_read(run, summary_path)[1],
                     archive_sha256=_read(run, ARCHIVE_INDEX)[1], proof_path=proof_path,
                     proof_sha256=_read(run, proof_path)[1])
+                if successor:
+                    receipt['revision_archive_sha256'] = _read(run, REVISION_ARCHIVE_INDEX)[1]
                 receipt['content_sha256'] = _digest(receipt)
                 _store_immutable(run, RETIRED_RECEIPT, receipt)
                 return _collect(run)

@@ -366,6 +366,51 @@ def start_group_workers(paths, group, *, expected_revision, config, spawn_runner
         return {**read_group(group), 'workers': workers}
 
 
+def _lane_correction_planner(paths, run: Path, manifest: dict, config: dict):
+    """Input: prepared owning lane/config. Output: one read-only planner callback or None without a frozen grant."""
+    snapshot = manifest['start_snapshot']
+    grant = snapshot.get('platform_correction_model_attempts')
+    if type(grant) is not int or grant != 1 or config.get('ai_executor') != 'codex':
+        return None
+
+    def plan(feedback: dict) -> dict:
+        """Input: durable same-lane rejection brief. Output: compact validated correction receipt."""
+        from wqb.research_tree import _boundary
+        from wqb.retrieval_research_planning import (CORRECTION_TASK_DIR, _digest, create_retrieval_model_runner,
+            prepare_platform_correction, read_design_task)
+        from wqb.runtime_control import RuntimePaused
+        _boundary(run)
+        initial = snapshot['initial_design_origin']
+        original_path = _safe(initial['task_dir'])
+        if not original_path.is_relative_to(_safe(paths.run_root) / 'start_preflight/preplanned'):
+            raise ValueError('initial retrieval task is outside its owning run root')
+        original = read_design_task(original_path)
+        if (original['status'] != 'completed' or original['input_sha256'] != initial['input_sha256']
+                or _digest(original['answer']) != initial['result_sha256']):
+            raise ValueError('initial retrieval task lineage changed')
+        identity = original['identity']
+        if identity['scope'] != manifest['selected_scope']:
+            raise ValueError('initial retrieval scope differs from original lane')
+        correction_config = dict(identity['config'], **identity['policy'])
+        correction_config.pop('retrieval_owner', None)
+        correction_config['ai_executor'] = config['ai_executor']
+        directory = _safe(run / CORRECTION_TASK_DIR)
+
+        def check_running() -> None:
+            """Input: none. Output: raise on the original lane's Stop or runtime boundary."""
+            try:
+                _boundary(run)
+            except RuntimePaused as error:
+                raise InterruptedError('owning correction lane stopped') from error
+
+        return prepare_platform_correction(directory, Path(paths.knowledge_root), identity['scope'],
+            identity['objective'], correction_config,
+            feedback, model_runner=create_retrieval_model_runner(directory, correction_config, check_running),
+            check_cancelled=check_running)
+
+    return plan
+
+
 def run_group_lane(paths, group, run_dir, *, config, step=None) -> dict:
     """Input: paths/group/run, sanitized config dict and optional offline step callable.
 
@@ -388,6 +433,7 @@ def run_group_lane(paths, group, run_dir, *, config, step=None) -> dict:
         from wqb.repair_runtime import RepairRuntimeExecutor
         from wqb.workflow_auto_continue import auto_continue_workflow
         live = control['enable_live_api'] and row['authority']['enable_live_api']
+        correction_planner = _lane_correction_planner(paths, run, manifest, bound) if live else None
         def source_batch(run_config, metadata):
             """Input: authenticated tree config/metadata dicts. Output: existing field_batch result dict."""
             if Path(run_config['active_workflow_run_dir']).resolve() != run:
@@ -410,6 +456,7 @@ def run_group_lane(paths, group, run_dir, *, config, step=None) -> dict:
             return auto_continue_workflow(paths, bound, utc_now(), enable_live_api=live,
                 source_batch_runner=source_batch if live else None,
                 complete_in_flight_runner=complete if live else None, retry_planned_runner=retry if live else None,
+                correction_planner=correction_planner,
                 repair_executor=RepairRuntimeExecutor(bound, enable_live_api=live) if live else None)
     from wqb.workflow_driver import run_workflow_driver
     return run_workflow_driver(paths, bound, step=step)

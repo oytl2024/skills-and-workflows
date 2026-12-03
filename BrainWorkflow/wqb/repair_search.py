@@ -1043,13 +1043,21 @@ def _tested_without_improvement(parent: dict, history: list, candidates: list) -
 def _frozen_policy(run: Path) -> tuple[dict, str]:
     """Input: owning run Path. Output: policy dict/manifest digest str; validate explicit frozen provenance."""
     from wqb.hypothesis_selection import validate_operational_resource_context
-    raw = (Path(run) / 'run_manifest.json').read_bytes()
-    manifest = json.loads(raw)
+    from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH, load_active_execution_package
+    successor = (Path(run) / SUCCESSOR_ACTIVATION_PATH).exists()
+    if successor:
+        package = load_active_execution_package(run)
+        manifest = package['manifest']
+        manifest_digest = package['seal']['manifest_sha256']
+    else:
+        raw = (Path(run) / 'run_manifest.json').read_bytes()
+        manifest = json.loads(raw)
+        manifest_digest = hashlib.sha256(raw).hexdigest()
     snapshot = manifest['start_snapshot']
     if snapshot.get('research_policy', {}).get('deterministic_repair') is not True:
         raise ValueError('deterministic Repair requires explicit frozen run policy')
-    context = validate_operational_resource_context(snapshot)
-    if snapshot.get('research_policy', {}).get('exploration_scout') is True:
+    context = package['context'] if successor else validate_operational_resource_context(snapshot)
+    if not successor and snapshot.get('research_policy', {}).get('exploration_scout') is True:
         from wqb.exploration_eligibility import validate_operational_exploration
         context = validate_operational_exploration(run, Path(manifest['knowledge_root']), snapshot)
     if not context:
@@ -1072,7 +1080,7 @@ def _frozen_policy(run: Path) -> tuple[dict, str]:
             matches=[candidate for candidate in snapshot.get('operator_rows',[]) if candidate.get('operator')==row['operator']]
             if len(matches)!=1 or any(matches[0].get(key)!=row.get(key) for key in ('definition','definition_basis')):
                 raise ValueError('expression Repair signature differs from frozen context')
-        return policy,hashlib.sha256(raw).hexdigest()
+        return policy,manifest_digest
     resources = policy.get('resources', {})
     if _catalog_admission(resources) and not knowledge_catalog_admission(context):
         raise ValueError('Repair resource admission differs from owning frozen context')
@@ -1111,7 +1119,7 @@ def _frozen_policy(run: Path) -> tuple[dict, str]:
                 or source['captured_at'][:10] != ref.get('capture_date')
                 or ref['source_path'] not in context['source_texts']):
             raise ValueError('Repair rule or trait source differs from frozen operational evidence')
-    return policy, hashlib.sha256(raw).hexdigest()
+    return policy, manifest_digest
 
 
 def prepare_persisted_search(run: Path, parent: dict, history: list, allowance: int) -> dict:

@@ -7,7 +7,8 @@ from pathlib import Path
 from wqb.lockfile import json_lock_transition_guard
 from wqb.measurement_window import recover_cached_window
 from wqb.research_seed_stage import normalize_measured_row
-from wqb.research_tree import advance_tree, execute_tree_round, _boundary, _load
+from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH
+from wqb.research_tree import ORIGINAL_PLANS, SUCCESSOR_PLANS, advance_tree, execute_tree_round, _boundary, _load
 from wqb.runtime_control import RuntimePaused, _write, read_runtime_control
 from wqb.semantic_compilation import _safe
 from wqb.source_bridge import _decision_for_source
@@ -16,6 +17,7 @@ from wqb.stage_outcomes import checked_research_rows, validate_checked_rows
 
 
 MAXIMUM = 30
+CORRECTION_PAIR_SIZE = 2
 LOCK_SECONDS = 5.0
 LOCK_POLL_SECONDS = .05
 ACTION_NAMES = {'rate_limit_wait': 'rate-limit-wait', 'maintenance_blocker': 'maintenance-blocker',
@@ -36,10 +38,10 @@ def measured_row(row: dict, lane_id: str) -> dict:
     return result
 
 
-def _sources(run: Path) -> list[tuple[Path, dict]]:
+def _sources(run: Path, *, require_all: bool = False, successor: bool = False) -> list[tuple[Path, dict]]:
     """Input: owning run Path. Output: exact consumed-plan source matches; ambiguity blocks replay."""
     plans = {}
-    directory = _safe(run, 'runtime/research_plans')
+    directory = _safe(run, SUCCESSOR_PLANS if successor else ORIGINAL_PLANS)
     if directory.exists():
         for path in directory.glob('tree-plan-*.json'):
             if path.name.endswith('.experiments.json'):
@@ -65,6 +67,8 @@ def _sources(run: Path) -> list[tuple[Path, dict]]:
                 raise ValueError('source round differs from frozen tree plan')
             seen.add(ref)
             matched.append((source, plan))
+    if require_all and seen != plans.keys():
+        raise ValueError('unmatched consumed tree plan requires source reconciliation')
     return matched
 
 
@@ -128,7 +132,7 @@ def verify_tree_results(run: Path) -> dict:
     """Input: owning run Path. Output: authenticated finished tree; reject a premature/changed Scout publication."""
     run = Path(run).resolve()
     receipt = json.loads(_safe(run, 'stages/scout_seed/scout_seed_import.json').read_text(encoding='utf-8'))
-    tree = advance_tree(run, [], 0)
+    tree = advance_tree(run, [], 0, successor=_safe(run, SUCCESSOR_ACTIVATION_PATH).exists())
     if (tree['status'] != 'finished' or receipt.get('mode') != 'preplanned_tree'
             or receipt.get('target_run_id') != run.name or receipt.get('tree_digest') != tree['tree_digest']
             or receipt.get('decision_id') != tree['decision_id']):
@@ -165,12 +169,70 @@ def _correction_inputs(plan: dict, rejections: dict) -> list[dict]:
     return result
 
 
+def _terminal_correction_candidates(attachment: dict, tree: dict, feedback: list[dict]) -> list[dict]:
+    """Input: authenticated tree/routes/source feedback. Output: unresolved same-scope correction inputs."""
+    terminal_ids = set()
+    for node in attachment['tree']['nodes']:
+        route = tree['routes'].get(node['node_id'], {})
+        if route.get('status') != 'platform_rejected':
+            continue
+        for arm, state in route['arm_states'].items():
+            if state != 'platform_rejected':
+                continue
+            if arm.startswith('reverse:'):
+                terminal_ids.add(node['reverse'][arm.split(':', 1)[1]]['simulation_identity'])
+            else:
+                terminal_ids.add(node['expected'][arm]['simulation_identity'])
+    candidates = {item['simulation_identity']: item for source in feedback for item in source['correction_inputs']
+                  if item['simulation_identity'] in terminal_ids and item['category'] in ('expression', 'settings')}
+    return [candidates[identity] for identity in sorted(candidates)]
+
+
+def _claim_correction(run: Path, brief: dict, planner) -> dict:
+    """Input: owning run, verified brief, planner under tree guard. Output: one durable draft or unknown receipt."""
+    path = _safe(run, 'runtime/tree_correction_attempt.json')
+    _boundary(run)
+    if path.exists():
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        if saved.get('brief') != brief:
+            return dict(status='correction_already_claimed')
+        return dict(saved, status='outcome_unknown') if saved.get('status') == 'started' else saved
+    receipt = dict(status='started', brief=brief)
+    _write(path, receipt)
+    _boundary(run)
+    try:
+        draft = planner(deepcopy(brief))
+        if not isinstance(draft, dict):
+            raise ValueError('correction draft must be an object')
+        json.dumps(draft, allow_nan=False)
+    except RuntimePaused:
+        raise
+    except Exception:
+        receipt.update(status='outcome_unknown')
+    else:
+        receipt.update(status='draft_recorded', draft=draft)
+    _write(path, receipt)
+    _boundary(run)
+    return receipt
+
+
+def _daily_pair_wait(run: Path, tree: dict, now: str, needed: int) -> dict:
+    """Input: lane/tree/time/required count. Output: existing daily budget wait and its durable receipt."""
+    from wqb.daily_simulation_budget import read_daily_budget
+    budget = read_daily_budget(run, now)
+    _write(_safe(run, 'runtime/tree_budget_wait.json'), dict(run_id=run.name,
+        tree_digest=tree['tree_digest'], required_pair_count=needed, daily_simulation_budget=budget))
+    return dict(next_action='daily-budget-wait', tree=tree, daily_simulation_budget=budget,
+                required_pair_count=needed)
+
+
 def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = False,
-                  source_batch_runner=None, complete_in_flight_runner=None, retry_planned_runner=None) -> dict:
+                  source_batch_runner=None, complete_in_flight_runner=None, retry_planned_runner=None,
+                  correction_planner=None) -> dict:
     """Input: owning Path/config/time, authority bool/existing runners. Output: next-action/tree dict.
 
     Durable handoff precedes source execution. Unmatched or ambiguous handoffs
-    require reconciliation, never a blind repeat. No model is called here.
+    require reconciliation, never a blind repeat. A correction planner must be injected by the owner.
     """
     run = Path(run).resolve()
     with json_lock_transition_guard(_safe(run, 'runtime/tree_driver_guard'), LOCK_SECONDS,
@@ -179,8 +241,9 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
             _boundary(run)
         except RuntimePaused as error:
             return dict(next_action='runtime-paused', message=str(error))
-        attachment, _ = _load(run)
-        sources = _sources(run)
+        successor = _safe(run, SUCCESSOR_ACTIVATION_PATH).exists()
+        attachment, snapshot = _load(run, successor=successor)
+        sources = _sources(run, successor=successor)
         _collect(run, sources)
         platform_feedback = []
         # Reconcile an existing source before funding further branches; a single
@@ -191,7 +254,7 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
                 continue
             if decision.action == 'platform_validation_rejected':
                 from wqb.research_tree import _verify_plan
-                _verify_plan(run, attachment, plan)
+                _verify_plan(run, attachment, plan, successor=successor)
                 inputs = _correction_inputs(plan, decision.metadata['rejections'])
                 platform_feedback.append({**decision.to_dict(), 'correction_inputs': inputs})
                 continue
@@ -240,7 +303,7 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
                     for source in platform_feedback for item in source['correction_inputs']]
         if any(row['platform_validation'] == 'scope' for row in rejected):
             return dict(next_action='platform-validation-rejected', platform_feedback=platform_feedback)
-        tree = advance_tree(run, rows + rejected, MAXIMUM)
+        tree = advance_tree(run, rows + rejected, MAXIMUM, successor=successor)
         if tree['status'] == 'stopped':
             return dict(next_action='runtime-paused', tree=tree)
         if tree['status'] == 'finished':
@@ -251,17 +314,35 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
             return dict(next_action='workflow-auto-continue', tree=tree, tree_complete=True)
         if tree['status'] != 'ready':
             if tree['status'] == 'budget_wait' and read_runtime_control(run).get('simulation_budget_mode') == 'daily':
-                from wqb.daily_simulation_budget import read_daily_budget
-                budget = read_daily_budget(run, now)
                 needed = min((wait['required_count'] for wait in tree['waits']
                               if wait.get('code') == 'insufficient_pair_budget'), default=2)
-                _write(_safe(run, 'runtime/tree_budget_wait.json'), dict(run_id=run.name,
-                    tree_digest=tree['tree_digest'], required_pair_count=needed,
-                    daily_simulation_budget=budget))
-                return dict(next_action='daily-budget-wait', tree=tree, daily_simulation_budget=budget,
-                            required_pair_count=needed)
-            if platform_feedback and tree['status'] != 'waiting':
-                return dict(next_action='platform-validation-rejected', platform_feedback=platform_feedback, tree=tree)
+                return _daily_pair_wait(run, tree, now, needed)
+            if tree['status'] == 'platform_rejected' and platform_feedback:
+                candidates = _terminal_correction_candidates(attachment, tree, platform_feedback)
+                result = dict(next_action='platform-validation-rejected', platform_feedback=platform_feedback,
+                              tree=tree, correction_candidates=candidates)
+                grant = snapshot.get('platform_correction_model_attempts')
+                if candidates and enable_live_api and correction_planner is not None and type(grant) is int and grant == 1:
+                    brief = dict(tree_digest=tree['tree_digest'], decision_id=tree['decision_id'],
+                                 scope=attachment['tree']['scope'], candidates=candidates)
+                    try:
+                        from wqb.research_planning import hypothesis_authorized_maximum
+                        if (not _safe(run, 'runtime/tree_correction_attempt.json').exists()
+                                and hypothesis_authorized_maximum(run, CORRECTION_PAIR_SIZE) < CORRECTION_PAIR_SIZE):
+                            if read_runtime_control(run).get('simulation_budget_mode') == 'daily':
+                                return _daily_pair_wait(run, tree, now, CORRECTION_PAIR_SIZE)
+                            return dict(result, correction_attempt={'status': 'insufficient_pair_budget'})
+                        result['correction_attempt'] = _claim_correction(run, brief, correction_planner)
+                        attempt = result['correction_attempt']
+                        if attempt['status'] == 'draft_recorded' and attempt['draft'].get('status') == 'completed':
+                            from wqb.execution_package import (stage_successor_execution_package,
+                                activate_successor_execution_package)
+                            stage_successor_execution_package(run, brief, attempt['draft'])
+                            result['correction_activation'] = activate_successor_execution_package(run, now)
+                            result['next_action'] = 'workflow-auto-continue'
+                    except RuntimePaused as error:
+                        return dict(next_action='runtime-paused', message=str(error), tree=tree)
+                return result
             return dict(next_action='maintenance-blocker', tree=tree,
                         message='Tree evidence or original finite source authority requires reconciliation')
         if not enable_live_api:
@@ -280,5 +361,5 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
                     ('nan_handling', 'nanHandling'), ('language', 'language')):
                 source_config[local] = controls[platform]
             return source_batch_runner(source_config, metadata)
-        executed = execute_tree_round(run, execute, rows, MAXIMUM)
+        executed = execute_tree_round(run, execute, rows + rejected, MAXIMUM, successor=successor)
         return dict(next_action='workflow-auto-continue', tree=executed)
