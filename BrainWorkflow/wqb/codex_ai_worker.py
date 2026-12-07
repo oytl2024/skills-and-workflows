@@ -18,6 +18,9 @@ MAX_EVIDENCE_FILES = 2
 CODEX_TIMEOUT_SECONDS = 600
 MAX_RENDERED_INPUT_BYTES = 32000
 MAX_PLANNING_DRAFTS = 3
+EXPERIMENT_TREE_MODEL = 'gpt-6-luna'
+EXPERIMENT_TREE_REASONING = 'low'
+EXPERIMENT_TREE_DRAFTS = 1
 PLANNING_TOKEN_FIELDS = ('input_tokens', 'cached_input_tokens', 'output_tokens')
 
 
@@ -445,7 +448,10 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
         schema = strict_worker_schema(full_semantic_output_schema(explanation_job))
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
     model_output = source.parent / "codex_last_message.json"
-    argv = [executable, "exec", "--sandbox", "read-only", "-c", "model_reasoning_effort=medium",
+    planning = initial or retrieval
+    effort = EXPERIMENT_TREE_REASONING if planning else 'medium'
+    model_args = ['--model', EXPERIMENT_TREE_MODEL] if planning else []
+    argv = [executable, "exec", *model_args, "--sandbox", "read-only", "-c", f"model_reasoning_effort={effort}",
             "--skip-git-repo-check", "--output-schema", str(schema_path),
             "--output-last-message", str(model_output), "-C", str(run), prompt]
     if retrieval:
@@ -480,9 +486,8 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                 return dict(valid=False, budget_exhausted=True, diagnostics=[dict(code='planning_budget', message=str(error))])
             return dict(receipt, answer=normalized) if receipt.get('valid') else receipt
 
-        correction = 'correction_excluded_identities' in retrieval_task['identity']['config']
         answer = _run_planning_feedback(argv, model_output, validate_plan, check_task,
-                                        max_drafts=1 if correction else MAX_PLANNING_DRAFTS)
+                                        max_drafts=EXPERIMENT_TREE_DRAFTS)
         result = None
     elif explanation:
         from wqb.ai_checkpoints import _run_cancellable

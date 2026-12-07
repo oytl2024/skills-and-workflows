@@ -29,7 +29,8 @@ def prepare_group_lanes(paths, resources: list[dict], scope: dict, selected_opti
                         execution_package_version: int | None = None,
                         direct_knowledge_version: int | None = None,
                         retrieval_design_version: int | None = None,
-                        expression_tool_version: int | None = None) -> dict:
+                        expression_tool_version: int | None = None,
+                        task_simulation_cap: int | None = None) -> dict:
     """Input: existing paths, lane resources/scope/option/authority dicts and depth/width ints.
 
     Output: paused group and pre-model source certificates. No model, live request,
@@ -83,7 +84,7 @@ def prepare_group_lanes(paths, resources: list[dict], scope: dict, selected_opti
             raise ValueError('mixed technical exploration contracts')
         policy['technical_exploration_version']=1
     plans = [dict(run_id='lane-' + uuid4().hex, plan_digest=_digest(item)) for item in resources]
-    group = create_group(paths.run_root, plans, authority)
+    group = create_group(paths.run_root, plans, authority, task_simulation_cap=task_simulation_cap)
     certificates = []
     now = datetime.now(timezone.utc).isoformat()
     for lane, resource in zip(group['lanes'], resources):

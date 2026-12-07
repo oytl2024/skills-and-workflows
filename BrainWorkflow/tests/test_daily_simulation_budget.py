@@ -45,6 +45,52 @@ class DailySimulationBudgetTests(unittest.TestCase):
         row = api.read_daily_budget(self.a, NOW)
         self.assertEqual((row['used'], row['remaining'], row['lifetime_attempts']), (4000, 0, 4000))
 
+    def test_group_lifetime_cap_counts_children_and_does_not_roll_over(self):
+        from wqb.research_group import create_group
+        from wqb.runtime_control import RuntimePaused
+
+        group = create_group(self.root, [dict(run_id='lane-x', plan_digest='a' * 64),
+            dict(run_id='lane-y', plan_digest='b' * 64)],
+            dict(enable_live_api=False, max_runtime_seconds=600, max_recoveries=1), task_simulation_cap=4)
+        self.assertEqual(group['task_simulation_cap'], 4)
+        x, y = self.root / 'lane-x', self.root / 'lane-y'
+        api = self.api()
+        api.ensure_daily_policy(self.root)
+        api.charge_daily_budget(x, 3, 'multi', NOW)
+        with self.assertRaises(RuntimePaused):
+            api.charge_daily_budget(y, 2, 'too-many', NEXT)
+        api.charge_daily_budget(y, 1, 'last', NEXT)
+        api.charge_daily_budget(x, 3, 'multi', NEXT)
+        self.assertEqual(api.read_daily_budget(x, NEXT)['task_remaining'], 0)
+        self.assertEqual(api.read_daily_budget(y, NEXT)['used'], 1)
+        api.charge_daily_budget(self.a, 1, 'unrelated', NEXT)
+
+    def test_two_lanes_cannot_race_past_task_cap(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from wqb.research_group import create_group
+        from wqb.runtime_control import RuntimePaused
+
+        create_group(self.root, [dict(run_id='lane-x', plan_digest='a' * 64),
+            dict(run_id='lane-y', plan_digest='b' * 64)],
+            dict(enable_live_api=False, max_runtime_seconds=600, max_recoveries=1), task_simulation_cap=4)
+        api = self.api()
+        api.ensure_daily_policy(self.root)
+        start = Barrier(2, timeout=5)
+
+        def charge(name):
+            """Input: lane name. Output: whether a three-child charge was admitted."""
+            start.wait()
+            try:
+                api.charge_daily_budget(self.root / name, 3, name, NOW)
+            except RuntimePaused:
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(charge, ('lane-x', 'lane-y'))), [False, True])
+        self.assertEqual(api.read_daily_budget(self.root / 'lane-x', NOW)['task_used'], 3)
+
     def test_two_runs_share_balance_and_multichild_replay(self):
         api = self.api()
         api.ensure_daily_policy(self.root)

@@ -6,6 +6,21 @@ import unittest
 
 
 class ResearchTaskReportTests(unittest.TestCase):
+    def test_report_counts_unique_checked_results_not_provenance_copies(self):
+        from wqb.research_task_report import render_report
+
+        with TemporaryDirectory() as temporary:
+            run = Path(temporary)
+            checked = dict(status='CHECKED', alpha_id='one', expression_hash='a' * 64)
+            rows = [checked, dict(checked), dict(checked, status='PENDING', alpha_id='two'),
+                    dict(checked, expression_hash='')]
+            (run / 'all_alphas.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+            report = render_report(dict(runs_root=str(run), task_id='test', selection={},
+                status='failed', reason='', created_at='', ended_at=''))
+            metadata = json.loads(report.split('```json\n', 1)[1].split('\n```', 1)[0])
+            self.assertEqual(metadata['point_count'], 4)
+            self.assertEqual(metadata['unique_checked_observation_count'], 1)
+
     def test_report_exposes_measured_token_subtotal_and_unknown_attempts(self):
         from wqb.research_task_report import render_report
 

@@ -74,7 +74,7 @@ def _guard(group: Path):
     return json_lock_transition_guard(group / 'intent_guard', 5.0, 0.05, 'group intent busy')
 
 
-def create_group(runs_root: Path, plans: list[dict], authority: dict) -> dict:
+def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_simulation_cap: int | None = None) -> dict:
     """Input: runs Path, distinct lane plans list, finite authority dict. Output: paused group dict.
 
     This freezes membership only. It cannot adopt existing runs, invoke workers,
@@ -85,6 +85,8 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict) -> dict:
         raise ValueError('runs root cannot be a link')
     if not isinstance(plans, list) or not 1 <= len(plans) <= MAX_LANES:
         raise ValueError('expected bounded positive lane count')
+    if task_simulation_cap is not None and (type(task_simulation_cap) is not int or task_simulation_cap < 1):
+        raise ValueError('task_simulation_cap requires a positive integer')
     if (not isinstance(authority, dict) or set(authority) != {
             'enable_live_api', 'max_runtime_seconds', 'max_recoveries'}
             or type(authority['enable_live_api']) is not bool
@@ -113,6 +115,8 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict) -> dict:
                         lanes=lanes, authority=dict(authority),
                         budget_reference='workspace_daily_simulation_budget',
                         created_at=datetime.now(timezone.utc).isoformat())
+        if task_simulation_cap is not None:
+            manifest['task_simulation_cap'] = task_simulation_cap
         _write(group / 'group_manifest.json', manifest)
         _write(group / 'group_intent.json', dict(manifest_sha256=_digest(manifest),
             desired_state='paused', request_revision=uuid4().hex,

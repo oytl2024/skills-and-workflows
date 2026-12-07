@@ -430,8 +430,11 @@ def _daily_replay_maximum(run: Path, saved: dict | None, maximum: int, ceiling: 
         import os
         if not maximum or os.environ.get(DAILY_RECONCILE_ENV) == '1':
             from wqb.daily_simulation_budget import read_daily_budget
-            from wqb.runtime_control import DailyBudgetExhausted
-            raise DailyBudgetExhausted(read_daily_budget(run))
+            from wqb.runtime_control import DailyBudgetExhausted, RuntimePaused
+            budget = read_daily_budget(run)
+            if budget.get('task_remaining') == 0:
+                raise RuntimePaused('task simulation attempt budget exhausted')
+            raise DailyBudgetExhausted(budget)
         return maximum
     reserved = saved.get('identity', {}).get('maximum')
     if type(reserved) is not int or not 0 < reserved <= min(30, ceiling):

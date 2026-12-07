@@ -171,7 +171,11 @@ def render_report(task: dict) -> str:
             except (ValueError, TypeError, KeyError):
                 errors.append(dict(code='unreadable_runtime_record', path=str(path.relative_to(root))))
     metadata = {key: task[key] for key in ('task_id', 'selection', 'status', 'reason', 'created_at', 'ended_at')}
+    checked_identities = {(point['alpha_id'], point['expression_hash']) for point in points
+        if point.get('status') == 'CHECKED' and isinstance(point.get('alpha_id'), str) and point['alpha_id'].strip()
+        and isinstance(point.get('expression_hash'), str) and re.fullmatch('[0-9a-f]{64}', point['expression_hash'])}
     metadata.update(report_version=1, point_count=len(points), error_count=len(errors),
+                    unique_checked_observation_count=len(checked_identities),
                     planning_tokens=_planning_tokens(usage_paths))
     lines = ['<!-- research-task-report:v1 -->', '# ' + task['task_id'], _json_block(metadata),
         '## Initial Hypotheses And Planned Tree', _json_block(trees) if trees else 'No sealed tree was recorded.',

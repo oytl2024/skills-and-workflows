@@ -220,6 +220,9 @@ def _daily_pair_wait(run: Path, tree: dict, now: str, needed: int) -> dict:
     """Input: lane/tree/time/required count. Output: existing daily budget wait and its durable receipt."""
     from wqb.daily_simulation_budget import read_daily_budget
     budget = read_daily_budget(run, now)
+    if budget.get('task_remaining', needed) < needed:
+        return dict(next_action='task-simulation-budget-exhausted', tree=tree,
+                    daily_simulation_budget=budget, required_pair_count=needed)
     _write(_safe(run, 'runtime/tree_budget_wait.json'), dict(run_id=run.name,
         tree_digest=tree['tree_digest'], required_pair_count=needed, daily_simulation_budget=budget))
     return dict(next_action='daily-budget-wait', tree=tree, daily_simulation_budget=budget,

@@ -145,6 +145,24 @@ def _ensure_daily_policy_locked(runs_root: Path) -> dict:
         return policy
 
 
+def _task_balance(run: Path, ledger: dict) -> dict:
+    """Input: owning lane and shared ledger. Output: optional frozen task-wide lifetime balance."""
+    from wqb.research_group import group_for_run
+
+    group = group_for_run(run)
+    if group is None:
+        if (run / 'runtime/group_initialization.json').exists():
+            raise ValueError('initialized lane missing frozen group binding')
+        return {}
+    if 'task_simulation_cap' not in group:
+        return {}
+    cap = group['task_simulation_cap']
+    if type(cap) is not int or cap < 1:
+        raise ValueError('invalid frozen task simulation cap')
+    used = sum(ledger['run_totals'].get(lane['run_id'], 0) for lane in group['lanes'])
+    return dict(task_limit=cap, task_used=used, task_remaining=max(0, cap - used))
+
+
 def _snapshot(policy: dict, ledger: dict, run: Path, now: str | None) -> dict:
     """Input: policy/ledger dicts, run Path, ISO clock. Output: readonly daily balance and lifetime projection."""
     clock = _clock(now)
@@ -160,7 +178,8 @@ def _snapshot(policy: dict, ledger: dict, run: Path, now: str | None) -> dict:
     return dict(mode='daily', budget_date=day, timezone=BUDGET_TIMEZONE,
         limit=policy['limit'], used=used, remaining=max(0, policy['limit'] - used),
         next_reset_at=midnight.astimezone(timezone.utc).isoformat(),
-        lifetime_attempts=max(recorded, ledger['run_totals'].get(run.name, 0)), policy_id=policy['policy_id'])
+        lifetime_attempts=max(recorded, ledger['run_totals'].get(run.name, 0)), policy_id=policy['policy_id'],
+        **_task_balance(run, ledger))
 
 
 def read_daily_budget(run_dir: Path, now: str | None = None) -> dict:
@@ -237,6 +256,9 @@ def charge_daily_budget(run_dir: Path, count: int, charge_id: str | None = None,
             if previous != receipt:
                 raise ValueError('conflicting daily charge replay')
             return result
+        if 'task_remaining' in result and count > result['task_remaining']:
+            from wqb.runtime_control import RuntimePaused
+            raise RuntimePaused('task simulation attempt budget exhausted')
         prefix = charge_id.partition(':')[0]
         try:
             dated = datetime.strptime(prefix, '%Y-%m-%d').date().isoformat() == prefix
@@ -291,7 +313,8 @@ def remaining_submission_allowance(run_dir: Path, now: str | None = None) -> int
     if control.get('invalid'):
         raise ValueError('invalid submission budget authority')
     if control.get('simulation_budget_mode') == 'daily':
-        return read_daily_budget(run, now)['remaining']
+        daily = read_daily_budget(run, now)
+        return min(daily['remaining'], daily.get('task_remaining', daily['remaining']))
     limit, used = control.get('max_simulations'), control.get('simulation_attempts', 0)
     if not _nonnegative(limit) or not _nonnegative(used):
         raise ValueError('invalid legacy submission budget')

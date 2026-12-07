@@ -285,10 +285,16 @@ def run_workflow_driver(
             except RuntimePaused as error:
                 runtime_status = "paused" if (read_runtime_control(run).get("desired_state") == "paused"
                                               or str(error) == 'research group is paused') else "blocked"
+                if runtime_status == 'blocked' and str(error) == 'task simulation attempt budget exhausted':
+                    reason = 'task-simulation-budget-exhausted'
+                    break
                 reason = ('research_simulation_budget_exhausted'
                           if runtime_status == 'blocked' and str(error) == 'simulation attempt budget exhausted' else str(error))
                 break
             result = _repair_cooldown_result(run, result, now_func())
+            if result.get('next_action') == 'task-simulation-budget-exhausted':
+                runtime_status, reason = 'blocked', 'task-simulation-budget-exhausted'
+                break
             if (not reconciliation_only and result.get('next_action') not in {
                     'daily-budget-wait', 'rate-limit-wait', 'source-lock-wait', 'simulation-progress-wait'}
                     and not (result.get('source_bridge', {}).get('metadata', {}).get('operator_acknowledgement_required'))
@@ -393,7 +399,7 @@ def run_workflow_driver(
             if no_progress >= int(config.get("runtime_no_progress_limit", DEFAULT_NO_PROGRESS_LIMIT)):
                 runtime_status, reason = "blocked", "no_progress_detected"
                 break
-        if runtime_status == "blocked" and reason not in {*RESOURCE_ACTIONS, "maintenance_confirmation_required", "platform-validation-rejected"}:
+        if runtime_status == "blocked" and reason not in {*RESOURCE_ACTIONS, "maintenance_confirmation_required", "platform-validation-rejected", 'task-simulation-budget-exhausted'}:
             blocker = classify_blocker({**result, "next_action": reason})
             case = ensure_recovery_case(run, blocker, now_func())
             case = advance_scripted_recovery(run, case, config, now_func())

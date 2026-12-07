@@ -577,6 +577,11 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
         identity = dict(knowledge_root=str(root), selected_option=selected_option, authority=authority,
                         scope=scope, measurement_period=period, policy=policy, settings=settings,
                         repair_search_policy=supplied_repair)
+        task_cap = config.get('task_simulation_cap')
+        if 'task_simulation_cap' in config:
+            if type(task_cap) is not int or task_cap < 1:
+                raise ValueError('task_simulation_cap requires a positive integer')
+            identity['task_simulation_cap'] = task_cap
         from wqb.live_research_resources import live_mode
         if live_mode(config):
             identity['live_mcp_version'] = 1
@@ -647,6 +652,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                     raise ValueError('no source-backed exact-scope lane resources; local maintenance required')
                 repair_policies = [_repair_policy(resource, supplied_repair, rulebook=default_rulebook) for resource in resources]
                 prepared = prepare_group_lanes(paths, resources, scope, selected_option, authority,
+                    task_simulation_cap=task_cap,
                     plan_depth=policy['plan_depth'], initial_hypotheses=policy['initial_hypotheses'],
                     **({'execution_package_version': PACKAGE_VERSION} if use_package else {}),
                     **({'direct_knowledge_version': 1} if direct else {}),

@@ -279,13 +279,17 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                 continue
             try:
                 from wqb.runtime_control import _read, DAILY_RECONCILE_ENV
+                allowance = maximum - reserved
                 if _read(root / 'runtime_control.json').get('simulation_budget_mode') == 'daily':
                     from wqb.daily_simulation_budget import read_daily_budget
                     budget = read_daily_budget(root)
+                    allowance = min(allowance, budget.get('task_remaining', allowance))
+                    if not allowance:
+                        raise RuntimePaused('task simulation attempt budget exhausted')
                     import os
                     if not budget['remaining'] or os.environ.get(DAILY_RECONCILE_ENV) == '1':
                         raise DailyBudgetExhausted(budget)
-                plan = executor.prepare(root, parent, history, maximum - reserved)
+                plan = executor.prepare(root, parent, history, allowance)
                 if getattr(executor, 'supports_plan_preparation', False) is True:
                     from wqb.repair_policy import verify_consumed_plan
                     verify_consumed_plan(root, plan)
