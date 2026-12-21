@@ -8,6 +8,7 @@ from typing import Any
 import requests
 
 from wqb.recorder import RunRecorder
+from wqb.simulator import FAILED as FAILED_SIMULATION_STATES
 from wqb.rate_limit_state import cooldown_is_active, read_rate_limit_state, record_rate_limit, reset_rate_limit, check_source_retry_authorization, RateLimitRecoveryRequired
 
 
@@ -35,6 +36,10 @@ def _checks_need_recovery(row: dict) -> bool:
 
 class RepairRecoveryPending(RuntimeError):
     """Input: recovery explanation. Output: exception. Mark a known progress URL as safe to resume."""
+
+
+class RepairPlatformRejected(RuntimeError):
+    """A completed platform rejection has no measured Alpha and cannot be replayed."""
 
 
 class RepairResultUnknown(RepairRecoveryPending):
@@ -66,8 +71,9 @@ def _record_progress_wait(subrun: Path, variant: dict, exc: Exception, phase: st
     response = getattr(exc, 'response', None)
     retry_after = response.headers.get('Retry-After') if response is not None else None
     try:
-        delay = max(REPAIR_PROGRESS_RETRY_SECONDS, float(retry_after or 0))
-    except (ValueError, TypeError):
+        from wqb.simulation_request_policy import retry_after_seconds
+        delay = max(REPAIR_PROGRESS_RETRY_SECONDS, retry_after_seconds(str(retry_after or 0)))
+    except requests.exceptions.InvalidHeader:
         delay = REPAIR_PROGRESS_RETRY_SECONDS
     wake = (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()
     evidence = {'expression_hash': variant['expression_hash'], 'next_poll_at': wake,
@@ -329,6 +335,9 @@ class RepairRuntimeExecutor:
             if identity in checked:
                 continue
             prior = [event for event in events if event.get("expression_hash") == identity]
+            rejected = next((event for event in reversed(prior) if event.get('event') == 'ERROR'), None)
+            if rejected is not None:
+                raise RepairPlatformRejected(rejected.get('message', 'repair rejected by platform'))
             submitted = next((event for event in reversed(prior) if event.get("event") == "SUBMITTED"), None)
             if submitted is None:
                 submission_events = [event for event in prior if event.get('event') in {
@@ -352,6 +361,14 @@ class RepairRuntimeExecutor:
                     raise
                 except Exception as exc:
                     response = getattr(exc, "response", None)
+                    if isinstance(exc, requests.exceptions.HTTPError) and cli.definitive_submission_rejection(exc) and response.status_code == 400:
+                        from wqb.submission_attempts import platform_validation_rejection
+                        category = platform_validation_rejection(exc) or 'request'
+                        message = 'Repair simulation rejected (HTTP 400: ' + category + ')'
+                        recorder.append_jsonl('simulation_events.jsonl', {**variant, 'event': 'ERROR', 'message': message})
+                        recorder.append_jsonl('run_errors.jsonl', dict(stage='repair_submit', status_code=400,
+                            message=message, expression_hash=identity))
+                        raise RepairPlatformRejected(message) from exc
                     if isinstance(exc, requests.exceptions.HTTPError) and getattr(response, "status_code", 0) == 429:
                         rate_state = record_rate_limit(subrun, "repair_submit", exc, variant, datetime.now(timezone.utc).isoformat())
                         recorder.append_jsonl("simulation_events.jsonl", {"event": "RATE_LIMITED", **variant})
@@ -369,10 +386,25 @@ class RepairRuntimeExecutor:
                     alpha_id = completed['alpha_id']
                 else:
                     progress = cli.poll_simulation(client, str(submitted["progress_url"]), max_retry_after_polls=0)
+                    if str(progress.get('status', '')).strip().upper() in FAILED_SIMULATION_STATES:
+                        from wqb.research_task_report import _clean
+                        reason = _clean(str(progress.get('message') or 'Repair simulation failed'))[:500]
+                        recorder.append_jsonl('simulation_events.jsonl', {**variant, 'event': 'ERROR', 'message': reason})
+                        recorder.append_jsonl('run_errors.jsonl', dict(stage='repair_poll',
+                            status_code='SIMULATION_ERROR', message=reason, expression_hash=identity))
+                        raise RepairPlatformRejected(reason)
                     alpha_id = cli.extract_alpha_id(progress)
                     recorder.append_jsonl('simulation_events.jsonl', {'event': 'SIMULATION_COMPLETED', 'alpha_id': alpha_id, **variant})
                 phase = 'check'
-                summary = cli.fetch_check_summary(client, alpha_id)
+                if getattr(client, 'measurement_window_required', False) is True:
+                    matched = cli._match_frozen_inflight(client, [variant], [alpha_id])
+                    if not matched:
+                        raise RepairRecoveryPending('Repair result identity differs from submitted expression/settings')
+                    summary = cli.fetch_check_summary(client, alpha_id, alpha_detail=matched[0][2])
+                else:
+                    summary = cli.fetch_check_summary(client, alpha_id)
+                if summary.alpha_id != alpha_id:
+                    raise RepairRecoveryPending('Repair check returned a different Alpha identity')
             except RateLimitRecoveryRequired as exc:
                 raise RepairRateLimited(exc.retry_at, exc.source_run_dir) from exc
             except requests.exceptions.RequestException as exc:

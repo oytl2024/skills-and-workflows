@@ -32,6 +32,43 @@ class ResearchTaskConsoleTests(unittest.TestCase):
         self.assertTrue(result['options'][0]['startable'])
         self.assertEqual(result['tasks'], [])
 
+    def test_application_snapshot_and_command_refresh_skip_global_runtime(self):
+        from wqb import console_server as console
+        config = self.paths.workflow_root / 'configs'
+        config.mkdir(parents=True)
+        (config / 'workflow_local.json').write_text('{"independent_tasks_version":1}', encoding='utf-8')
+        server = console.make_console_server('127.0.0.1', 0, self.paths)
+        self.addCleanup(server.server_close)
+        with patch.object(console, 'load_runtime_state', side_effect=AssertionError('global scan')):
+            self.assertEqual(console._application_snapshot(server, self.paths)['task_mode'], 1)
+            self.assertEqual(console._fresh_application_state(server, self.paths)['option_cards'], [])
+
+    def test_task_receipt_preserves_start_identity_on_reconnect(self):
+        from wqb.console_api import project_application, submit_command, project_command_statuses
+        config = self.paths.workflow_root / 'configs'
+        config.mkdir(parents=True)
+        (config / 'workflow_local.json').write_text('{"independent_tasks_version":1}', encoding='utf-8')
+        state = dict(option_cards=[dict(option_id='new', candidate_scope='USA D1 TOP3000')])
+        snapshot = project_application(self.paths, state, 'test', 1)
+        command = dict(action='start', command_id='once', selected_option_id='new',
+                       expected_revision=snapshot['request_revision'], group_id='none')
+        reply = submit_command(self.paths, command, state_reader=lambda: state,
+            action_runner=lambda *_: dict(status='accepted', task_id='new-task'))
+        self.assertEqual(reply['task_id'], 'new-task')
+        self.assertIn(reply, project_command_statuses(self.paths))
+
+    def test_task_group_uses_validated_pointer_without_legacy_discovery(self):
+        from wqb.research_tasks import create_task
+        from wqb.research_task_console import project_tasks
+        task = create_task(self.paths.runs_root, 'active', {'scope': self.command['selected_scope']})
+        pointer = Path(task['runs_root']) / 'active_research_group.json'
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        pointer.write_text('{"group_id":"../escape"}', encoding='utf-8')
+        with patch('wqb.console_state.load_runtime_state', side_effect=AssertionError('legacy scan')):
+            result = project_tasks(self.paths, {}, 'test', 1)
+        self.assertIn('invalid active research group pointer', result['blocker'])
+        self.assertTrue(result['allowed_actions']['stop'])
+
     def test_starts_route_into_distinct_namespaces(self):
         from wqb.research_task_console import start_task
         from wqb.research_tasks import list_tasks
@@ -47,6 +84,24 @@ class ResearchTaskConsoleTests(unittest.TestCase):
         self.assertNotEqual(calls[0], calls[1])
         self.assertNotEqual(first['task_id'], second['task_id'])
         self.assertEqual(len(list_tasks(self.paths.runs_root)), 2)
+
+    def test_initial_snapshot_does_not_read_or_display_failed_task_as_start_blocker(self):
+        from wqb.research_task_console import project_tasks
+        from wqb.research_tasks import create_task, update_task
+
+        old = create_task(self.paths.runs_root, 'old', {'scope': self.command['selected_scope']})
+        update_task(self.paths.runs_root, old['task_id'], status='failed', reason='research-loop-blocked')
+        with patch('wqb.console_state.load_runtime_state', return_value={}) as detail, \
+                patch('wqb.console_api.project_application', return_value={}) as project:
+            first = project_tasks(self.paths, {}, 'test', 1)
+            detail.assert_not_called()
+            self.assertTrue(first['allowed_actions']['start'])
+            self.assertIsNone(first['selected_task_id'])
+            self.assertEqual(first['blocker'], '')
+            self.assertEqual(first['tasks'][0]['reason'], 'research-loop-blocked')
+            historical = project_tasks(self.paths, {}, 'test', 2, old['task_id'])
+            self.assertEqual(historical['blocker'], 'research-loop-blocked')
+            project.assert_called_once()
 
     def test_unresolvable_preparation_is_terminal_report_not_notification(self):
         from wqb.research_task_console import start_task

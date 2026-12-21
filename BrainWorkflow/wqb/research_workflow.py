@@ -108,6 +108,12 @@ def numeric_param_count(expression: str) -> int:
     return len(set(values))
 
 
+def is_live_preplanned(policy: dict) -> bool:
+    """Input: frozen research policy. Output: whether validated live trees own complexity decisions."""
+    return isinstance(policy, dict) and all(type(policy.get(key)) is int and policy[key] == 1
+        for key in ('live_mcp_version', 'preplanned_tree_version'))
+
+
 def precheck_expression(expression: str, stage: str) -> WorkflowPrecheck:
     """Input: expression and workflow stage. Output: precheck result. Reject over-complex scout ideas."""
     line_count = len([line for line in expression.splitlines() if line.strip()])

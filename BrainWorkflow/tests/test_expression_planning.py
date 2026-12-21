@@ -22,6 +22,30 @@ def context():
 
 
 class ExpressionPlanningTests(unittest.TestCase):
+    def test_logical_calls_have_one_identity_through_reverse_and_selection(self):
+        from wqb.expression_planning import output_schema
+        from wqb.hypothesis_selection import _expression
+        from wqb.initial_research_planning import _compiled_graph
+        source = context()
+        source['technical_exploration_version'] = 1
+        primary = design()
+        primary['treatment'] = call('if_else', call('and', field(), call('not', field())), field(), literal(0))
+        reverse = deepcopy(primary)
+        for arm in ('baseline', 'treatment'):
+            reverse[arm] = dict(kind='unary', operator='-', input=primary[arm])
+        link = dict(design_index=1, arm_id='treatment', interpretation='Opposite effect', targets=[])
+        node = dict(node_id='root', parent_id=None, parent_arm_id=None, design_index=0,
+                    targets=dict(baseline=[], treatment=[]), fallback=[], reverse={'treatment': link})
+        answer = dict(summary='Check named logical calls.', designs=[primary, reverse],
+                      tree=dict(roots=['root'], nodes=[node]))
+        brief = dict(plan_depth=2, max_width=4, measurement_period=dict(start='2014-01-01', end='2023-12-29'),
+                     output_schema=output_schema(), compatible_template_receipts=[])
+        _compiled_graph(answer, source, SCOPE, brief)
+        self.assertEqual(_expression('and(signal, not(signal))'), _expression('and( signal,not(signal) )'))
+        link['arm_id'] = 'baseline'
+        with self.assertRaisesRegex(ValueError, 'same primary arm'):
+            _compiled_graph(answer, source, SCOPE, brief)
+
     def test_generic_design_requires_explicit_resource_contract(self):
         from wqb.hypothesis_design import compile_hypothesis_design
         supplied = context()

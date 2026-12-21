@@ -15,6 +15,12 @@ CHECK_PENDING_RETRY_SECONDS = 60
 CHECK_RECOVERY_RECEIPT = 'stages/backtest/check_recovery.json'
 
 
+def _require_unique_alphas(rows: list[dict]) -> None:
+    """Input: validated observations. Output: reject ambiguous check lookup before fetching or writing."""
+    if len({row['alpha_id'] for row in rows}) != len(rows):
+        raise ValueError('ambiguous Alpha identity for check recovery')
+
+
 def recover_pending_checks(root: Path, fetch) -> dict:
     """Input: run Path and (alpha_id:str)->CheckSummary callable. Output: receipt dict. Journal bounded checks and publish atomically."""
     path = root / CHECK_RECOVERY_RECEIPT
@@ -22,6 +28,7 @@ def recover_pending_checks(root: Path, fetch) -> dict:
     digest = hashlib.sha256(data.read_bytes()).hexdigest()
     receipt = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     if receipt:
+        _require_unique_alphas(receipt['rows'])
         if receipt.get('run_id') != root.name:
             raise ValueError('check recovery belongs to another run')
         if digest == receipt.get('output_sha256') and receipt.get('status') == 'prepared':
@@ -36,6 +43,7 @@ def recover_pending_checks(root: Path, fetch) -> dict:
                 return receipt
     else:
         rows = checked_research_rows(root)
+        _require_unique_alphas(rows)
         targets = [row for row in rows if research_benchmark_label(row, root) == 'pending_review']
         if not rows or not targets or len(targets) > MAX_CHECK_RECOVERY_ROWS:
             raise ValueError('bounded checked identities required for check recovery')

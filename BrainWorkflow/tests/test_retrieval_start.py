@@ -189,6 +189,8 @@ class RetrievalStartTests(unittest.TestCase):
 
         def fake_transport(config, meta):
             """Input: frozen plan and metadata. Output: local simulation journal, no network."""
+            from wqb.cli import _hypothesis_source_selection
+            _hypothesis_source_selection(config)
             source = run.parent / ('source-' + meta['tree_plan_id'][:10])
             source.mkdir()
             def save(name, rows):

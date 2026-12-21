@@ -18,7 +18,8 @@ EVIDENCE_LOCK_TIMEOUT_SECONDS = 5
 EVIDENCE_LOCK_SLEEP_SECONDS = 0.01
 REQUIRED_BASELINE_CHECKS = {"LOW_SHARPE", "LOW_FITNESS"}
 REQUIRED_CORRELATION_CHECKS = {"SELF_CORRELATION", "PROD_CORRELATION"}
-SUBMISSION_CHECKS = REQUIRED_CORRELATION_CHECKS | {"DATA_DIVERSITY", "REGULAR_SUBMISSION"}
+SUBMISSION_CHECKS = REQUIRED_CORRELATION_CHECKS | {
+    "DATA_DIVERSITY", "REGULAR_SUBMISSION", "POWER_POOL_CORRELATION", "MATCHES_THEMES"}
 SELF_POOL_REVISION_FILENAME = 'self_pool_revision'
 
 
@@ -47,27 +48,30 @@ def _checks(payload: dict) -> list | None:
     checks = metrics.get("checks") if isinstance(metrics, dict) else None
     if not isinstance(checks, list) or not checks:
         return None
-    if any(not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]
-           or not isinstance(item.get("result"), str) for item in checks):
+    if any(not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip()
+           or not isinstance(item.get("result"), str) or not item["result"].strip() for item in checks):
         return None
     if len({item["name"] for item in checks}) != len(checks):
         return None
     return checks
 
 
+def check_identity_matches(alpha_id: str, detail: dict, response: dict) -> bool:
+    """Input: Alpha ID and platform responses. Output: reject mismatched echoed identities, including JSON types."""
+    if not isinstance(detail, dict) or not isinstance(response, dict):
+        return False
+    for row in (detail, response):
+        if row.get('id', alpha_id) != alpha_id or row.get('status', 'UNSUBMITTED') != 'UNSUBMITTED':
+            return False
+    from wqb.measurement_window import _same_json
+    return all(key not in response or (key in detail and _same_json(response[key], detail[key]))
+               for key in ('settings', 'regular'))
+
+
 def _verified_payload(alpha_id: str, detail: dict, response: dict) -> tuple[dict, dict] | None:
     """Input: str ID, raw dicts. Output: (check payload, metrics) or None; require complete hard-pass evidence."""
     identity = _identity(alpha_id, detail)
-    if identity is None or not isinstance(response, dict):
-        return None
-    # A full-check response may echo identity, but must never contradict the first detail.
-    if "id" in response and response["id"] != alpha_id:
-        return None
-    if "settings" in response and _canonical(response["settings"]) != _canonical(identity["settings"]):
-        return None
-    if "regular" in response and response["regular"] != detail["regular"]:
-        return None
-    if "status" in response and response["status"] != "UNSUBMITTED":
+    if identity is None or not check_identity_matches(alpha_id, detail, response):
         return None
     baseline = _checks(detail)
     full = _checks(response)
@@ -162,7 +166,7 @@ def invalidate_self_pool(knowledge_root: Path, cause: str) -> None:
         _write_record(path, {'revision': uuid4().hex, 'causes': [*state['causes'], cause]})
 
 
-def load_candidate_evidence(client, alpha_id: str) -> tuple[dict, dict] | None:
+def load_candidate_evidence(client, alpha_id: str, *, expected: dict | None = None) -> tuple[dict, dict] | None:
     """Input: client, Alpha str. Output: cached tuple or None. Serialize reuse with SELF pool invalidation."""
     path = _cache_path(client, alpha_id)
     if path is None:
@@ -170,12 +174,12 @@ def load_candidate_evidence(client, alpha_id: str) -> tuple[dict, dict] | None:
     try:
         with json_lock_transition_guard(_self_pool_path(path), EVIDENCE_LOCK_TIMEOUT_SECONDS,
                                         EVIDENCE_LOCK_SLEEP_SECONDS, 'candidate SELF pool is busy'):
-            return _load_candidate_evidence(client, alpha_id)
+            return _load_candidate_evidence(client, alpha_id, expected)
     except (OSError, ValueError):
         return None
 
 
-def _load_candidate_evidence(client, alpha_id: str) -> tuple[dict, dict] | None:
+def _load_candidate_evidence(client, alpha_id: str, expected: dict | None = None) -> tuple[dict, dict] | None:
     """Input: client, str ID. Output: raw-derived (check payload, metrics) or None; never request the platform."""
     try:
         options = _cache_options(client, alpha_id)
@@ -208,11 +212,41 @@ def _load_candidate_evidence(client, alpha_id: str) -> tuple[dict, dict] | None:
         if verified is None:
             return None
         payload, metrics = verified
+        if expected is not None:
+            from wqb.measurement_window import _same_json
+            settings = expected.get('settings')
+            identity = record['identity']
+            if (expected.get('expression') != identity['expression'] or not isinstance(settings, dict)
+                    or not settings or not all(key in identity['settings'] and
+                        _same_json(value, identity['settings'][key]) for key, value in settings.items())):
+                return None
         audit = {"evidence_source": "cached", "checked_at": checked_at,
                  "expires_at": min(expires_at, checked_at + validity), "persistence_status": "persisted"}
         return payload, {**metrics, "candidate_evidence": audit}
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         return None
+
+
+def has_current_candidate_evidence(root: Path, row: dict) -> bool:
+    """Input: knowledge root and checked row. Output: exact, still-valid proof for live approval, without IO to WQB."""
+    from types import SimpleNamespace
+    from wqb.cli import simulation_identity_hash
+    metrics = row.get('metrics')
+    audit = metrics.get('candidate_evidence') if isinstance(metrics, dict) else None
+    if not isinstance(audit, dict) or audit.get('persistence_status') != 'persisted':
+        return False
+    settings, expression = row.get('settings'), row.get('expression')
+    if not isinstance(settings, dict) or not isinstance(expression, str):
+        return False
+    if row.get('expression_hash') != simulation_identity_hash(expression, settings):
+        return False
+    cached = load_candidate_evidence(SimpleNamespace(knowledge_root=root), row['alpha_id'], expected=row)
+    if cached is None:
+        return False
+    evidence = cached[1]['candidate_evidence']
+    expiry = audit.get('expires_at')
+    return (type(expiry) in (int, float) and math.isfinite(expiry) and time.time() < expiry
+            and audit.get('checked_at') == evidence['checked_at'])
 
 
 def _file_revision(path: Path) -> str:

@@ -4,11 +4,13 @@ import math
 from contextlib import nullcontext
 from typing import Any
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
 from wqb.auth import load_credentials
 from wqb.request_metrics import record_request
+from wqb.simulation_request_policy import MAX_RETRY_SECONDS, retry_after_seconds
 from wqb.runtime_control import CONTROL_ENV, check_submission_allowed, cooperative_sleep
 
 
@@ -28,11 +30,11 @@ class WQBClient:
         session: requests.Session | None = None,
         metrics_run_dir: Path | None = None,
     ) -> None:
-        if timeout_seconds <= 0:
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be greater than 0")
-        if max_retries < 0:
+        if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be greater than or equal to 0")
-        if base_backoff_seconds < 0:
+        if not 0 <= base_backoff_seconds <= MAX_RETRY_SECONDS / max(1, max_retries):
             raise ValueError("base_backoff_seconds must be greater than or equal to 0")
         self.timeout_seconds = timeout_seconds
         self.max_retries = max_retries
@@ -103,8 +105,8 @@ class WQBClient:
                 error.simulation_submit = False
                 raise error
             retry_after = response.headers.get("Retry-After")
-            if retry_after and attempt < self.max_retries:
-                cooperative_sleep(float(retry_after))
+            if retry_after is not None and attempt < self.max_retries:
+                cooperative_sleep(retry_after_seconds(retry_after))
                 continue
             if response.status_code == 429 and attempt < self.max_retries:
                 cooperative_sleep(self.base_backoff_seconds * (attempt + 1))
@@ -136,7 +138,9 @@ class WQBClient:
             url = f"{BASE_URL}/{path.lstrip('/')}"
         managed = bool(os.environ.get(CONTROL_ENV))
         # Simulation POST has no idempotency guarantee; let the durable driver own retries.
-        simulation_submit = method.upper() == "POST" and url.rstrip('/').endswith('/simulations')
+        simulation_submit = method.upper() == "POST" and urlsplit(url).path.rstrip('/').endswith('/simulations')
+        if method.upper() == "POST":
+            kwargs["allow_redirects"] = False
         managed_submit = managed and simulation_submit
         from wqb.research_group import (account_cooldown_source, reserve_payloads,
             record_payload_outcome, record_account_429, check_account_cooldown,
@@ -148,7 +152,7 @@ class WQBClient:
             check_account_cooldown(shared_source, submission=simulation_submit)
         if not self.authenticated:
             self.authenticate()
-        retry_limit = 0 if simulation_submit else self.max_retries
+        retry_limit = 0 if method.upper() == "POST" else self.max_retries
         if max_attempts is not None:
             retry_limit = min(retry_limit, max_attempts - 1)
         for attempt in range(retry_limit + 1):
@@ -197,7 +201,7 @@ class WQBClient:
                     if 200 <= response.status_code < 300 and response.headers.get('Location'):
                         record_account_progress(run, prior_rate, 'group_simulation_submission_accepted')
             if simulation_submit:
-                if response.status_code >= 500:
+                if 300 <= response.status_code < 400 or response.status_code >= 500:
                     raise RuntimeError("simulation submission outcome unknown after server error; reconcile before retry")
                 return response
             if shared_source and response.status_code == 429:
@@ -207,8 +211,8 @@ class WQBClient:
                 error.simulation_submit = False
                 raise error
             retry_after = response.headers.get("Retry-After")
-            if respect_retry_after and retry_after and attempt < retry_limit:
-                cooperative_sleep(float(retry_after))
+            if respect_retry_after and retry_after is not None and attempt < retry_limit:
+                cooperative_sleep(retry_after_seconds(retry_after))
                 continue
             if response.status_code == 401 and attempt < retry_limit:
                 self.authenticated = False

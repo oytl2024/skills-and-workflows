@@ -13,6 +13,19 @@ from tests.test_workflow_stage_outcomes import checked_alpha, write_rows
 
 
 class PendingCheckRecoveryTests(unittest.TestCase):
+    def test_conflicting_alpha_hashes_never_fetch_or_publish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            row = checked_alpha('qualified', hard_pass=False, pending=['SELF_CORRELATION'])
+            write_rows(root, [row, dict(row, expression_hash='other')])
+            data = root / 'all_alphas.jsonl'
+            original = data.read_bytes()
+            fetch = Mock()
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                recover_pending_checks(root, fetch)
+            fetch.assert_not_called()
+            self.assertEqual(original, data.read_bytes())
+
     def test_second_publication_interruption_accepts_previous_published_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -140,7 +153,8 @@ class PendingCheckRecoveryTests(unittest.TestCase):
         checks = [{'name': n, 'result': 'PASS'} for n in ('LOW_SHARPE', 'LOW_FITNESS')]
         checks += [{'name': n, 'result': 'PENDING'} for n in ('POWER_POOL_CORRELATION', 'MATCHES_THEMES')]
         client.get_json.side_effect = [{'is': {'checks': checks}}, {'is': {'checks': [
-            {'name': x['name'], 'result': 'PASS'} for x in checks]}}]
+            {'name': x['name'], 'result': 'PASS'} for x in checks] + [
+            {'name': 'SELF_CORRELATION', 'result': 'PASS'}, {'name': 'PROD_CORRELATION', 'result': 'PASS'}]}}]
         summary = fetch_check_summary(client, 'a')
         self.assertTrue(summary.hard_pass)
         self.assertEqual(client.get_json.call_count, 2)

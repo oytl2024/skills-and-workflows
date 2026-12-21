@@ -1078,7 +1078,10 @@ def _frozen_policy(run: Path) -> tuple[dict, str]:
                 raise ValueError('expression Repair field differs from frozen context')
         for row in resources['operator_rows']:
             matches=[candidate for candidate in snapshot.get('operator_rows',[]) if candidate.get('operator')==row['operator']]
-            if len(matches)!=1 or any(matches[0].get(key)!=row.get(key) for key in ('definition','definition_basis')):
+            keys = ('definition', 'definition_basis')
+            if resources.get('call_shape_version') == 1:
+                keys += ('raw_definition', 'raw_description')
+            if len(matches)!=1 or any(matches[0].get(key)!=row.get(key) for key in keys):
                 raise ValueError('expression Repair signature differs from frozen context')
         return policy,manifest_digest
     resources = policy.get('resources', {})

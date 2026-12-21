@@ -14,6 +14,26 @@ from wqb.runtime_control import CONTROL_ENV, RuntimePaused, read_runtime_control
 
 
 class MeasurementWindowClientModeTests(unittest.TestCase):
+    def test_read_rejects_unsafe_delays(self):
+        for hint in ("NaN", "inf", "bad", "-1", "999999"):
+            session = FakeSession([FakeResponse(429, {"Retry-After": hint}), FakeResponse()])
+            client = WQBClient(session=session)
+            client.authenticated = True
+            with self.subTest(hint=hint), patch("wqb.client.cooperative_sleep") as sleep:
+                with self.assertRaises(requests.exceptions.InvalidHeader):
+                    client.request("GET", "/p")
+                sleep.assert_not_called()
+
+    def test_post_redirect_and_query_never_replay(self):
+        for code in (307, 503):
+            session = FakeSession([FakeResponse(code, {"Retry-After": "1"}), FakeResponse()])
+            client = WQBClient(session=session)
+            client.authenticated = True
+            with patch("wqb.client.cooperative_sleep"), self.assertRaisesRegex(RuntimeError, "outcome unknown"):
+                client.post_json("/simulations/?x=1", {})
+            self.assertEqual(len(session.requests), 1)
+            self.assertFalse(session.requests[0][2]["allow_redirects"])
+
     def test_only_matching_frozen_catalog_or_live_tree_requests_window_evidence(self):
         from wqb.cli import build_client
 

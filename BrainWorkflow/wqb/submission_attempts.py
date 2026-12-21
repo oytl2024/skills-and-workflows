@@ -32,6 +32,29 @@ def terminal_submission_event(event: dict) -> bool:
         kind == 'SUBMISSION_REJECTED' and event.get('platform_validation') in ('scope', 'settings', 'expression'))
 
 
+def unresolved_submissions(events: list[dict]) -> list[dict]:
+    """Input: chronological source events. Output: unsettled requests, separating children of the same batch."""
+    pending = {}
+    names = ('expression_hash', 'progress_url', 'simulation_id')
+    for row in events:
+        kind = row.get('event')
+        if kind not in ('SUBMITTED', 'CHECKED', 'ERROR'):
+            continue
+        key = tuple(str(row.get(name) or '').strip() for name in names)
+        if not any(key):
+            continue
+        if kind == 'SUBMITTED':
+            pending[key] = row
+            continue
+        # Legacy terminal rows can omit the URL. A URL shared by many children
+        # or a hash reused at different URLs is insufficient on its own.
+        matches = [prior for prior in pending if any(x and x == y for x, y in zip(key, prior))
+                   and not any(x and y and x != y for x, y in zip(key, prior))]
+        if len(matches) == 1:
+            pending.pop(matches[0])
+    return list(pending.values())
+
+
 def start_submission_attempt(recorder: Any, items: list[dict[str, Any]], stage: str) -> str:
     """Input: recorder, candidate rows and stage. Output: attempt ID. Persist intent before the platform POST."""
     attempt_id = uuid4().hex

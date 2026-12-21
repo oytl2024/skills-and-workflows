@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from wqb.runtime_control import _write, check_submission_allowed, RuntimePaused, DailyBudgetExhausted
-from wqb.repair_runtime import RepairProgressPending, RepairRateLimited, RepairResultUnknown
+from wqb.repair_runtime import RepairPlatformRejected, RepairProgressPending, RepairRateLimited, RepairResultUnknown
 from wqb.repair_unknown import quarantine_source, record_unknown, local_completion_source
 from wqb.repair_trace import compare_repair_experiment
 from wqb.repair_identity import verified_platform_alias, matching_simulation_rows, identity_hash_scheme
@@ -436,6 +436,13 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         except RuntimePaused:
             _write(path, receipt)
             raise
+        except RepairPlatformRejected as exc:
+            # A rejected experiment isn't a weak observation. Other parents can still run.
+            receipt['stopped_parents'].append(key)
+            attempt.update(phase='platform_rejected', status='rejected', children=[],
+                automatic_resubmission_allowed=False, experiment_trace=dict(schema_version=1,
+                    baseline=parent, outcome='inconclusive', metric_changes={},
+                    submission_qualified=False, reason=str(exc)[:500]))
         except RepairResultUnknown as exc:
             attempt.update(phase='result_unknown', status='result_unknown', children=[],
                 source_run_dir=exc.source_run_dir,

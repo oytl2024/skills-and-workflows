@@ -38,7 +38,10 @@ def project_tasks(paths, state: dict, epoch: str, sequence: int, selected_task_i
     import hashlib
     root = canonical_runs_root(paths.runs_root)
     rows = list_tasks(root)
-    selected = next((row for row in rows if row['task_id'] == selected_task_id), None) if selected_task_id else (rows[0] if rows else None)
+    if selected_task_id:
+        selected = next((row for row in rows if row['task_id'] == selected_task_id), None)
+    else:
+        selected = next((row for row in rows if row['status'] not in TERMINAL and not row.get('unreadable')), None)
     result = dict(schema_version=1, server_epoch=epoch, sequence=sequence,
         evidence_at=datetime.now(timezone.utc).isoformat(), request_revision='', task_mode=1,
         group=dict(group_id='none', status='idle', desired_state='paused'), lanes=[], blocker='',
@@ -47,8 +50,9 @@ def project_tasks(paths, state: dict, epoch: str, sequence: int, selected_task_i
         result.update(selected_task_id=selected['task_id'], blocker=selected['reason'])
     elif selected:
         scoped = task_paths(paths, selected['task_id'])
-        detail = load_runtime_state(scoped)
-        detail['option_cards'] = state.get('option_cards', [])
+        # project_application validates the group pointer and reads its lanes directly.
+        pointer = scoped.runs_root / 'active_research_group.json'
+        detail = {} if pointer.exists() else load_runtime_state(scoped)
         view = project_application(scoped, detail, epoch, sequence)
         for key in ('group', 'lanes', 'preparation'):
             if key in view:

@@ -18,6 +18,51 @@ COMPARISONS = {'>': ast.Gt, '>=': ast.GtE, '<': ast.Lt, '<=': ast.LtE, '==': ast
 UNARY = {'+': ast.UAdd, '-': ast.USub}
 
 
+def _check_call_shape(node: dict, rows: list, kinds: dict, path: str) -> None:
+    """Input: structural call, scoped raw definitions and field types. Output: reject only unambiguous conflicts."""
+    from wqb.brain_expression_syntax import parse_expression
+    name = node['operator']
+    matches = [row for row in rows if row.get('operator') == name]
+    if len(matches) != 1:
+        return
+    row = matches[0]
+    raw = row.get('raw_definition')
+    if not isinstance(raw, str) or len(raw) > 1024:
+        return
+    # Parse simple parameter lists, not free-form descriptions, overloads or examples.
+    try:
+        signature = parse_expression(raw.strip())
+    except (SyntaxError, ValueError, RecursionError):
+        return
+    if (not isinstance(signature, ast.Call) or not isinstance(signature.func, ast.Name)
+            or signature.func.id != name or not all(isinstance(arg, ast.Name) for arg in signature.args)
+            or any(not kw.arg for kw in signature.keywords)):
+        return
+    required = [arg.id for arg in signature.args]
+    names = required + [kw.arg for kw in signature.keywords]
+    if len(names) != len(set(names)):
+        return
+    description = str(row.get('raw_description') or '').lower()
+    if name in {'add', 'multiply', 'max', 'min'} or any(
+            marker in description for marker in ('or more', 'variadic', 'variable number')):
+        return
+    args, kwargs = node['args'], node['kwargs']
+    bound = dict(zip(names, args))
+    if len(args) > len(names) or set(bound).intersection(kwargs):
+        raise ExpressionConstructionError('operator_signature', path, f'{name}: extra or duplicate input; {raw}')
+    bound.update(kwargs)
+    if set(required) - bound.keys() and not (set(kwargs) - set(names)):
+        raise ExpressionConstructionError('operator_signature', path, f'{name}: missing required input; {raw}')
+    if not required:
+        return
+    first = bound.get(required[0])
+    if isinstance(first, dict) and first.get('kind') == 'field':
+        kind = kinds.get((first.get('dataset_id'), first.get('field_id')))
+        if (name in {'vec_avg', 'vec_count', 'vec_sum'} and kind in ('MATRIX', 'GROUP')
+                or name == 'rank' and kind in ('VECTOR', 'GROUP')):
+            raise ExpressionConstructionError('field_type', path, f'{name}: incompatible direct {kind} input')
+
+
 class ExpressionConstructionError(ValueError):
     """Local technical error with a stable node path, never a knowledge approval decision."""
     def __init__(self, code: str, path: str, message: str):
@@ -64,6 +109,7 @@ def expression_ast(expression: str, resources: dict) -> dict:
 def compile_expression(request: dict, resources: dict, scope: dict) -> dict:
     """Input: structural AST, field/operator snapshot and scope dicts. Output: typed expression receipt or node diagnostics; no IO."""
     selected, slots, nodes = {}, [], 0
+    kinds = {}
 
     def fail(path, message, code='invalid_ast'):
         """Input: node path/message/code strings. Output: raised local diagnostic."""
@@ -96,6 +142,7 @@ def compile_expression(request: dict, resources: dict, scope: dict) -> dict:
                     fail(path, 'Missing/ambiguous field identity or exact scope', 'field_identity')
                 name = 'f' + str(len(slots))
                 selected[pair] = name
+                kinds[pair] = matches[0].get('field_type', matches[0].get('type'))
                 slots.append(dict(name=name, role='expression_input', field_type=matches[0].get('field_type',matches[0].get('type')),
                     required_semantics=['field:' + pair[0] + '/' + pair[1]], required_metadata=[]))
             return ast.Name(id='{' + selected[pair] + '}', ctx=ast.Load())
@@ -112,9 +159,12 @@ def compile_expression(request: dict, resources: dict, scope: dict) -> dict:
                 fail(path, 'Expected args array and kwargs object')
             if any(not isinstance(k,str) or not IDENTIFIER.fullmatch(k) for k in node['kwargs']):
                 fail(path, 'Invalid named parameter')
-            return ast.Call(func=ast.Name(id=name,ctx=ast.Load()),
+            call = ast.Call(func=ast.Name(id=name,ctx=ast.Load()),
                 args=[build(value,path+'.args['+str(i)+']',depth+1) for i,value in enumerate(node['args'])],
                 keywords=[ast.keyword(arg=k,value=build(value,path+'.kwargs.'+k,depth+1)) for k,value in node['kwargs'].items()])
+            if resources.get('call_shape_version') == 1:
+                _check_call_shape(node, resources['operator_rows'], kinds, path)
+            return call
         operators = UNARY if kind == 'unary' else {**BINARY, **COMPARISONS}
         if node['operator'] not in operators:
             fail(path, 'Unsupported arithmetic operator')

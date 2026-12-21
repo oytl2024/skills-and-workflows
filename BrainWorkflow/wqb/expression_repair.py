@@ -42,6 +42,11 @@ def compile_policy(resources: dict, recipes: list, base_policy: dict | None = No
                        for row in resources['operator_rows'] if isinstance(row.get('definition'),dict) or resources.get('technical_exploration_version') == 1])
     if resources.get('technical_exploration_version') == 1:
         context['technical_exploration_version']=1
+    if resources.get('call_shape_version') == 1:
+        context['call_shape_version'] = 1
+        raw = {row['operator']: row for row in resources['operator_rows']}
+        for row in context['operator_rows']:
+            row.update({k: raw[row['operator']][k] for k in ('raw_definition','raw_description') if k in raw[row['operator']]})
     return validate_policy(dict(schema_version=POLICY_VERSION,expression_tool_version=1,rulebook_id='frozen-expression-search-v1',
         rules=rules,traits={},resources=context))
 

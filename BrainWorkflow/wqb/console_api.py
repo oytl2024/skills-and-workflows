@@ -649,8 +649,11 @@ def project_command_statuses(paths) -> list:
                     and path.name == RECEIPT_PREFIX + hashlib.sha256(command_id.encode()).hexdigest() + '.json'
                     and response.get('command_id') == command_id
                     and response.get('status') in {'accepted', 'refused', 'unknown'}):
-                replies.append({key: response.get(key) for key in
-                                ('command_id', 'status', 'job_id', 'message', 'execution_status')})
+                reply = {key: response.get(key) for key in
+                         ('command_id', 'status', 'job_id', 'message', 'execution_status')}
+                if isinstance(response.get('task_id'), str) and PATH_ID.fullmatch(response['task_id']):
+                    reply['task_id'] = response['task_id']
+                replies.append(reply)
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             continue
     return replies

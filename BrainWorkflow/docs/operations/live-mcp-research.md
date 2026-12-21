@@ -134,3 +134,30 @@ group, report compatibility and shared safety regressions. Native acceptance use
 the real EXE transport with offline resource/model doubles. Bounded real metadata
 GETs separately validate transport/source format, not economic causality, all
 language/parameter behavior or a successful live simulation.
+## Dot handoff: infrastructure checkpoint
+
+This is a source checkpoint, not a verified desktop release. Use the
+BrainWorkflow directory on agent/brainworkflow-phase2. Do not restore the
+retired knowledge inventories or import desktop credentials. Local runs,
+knowledge, user configuration and builds are intentionally not tracked.
+
+- Planning: codex_ai_worker uses Luna/low and compact_tree for live expression
+  planning. The scoped broker supplies field aliases and operator examples.
+  Full ASTs remain supported. The compact wire expands before validation.
+- Validation: live_research_resources owns scoped captures; expression_tools
+  checks simple observed call shapes. Unknown signatures are exploratory, not
+  proven. Logical calls, frozen Scout pairs and successor plans share the
+  execution path. Do not silently change a field, direction or economic role.
+- Safety: preserve Stop, task-wide and daily budgets, simulation identities,
+  unknown POST reconciliation, complete checks and separate submission approval.
+  Do not replay historical rejected scopes.
+- Pending: test the compact wire with the actual model and installed app,
+  measure five-hour allowance per completed tree (target 1% or less; token
+  count alone is not quota), and review full candidate and failure recovery.
+  No claim of universal platform coverage or live qualification.
+
+Offline smoke from BrainWorkflow (Python 3.12, UTF-8):
+
+```text
+python -B -X utf8 -m unittest tests.test_compact_tree tests.test_live_research_resources tests.test_live_research_planning tests.test_expression_tools tests.test_measurement_window_integration tests.test_candidate_evidence tests.test_repair_runtime tests.test_research_task_console -q
+```

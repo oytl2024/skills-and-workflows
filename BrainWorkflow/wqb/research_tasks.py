@@ -27,23 +27,33 @@ def _safe(path: Path) -> Path:
     return path
 
 
-def _directory(root: Path, task_id: str) -> Path:
-    """Input: workspace runs Path/task ID str. Output: contained task directory Path."""
+def _storage_key(task_id: str) -> str:
+    """Input: task ID str. Output: validated on-disk directory name."""
     if not isinstance(task_id, str) or not ID_PATTERN.fullmatch(task_id):
         raise ValueError('invalid task identity')
     suffix = task_id.rsplit('_', 1)[-1]
-    storage_key = suffix if re.fullmatch(r'[a-f0-9]{8}', suffix) else task_id
-    return _safe(_safe(root) / 'research_tasks' / storage_key)
+    return suffix if re.fullmatch(r'[a-f0-9]{8}', suffix) else task_id
+
+
+def _directory(root: Path, task_id: str) -> Path:
+    """Input: workspace runs Path/task ID str. Output: contained task directory Path."""
+    return _safe(_safe(root) / 'research_tasks' / _storage_key(task_id))
 
 
 def read_task(root: Path, task_id: str) -> dict:
     """Input: workspace runs Path/task ID str. Output: validated independent task record dict."""
-    directory = _directory(root, task_id)
+    return _read_task_record(_directory(root, task_id), task_id)
+
+
+def _read_task_record(directory: Path, task_id: str | None = None) -> dict:
+    """Input: registry member directory and optional expected ID. Output: a single validated read."""
     path = _safe(directory / 'task.json')
     if path.stat().st_size > 128_000:
         raise ValueError('task record exceeds storage bound')
     row = json.loads(path.read_text(encoding='utf-8'))
-    if (not isinstance(row, dict) or row.get('task_version') != VERSION or row.get('task_id') != task_id
+    if (not isinstance(row, dict) or row.get('task_version') != VERSION
+            or (task_id is not None and row.get('task_id') != task_id)
+            or _storage_key(row.get('task_id')) != directory.name
             or row.get('status') not in STATUSES or row.get('runs_root') != str(directory / 'runs')):
         raise ValueError('invalid task record')
     return row
@@ -59,10 +69,7 @@ def list_tasks(root: Path) -> list[dict]:
         if not path.is_dir() or not ID_PATTERN.fullmatch(path.name) or not (path / 'task.json').exists():
             continue
         try:
-            record = _safe(path / 'task.json')
-            if record.stat().st_size > 128_000:
-                raise ValueError('task record exceeds storage bound')
-            rows.append(read_task(root, json.loads(record.read_text(encoding='utf-8'))['task_id']))
+            rows.append(_read_task_record(path))
         except (OSError, ValueError, KeyError, TypeError):
             rows.append(dict(task_id='UNREADABLE_' + path.name, status='failed', reason='Task record unreadable; original outcomes remain unresolved.',
                 created_at='', ended_at='', report_path='', selection={}, command_id=None, unreadable=True))

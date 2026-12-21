@@ -23,6 +23,58 @@ def platform_payloads():
 
 
 class CandidateEvidenceTests(unittest.TestCase):
+    def test_fresh_incomplete_or_conflicting_checks_cannot_qualify(self):
+        for mutation in ('missing', 'duplicate', 'wrong_id', 'warning'):
+            with self.subTest(mutation=mutation):
+                detail, response = platform_payloads()
+                checks = response['is']['checks']
+                if mutation == 'missing':
+                    checks.pop(1)
+                elif mutation == 'duplicate':
+                    checks.insert(0, dict(checks[0], result='FAIL'))
+                elif mutation == 'wrong_id':
+                    response['id'] = 'other'
+                else:
+                    checks[1]['result'] = 'WARNING'
+                client = Mock()
+                client.get_json.side_effect = [detail, response]
+                summary = fetch_check_summary(client, 'alpha1')
+                self.assertFalse(summary.hard_pass)
+                self.assertTrue(summary.pending or summary.failed)
+                self.assertEqual(client.get_json.call_count, 2)
+
+    def test_live_gate_requires_exact_current_evidence(self):
+        from types import SimpleNamespace
+        from wqb.cli import simulation_identity_hash
+        from wqb.orchestrator import OrchestratorPaths, WorkflowOrchestrator
+        from wqb.candidate_evidence import invalidate_candidate_evidence
+        run = self.root / 'run'
+        run.mkdir()
+        gate = WorkflowOrchestrator(OrchestratorPaths(self.root, self.root, self.root, self.root))
+        state = SimpleNamespace(run_dir=str(run))
+        policy = dict(live_mcp_version=1, preplanned_tree_version=1)
+        (run / 'run_manifest.json').write_text(json.dumps(dict(
+            run_id=run.name, start_snapshot=dict(research_policy=policy))), encoding='utf-8')
+        self.detail['settings']['universe'] = 'TOP3000'
+        summary = fetch_check_summary(self.client, 'alpha1')
+        row = dict(alpha_id='alpha1', expression='rank(close)', settings=self.detail['settings'],
+                   metrics=summary.metrics, hard_pass=True, failed=[], pending=[])
+
+        def eligible(record):
+            digest = simulation_identity_hash(record['expression'], record['settings'])
+            (run / 'all_alphas.jsonl').write_text(json.dumps(dict(record, expression_hash=digest)), encoding='utf-8')
+            return gate._candidate_has_verified_hard_pass(state, dict(
+                platform_alpha_id='alpha1', expression_hash=digest, hard_pass=True))
+
+        self.assertTrue(eligible(row))
+        self.assertFalse(eligible(dict(row, settings=dict(row['settings'], delay=0))))
+        self.assertFalse(eligible(dict(row, metrics={})))
+        with patch('wqb.candidate_evidence.time.time', return_value=summary.metrics['candidate_evidence']['expires_at']):
+            self.assertFalse(eligible(row))
+        invalidate_candidate_evidence(self.client, 'alpha1')
+        self.assertFalse(eligible(row))
+        self.assertEqual(self.client.get_json.call_count, 2)
+
     def test_self_pool_capture_timeout_returns_unreadable_and_cannot_save_after_release(self):
         """Input: real held SELF guard, existing/absent cache fixtures. Output: assertions; timeout never supplies a reusable revision."""
         from concurrent.futures import ThreadPoolExecutor

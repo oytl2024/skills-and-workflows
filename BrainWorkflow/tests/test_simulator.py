@@ -59,6 +59,58 @@ class FakeClientResponse(FakeResponse):
 
 
 class SimulatorTests(unittest.TestCase):
+    def test_date_and_accepted_are_paced(self):
+        client = FakeClient([FakeResponse({"Retry-After": "Thu, 01 Jan 1970 00:00:03 GMT"}),
+                             FakeClientResponse(status_code=202), FakeResponse(payload={"alpha": "A"})])
+        with patch("wqb.simulation_request_policy.time.time", return_value=0), patch(
+                "wqb.simulator.cooperative_sleep") as sleep:
+            self.assertEqual(poll_simulation(client, "/p"), {"alpha": "A"})
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [3, 2])
+
+    def test_batch_count_and_child_identity(self):
+        with self.assertRaises(RuntimeError):
+            resolve_multisimulation_alpha_ids(None, {"alpha": ["A"]}, expected_count=2)
+        client = FakeClient([FakeResponse(payload={"id": "other", "alpha": "B"})])
+        with self.assertRaises(RuntimeError):
+            resolve_multisimulation_alpha_ids(client, {"children": ["sim1"]})
+
+    def test_pending_child_and_duplicate_simulation_are_not_terminal_results(self):
+        with self.assertRaises(SimulationPollTimeout):
+            poll_simulation(FakeClient([FakeResponse(payload={"status": "IN_PROGRESS"})]),
+                            "/p", max_retry_after_polls=0)
+        with self.assertRaises(RuntimeError):
+            extract_alpha_ids({"children": [{"id": "same", "alpha": "A"}, {"id": "same", "alpha": "B"}]})
+
+    def test_pending_without_header_and_terminal_failure(self):
+        client = FakeClient([FakeResponse(payload={"status": "RUNNING"}),
+                             FakeResponse(payload={"progress": 0.5}),
+                             FakeResponse(payload={"status": "ERROR"})])
+        with patch("wqb.simulator.cooperative_sleep") as sleep:
+            self.assertEqual(poll_simulation(client, "/p"), {"status": "ERROR"})
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2])
+
+    def test_invalid_pacing_preserves_pending_identity(self):
+        for hint in ("", "nan", "inf", "-2", "bad", "1e99", "Tue, 01 Jan 2080 00:00:00 GMT"):
+            with self.subTest(hint=hint), patch("wqb.simulator.cooperative_sleep") as sleep:
+                with self.assertRaises(SimulationPollTimeout) as caught:
+                    poll_simulation(FakeClient([FakeResponse({"Retry-After": hint})]), "/p")
+                self.assertEqual(caught.exception.progress_url, "/p")
+                sleep.assert_not_called()
+
+    def test_mixed_children_keep_positions(self):
+        data = {"children": [{"alpha": "A"}, {"id": "sim2"}, "sim3"]}
+        client = FakeClient([FakeResponse(payload={"alpha": "B"}), FakeResponse(payload={"alpha": "C"})])
+        with self.assertRaises(RuntimeError):
+            extract_alpha_ids(data)
+        self.assertEqual(resolve_multisimulation_alpha_ids(client, data), ["A", "B", "C"])
+        self.assertEqual(client.requested, [("GET", "/simulations/sim2"), ("GET", "/simulations/sim3")])
+
+    def test_partial_or_conflicting_results_never_compact(self):
+        for data in ({"children": [{"alpha": "A"}, {}]}, {"alpha": ["A", None]},
+                     {"alpha": ["A"], "children": [{"alpha": "B"}]}):
+            with self.subTest(data=data), self.assertRaises(RuntimeError):
+                resolve_multisimulation_alpha_ids(FakeClient(), data)
+
     def test_zero_retry_after_is_paced_not_busy_looped(self):
         client = FakeClient([FakeResponse(headers={"Retry-After": "0"}), FakeResponse(payload={"alpha": "a"})])
         with patch("wqb.simulator.cooperative_sleep") as sleep:

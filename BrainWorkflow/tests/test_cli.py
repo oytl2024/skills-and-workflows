@@ -1539,7 +1539,8 @@ class CliTests(unittest.TestCase):
                 if path == "/alphas/a1":
                     return {"is": {"sharpe": 1.7, "fitness": 1.1, "turnover": 0.2, "returns": 0.05, "checks": [{"name": "LOW_SHARPE", "result": "PASS"}, {"name": "LOW_FITNESS", "result": "PASS"}]}}
                 if path == "/alphas/a1/check":
-                    return {"is": {"checks": [{"name": "LOW_SHARPE", "result": "PASS"}]}}
+                    return {"is": {"checks": [{"name": "SELF_CORRELATION", "result": "PASS"},
+                                              {"name": "PROD_CORRELATION", "result": "PASS"}]}}
                 if path == "/alphas/a2":
                     return {"is": {"sharpe": 0.96, "fitness": 0.54, "returns": 0.2, "turnover": 0.63, "checks": [{"name": "LOW_SHARPE", "result": "FAIL"}, {"name": "LOW_FITNESS", "result": "FAIL"}]}}
                 if path == "/alphas/a2/check":
@@ -1623,7 +1624,8 @@ class CliTests(unittest.TestCase):
                 if path == "/alphas/a1":
                     return {"is": {"sharpe": 1.7, "fitness": 1.2, "turnover": 0.2, "checks": [{"name": "LOW_SHARPE", "result": "PASS"}, {"name": "LOW_FITNESS", "result": "PASS"}]}}
                 if path == "/alphas/a1/check":
-                    return {"is": {"checks": [{"name": "LOW_SHARPE", "result": "PASS"}]}}
+                    return {"is": {"checks": [{"name": "SELF_CORRELATION", "result": "PASS"},
+                                              {"name": "PROD_CORRELATION", "result": "PASS"}]}}
                 if path == "/alphas/a2":
                     raise requests.exceptions.ConnectionError("proxy reset")
                 if path == "/alphas/a3":
@@ -1671,7 +1673,8 @@ class CliTests(unittest.TestCase):
                 if path == "/alphas/new1":
                     return {"is": {"sharpe": 1.7, "fitness": 1.2, "turnover": 0.2, "checks": [{"name": "LOW_SHARPE", "result": "PASS"}, {"name": "LOW_FITNESS", "result": "PASS"}]}}
                 if path == "/alphas/new1/check":
-                    return {"is": {"checks": [{"name": "LOW_SHARPE", "result": "PASS"}]}}
+                    return {"is": {"checks": [{"name": "SELF_CORRELATION", "result": "PASS"},
+                                              {"name": "PROD_CORRELATION", "result": "PASS"}]}}
                 raise AssertionError(f"unexpected path: {path}")
 
             def post_json(self, path, payload):
@@ -1898,7 +1901,8 @@ class CliTests(unittest.TestCase):
                 if path == "/alphas/new1":
                     return {"is": {"sharpe": 1.7, "fitness": 1.2, "turnover": 0.2, "checks": [{"name": "LOW_SHARPE", "result": "PASS"}, {"name": "LOW_FITNESS", "result": "PASS"}]}}
                 if path == "/alphas/new1/check":
-                    return {"is": {"checks": [{"name": "LOW_SHARPE", "result": "PASS"}]}}
+                    return {"is": {"checks": [{"name": "SELF_CORRELATION", "result": "PASS"},
+                                              {"name": "PROD_CORRELATION", "result": "PASS"}]}}
                 if path == "/alphas/new2":
                     return {"is": {"sharpe": 0.7, "fitness": 0.4, "turnover": 0.2, "checks": [{"name": "LOW_SHARPE", "result": "FAIL"}, {"name": "LOW_FITNESS", "result": "FAIL"}]}}
                 if path == "/alphas/new2/check":
@@ -2006,7 +2010,8 @@ class CliTests(unittest.TestCase):
                 if path == "/alphas/new1":
                     return {"is": {"sharpe": 1.7, "fitness": 1.2, "turnover": 0.2, "checks": [{"name": "LOW_SHARPE", "result": "PASS"}, {"name": "LOW_FITNESS", "result": "PASS"}]}}
                 if path == "/alphas/new1/check":
-                    return {"is": {"checks": [{"name": "LOW_SHARPE", "result": "PASS"}]}}
+                    return {"is": {"checks": [{"name": "SELF_CORRELATION", "result": "PASS"},
+                                              {"name": "PROD_CORRELATION", "result": "PASS"}]}}
                 raise AssertionError(f"unexpected path: {path}")
 
         run_dir = make_run_dir()
@@ -2929,7 +2934,8 @@ class CliTests(unittest.TestCase):
                 if path == "/alphas/new1":
                     return {"is": {"sharpe": 1.7, "fitness": 1.2, "turnover": 0.2, "checks": [{"name": "LOW_SHARPE", "result": "PASS"}, {"name": "LOW_FITNESS", "result": "PASS"}]}}
                 if path == "/alphas/new1/check":
-                    return {"is": {"checks": [{"name": "LOW_SHARPE", "result": "PASS"}]}}
+                    return {"is": {"checks": [{"name": "SELF_CORRELATION", "result": "PASS"},
+                                              {"name": "PROD_CORRELATION", "result": "PASS"}]}}
                 raise AssertionError(f"unexpected path: {path}")
 
             def post_json(self, path, payload):

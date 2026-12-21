@@ -27,6 +27,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 history_selection=[], data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(
                     node_id='r', parent_id=None, parent_arm_id=None, design_index=0,
                     targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
+            from tests.test_expression_tools import call
+            treatment = answer['designs'][0]['treatment']
+            answer['designs'][0]['treatment'] = call('rank', call('rank', treatment))
             client = Mock()
             def get(path):
                 """Input: relative API path str. Output: explicit offline scoped response, never real requests."""
@@ -67,10 +70,31 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 from tests.test_workflow_stage_adapters import valid_option
                 paths = SimpleNamespace(knowledge_root=knowledge, run_root=root / 'runs', project_root=root, workflow_root=root)
                 prepared = prepare_preplanned_start(paths, valid_option(option_id='live-test'),
-                    dict(enable_live_api=False, max_runtime_seconds=3600, max_recoveries=3), config,
+                    dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=3), config,
                     model_runner=lambda _: self.fail('second model call'), retrieval_model_runner=model)
                 self.assertEqual(prepared['status'], 'completed', prepared)
                 self.assertFalse((knowledge / 'machine').exists())
+                from wqb import cli
+                from wqb.research_group_driver import initialize_group_runtime, start_group_workers
+                from wqb.tree_runtime import continue_tree
+                group = initialize_group_runtime(paths, prepared['group'])
+                start_group_workers(paths, group, expected_revision=group['request_revision'],
+                                    config={}, spawn_runner=Mock(return_value=Mock(pid=123)))
+                run = paths.run_root / group['lanes'][0]['run_id']
+
+                def dispatch(config, metadata):
+                    """Input: ordinary frozen source config. Output: serializable local source status."""
+                    recorder = cli.RunRecorder(cli.make_run_dir(config))
+                    cli.run_field_batch(client, recorder, config, workflow_stage='scout', submit_mode='multi')
+                    return dict(run_dir=str(recorder.run_dir))
+
+                with patch('wqb.cli.submit_candidate_payloads', return_value=[]) as submit:
+                    continue_tree(run, config, '2026-12-02T00:00:00Z', enable_live_api=True,
+                                  source_batch_runner=dispatch)
+                    submit.assert_called_once()
+                    self.assertEqual(len(submit.call_args.args[2]), 2)
+                    self.assertIn('rank(rank(rank(ts_delta(signal, 22))))',
+                                  [row['regular'] for row in submit.call_args.args[2]])
 
 
 if __name__ == '__main__':

@@ -166,7 +166,8 @@ class ConsoleApplicationServerTests(unittest.TestCase):
         group = case.prepared(count, live=False)
         initialize_group_runtime(case.paths, group)
         p = case.paths
-        self.paths = ConsolePaths(p.project_root, p.workflow_root, p.knowledge_root, p.run_root,
+        # Legacy group fixtures must not inherit independent-task defaults from the source checkout.
+        self.paths = ConsolePaths(p.project_root, p.project_root / 'product', p.knowledge_root, p.run_root,
             p.project_root / 'milestone.md', p.project_root / 'todo.md', p.run_root / 'console_jobs')
         self.server.console_paths = self.paths
         # The legacy hot loader intentionally supplies no group ID or lane authority.

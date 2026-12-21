@@ -90,7 +90,7 @@ def selected_resources(responses: list, selection: list, scope: dict, settings: 
         operator_rows.append(row)
     pack = dict(resource_contract_version=2, scope=deepcopy(scope), source_index=index,
                 source_texts=texts, histories=[], allowed_role_semantics=[], allowed_operator_intents=[])
-    return dict(live_mcp_version=1, expression_tool_version=1, technical_exploration_version=1,
+    return dict(live_mcp_version=1, expression_tool_version=1, technical_exploration_version=1, call_shape_version=1,
                 direct_knowledge_version=1, resource_contract_version=2, field_rows=field_rows,
                 operator_rows=operator_rows, settings=deepcopy(settings), source_index=index,
                 source_texts=texts, evidence_pack=pack)
@@ -206,7 +206,9 @@ class LiveResearchResources:
         shared_key = (tuple(sorted(self.scope.items())), method, path)
         share = self.start_cache is not None and tool in START_CACHE_TOOLS
         if share and shared_key in self.start_cache:
-            return self._view(self.start_cache[shared_key], arguments)
+            # The compiler freezes only the owning lane's cache, including shared hits.
+            self.cache[path] = deepcopy(self.start_cache[shared_key])
+            return self._view(self.cache[path], arguments)
         if self.requests >= self.max_requests:
             raise ValueError('live_resource_request_budget_exhausted')
         self.requests += 1

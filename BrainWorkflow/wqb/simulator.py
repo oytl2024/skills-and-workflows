@@ -1,4 +1,6 @@
+import math
 import time
+import re
 import os
 from pathlib import Path
 from typing import Any
@@ -6,11 +8,18 @@ from typing import Any
 import requests
 
 from wqb.runtime_control import CONTROL_ENV, check_submission_allowed, cooperative_sleep
-from wqb.simulation_request_policy import next_poll_delay
+from wqb.simulation_request_policy import next_poll_delay, retry_after_seconds
 
 
 MAX_SIMULATION_POLL_RETRY_AFTER_POLLS = 120
 MAX_SIMULATION_POLL_RETRY_AFTER_WAIT_SECONDS = 900.0
+PENDING = {"PENDING", "RUNNING", "QUEUED", "IN_PROGRESS", "INPROGRESS", "PROCESSING",
+           "SUBMITTED", "WAITING", "STARTED", "SIMULATING"}
+FAILED = {"ERROR", "FAILED", "FAILURE", "CANCELLED", "CANCELED", "ABORTED"}
+
+
+class SimulationResultError(RuntimeError):
+    """Terminal failure or inconsistent result; never permission to resubmit."""
 
 
 def _check_simulation_budget(count: int) -> None:
@@ -70,12 +79,17 @@ def submit_multisimulation(client, payloads: list[dict[str, Any]]) -> str:
     return location
 
 
-def _retry_after_seconds(value: str) -> float:
-    """Input: Retry-After header string. Output: seconds as float. Parse platform pacing hints."""
-    seconds = float(value)
-    if seconds < 0:
-        raise requests.exceptions.InvalidHeader(f"Retry-After must be non-negative: {value}")
-    return seconds
+def _pending(data: dict) -> bool:
+    """Input: progress dict. Output: bool indicating known unfinished work."""
+    status = str(data.get("status", "")).strip().upper().replace("-", "_").replace(" ", "_")
+    if status in FAILED or status in {"COMPLETE", "COMPLETED", "DONE", "SUCCESS", "WARNING"}:
+        return False
+    if status in PENDING:
+        return True
+    try:
+        return 0 <= float(data.get("progress")) < 1
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def _request_progress(client, progress_url: str):
@@ -95,9 +109,9 @@ def poll_simulation(
     max_retry_after_wait_seconds: float = MAX_SIMULATION_POLL_RETRY_AFTER_WAIT_SECONDS,
 ) -> dict[str, Any]:
     """Input: WQB client, progress URL, bounds. Output: final progress JSON. Poll with bounded platform pacing."""
-    if max_retry_after_polls < 0:
+    if type(max_retry_after_polls) is not int or max_retry_after_polls < 0:
         raise ValueError("max_retry_after_polls must be greater than or equal to 0")
-    if max_retry_after_wait_seconds < 0:
+    if not math.isfinite(max_retry_after_wait_seconds) or max_retry_after_wait_seconds < 0:
         raise ValueError("max_retry_after_wait_seconds must be greater than or equal to 0")
     retry_after_polls = 0
     retry_after_wait_seconds = 0.0
@@ -105,87 +119,118 @@ def poll_simulation(
         check_submission_allowed()
         response = _request_progress(client, progress_url)
         retry_after = response.headers.get("Retry-After")
-        if retry_after:
-            retry_after_polls += 1
-            sleep_seconds = next_poll_delay({}, retry_after_polls - 1, _retry_after_seconds(str(retry_after)), 0.0)
-            projected_wait = retry_after_wait_seconds + sleep_seconds
-            if retry_after_polls > max_retry_after_polls or projected_wait > max_retry_after_wait_seconds:
-                raise SimulationPollTimeout(
-                    (
-                        "simulation poll exceeded Retry-After limit "
-                        f"for {progress_url}: polls={retry_after_polls}, "
-                        f"wait_seconds={projected_wait:.1f}, "
-                        f"max_polls={max_retry_after_polls}, "
-                        f"max_wait_seconds={max_retry_after_wait_seconds:.1f}"
-                    ),
-                    progress_url=progress_url,
-                    retry_after_polls=retry_after_polls,
-                    wait_seconds=projected_wait,
-                    max_polls=max_retry_after_polls,
-                    max_wait_seconds=max_retry_after_wait_seconds,
-                    response=response,
-                )
-            retry_after_wait_seconds = projected_wait
-            cooperative_sleep(sleep_seconds)
-            continue
-        response.raise_for_status()
-        return response.json()
+        if retry_after is None:
+            response.raise_for_status()
+            if getattr(response, "status_code", 200) != 202:
+                data = response.json()
+                if not isinstance(data, dict):
+                    raise SimulationResultError("invalid simulation progress object")
+                if not _pending(data):
+                    return data
+        retry_after_polls += 1
+        try:
+            hint = retry_after_seconds(str(retry_after)) if retry_after is not None else None
+            sleep_seconds = next_poll_delay({}, retry_after_polls - 1, hint, 0.0)
+        except requests.exceptions.InvalidHeader as err:
+            raise SimulationPollTimeout(
+                str(err), progress_url=progress_url, retry_after_polls=retry_after_polls,
+                wait_seconds=retry_after_wait_seconds, max_polls=max_retry_after_polls,
+                max_wait_seconds=max_retry_after_wait_seconds, response=response,
+            ) from err
+        projected_wait = retry_after_wait_seconds + sleep_seconds
+        if retry_after_polls > max_retry_after_polls or projected_wait > max_retry_after_wait_seconds:
+            raise SimulationPollTimeout(
+                (
+                    "simulation poll exceeded Retry-After limit "
+                    f"for {progress_url}: polls={retry_after_polls}, "
+                    f"wait_seconds={projected_wait:.1f}, "
+                    f"max_polls={max_retry_after_polls}, "
+                    f"max_wait_seconds={max_retry_after_wait_seconds:.1f}"
+                ),
+                progress_url=progress_url,
+                retry_after_polls=retry_after_polls,
+                wait_seconds=projected_wait,
+                max_polls=max_retry_after_polls,
+                max_wait_seconds=max_retry_after_wait_seconds,
+                response=response,
+            )
+        retry_after_wait_seconds = projected_wait
+        cooperative_sleep(sleep_seconds)
 
 
 def extract_alpha_id(progress: dict[str, Any]) -> str:
     """Input: simulation progress JSON. Output: alpha id. Normalize platform result variants."""
+    if str(progress.get("status", "")).strip().upper() in FAILED:
+        raise SimulationResultError("simulation failed: missing alpha id")
     alpha_id = progress.get("alpha")
-    if isinstance(alpha_id, str) and alpha_id:
+    if isinstance(alpha_id, dict):
+        alpha_id = alpha_id.get("id")
+    if isinstance(alpha_id, str) and alpha_id.strip() and not _pending(progress):
         return alpha_id
-    if isinstance(alpha_id, dict) and alpha_id.get("id"):
-        return str(alpha_id["id"])
-    raise RuntimeError(f"simulation progress missing alpha id: {progress}")
+    raise SimulationResultError("simulation progress missing alpha id")
 
 
 def alpha_ids_from_value(value: Any) -> list[str]:
     """Input: alpha value variant. Output: alpha ids. Normalize strings, dicts, and lists."""
-    if isinstance(value, str) and value:
+    if isinstance(value, str) and value.strip():
         return [value]
     if isinstance(value, dict):
-        if isinstance(value.get("alpha"), (str, dict, list)):
+        if "alpha" in value:
             return alpha_ids_from_value(value["alpha"])
-        if value.get("id"):
-            return [str(value["id"])]
+        if isinstance(value.get("id"), str) and value["id"].strip():
+            return [value["id"]]
     if isinstance(value, list):
         alpha_ids: list[str] = []
         for item in value:
-            alpha_ids.extend(alpha_ids_from_value(item))
+            ids = alpha_ids_from_value(item)
+            if len(ids) != 1:
+                raise SimulationResultError("ambiguous batch alpha slot")
+            alpha_ids.extend(ids)
         return alpha_ids
     return []
 
 
 def extract_alpha_ids(progress: dict[str, Any]) -> list[str]:
     """Input: multisimulation progress JSON. Output: alpha ids. Normalize batch result variants."""
-    alpha_ids = alpha_ids_from_value(progress.get("alpha"))
-    if not alpha_ids:
-        children = progress.get("children")
-        if isinstance(children, list) and all(isinstance(child, dict) for child in children):
-            alpha_ids = alpha_ids_from_value(children)
-    if alpha_ids:
-        return alpha_ids
-    raise RuntimeError(f"multisimulation progress missing alpha ids: {progress}")
+    return resolve_multisimulation_alpha_ids(None, progress)
 
 
-def resolve_multisimulation_alpha_ids(client, progress: dict[str, Any]) -> list[str]:
+def resolve_multisimulation_alpha_ids(client, progress: dict[str, Any],
+                                      expected_count: int | None = None) -> list[str]:
     """Input: WQB client and parent progress. Output: alpha ids. Resolve child simulations if needed."""
-    try:
-        return extract_alpha_ids(progress)
-    except RuntimeError:
-        children = progress.get("children")
-        if not isinstance(children, list) or not children:
-            raise
+    if _pending(progress) or str(progress.get("status", "")).strip().upper() in FAILED:
+        raise SimulationResultError("multisimulation not successful")
+    direct = alpha_ids_from_value(progress.get("alpha"))
+    children = progress.get("children", [])
+    if children is None:
+        children = []
+    if not isinstance(children, list) or (direct and children and len(direct) != len(children)):
+        raise SimulationResultError("inconsistent multisimulation children")
+    count = len(children) or len(direct)
+    if not count or (expected_count is not None and count != expected_count):
+        raise SimulationResultError("multisimulation progress missing alpha ids or count mismatch")
+    if not children:
+        return direct
     alpha_ids: list[str] = []
+    seen = set()
     for child in children:
         child_id = child.get("id") if isinstance(child, dict) else child
-        if not child_id:
-            continue
+        if child_id is not None:
+            if not isinstance(child_id, str) or child_id in seen:
+                raise SimulationResultError("invalid or duplicate child simulation identity")
+            seen.add(child_id)
+        if isinstance(child, dict):
+            if str(child.get("status", "")).strip().upper() in FAILED:
+                raise SimulationResultError("child simulation failed")
+            if child.get("alpha") and not _pending(child):
+                alpha_ids.append(extract_alpha_id(child))
+                continue
+        if client is None or not isinstance(child_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", child_id):
+            raise SimulationResultError("multisimulation progress missing alpha ids or invalid child")
         child_progress = poll_simulation(client, f"/simulations/{child_id}")
+        if child_progress.get("id", child_id) != child_id:
+            raise SimulationResultError("child simulation identity mismatch")
         alpha_ids.append(extract_alpha_id(child_progress))
-    if not alpha_ids:
-        raise RuntimeError(f"multisimulation progress missing alpha ids: {progress}")
+    if direct and direct != alpha_ids:
+        raise SimulationResultError("conflicting parent and child alpha ids")
     return alpha_ids

@@ -247,6 +247,16 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                      [_bound_evidence(ref['path'], run) for ref in manifest.get('material_refs', [])]):
         raise ValueError('semantic evidence must match the bound material manifest')
     evidence_blocks = []
+    compact_fields = None
+    if retrieval:
+        from wqb.live_research_resources import live_mode
+        from wqb.expression_planning import expression_mode
+        retrieval_config = retrieval_task['identity']['config']
+        if live_mode(retrieval_config) and expression_mode(retrieval_config):
+            from wqb.compact_tree import planning_context
+            from wqb.retrieval_research_planning import query_design_task
+            compact_data, compact_fields = planning_context(
+                retrieval_task, lambda op, args: query_design_task(run, op, args))
     for raw_path in paths[:MAX_EVIDENCE_FILES]:
         evidence = _bound_evidence(raw_path, run)
         if explanation:
@@ -256,7 +266,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                 target_ids=explanation_job['manifest']['target_ids'],
                 references=dict(targets='/targets', materials='/materials', output_contract='/output_contract')))
         elif retrieval:
-            rendered = json.dumps(retrieval_projection(run), ensure_ascii=False)
+            rendered = compact_data if compact_fields is not None else json.dumps(retrieval_projection(run), ensure_ascii=False)
         elif initial:
             rendered = json.dumps(initial_model_projection(run), ensure_ascii=False)
         elif hypothesis:
@@ -403,6 +413,9 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             'Where the output schema requests a JSON-encoded source value, return strict JSON inside '
             'that string, not prose. Use indexed content hashes for evidence, not full-file hashes.\n'
             + '\n'.join(evidence_blocks))
+    if compact_fields is not None:
+        from wqb.compact_tree import INSTRUCTIONS
+        prompt = INSTRUCTIONS + compact_data
     if len(prompt.encode('utf-8')) > MAX_RENDERED_INPUT_BYTES:
         raise ValueError("oversized rendered checkpoint prompt; compile concise input")
     from wqb.codex_locator import resolve_codex_executable
@@ -473,8 +486,11 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             """Input: proposed JSON object. Output: technical/tree diagnostics or normalized valid complete answer."""
             try:
                 normalized = normalize_worker_answer(retrieval_task['brief']['output_schema'], proposed)
+                if compact_fields is not None:
+                    from wqb.compact_tree import expand_answer
+                    normalized = expand_answer(normalized, compact_fields)
                 _check_schema(retrieval_task['brief']['output_schema'], normalized)
-            except (ValueError, TypeError, KeyError) as error:
+            except (ValueError, TypeError, KeyError, RecursionError) as error:
                 return dict(valid=False, diagnostics=[dict(code=type(error).__name__, message=str(error))])
             try:
                 receipt = query_design_task(run, 'validate', dict(selection=normalized['selection'], answer=normalized,

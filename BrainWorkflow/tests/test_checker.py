@@ -112,7 +112,8 @@ class CheckerTests(unittest.TestCase):
                     self.check_calls += 1
                     if self.check_calls == 1:
                         raise ValueError("empty response")
-                    return {"is": {"checks": [{"name": "LOW_SHARPE", "result": "PASS"}]}}
+                    return {"is": {"checks": [{"name": "SELF_CORRELATION", "result": "PASS"},
+                                              {"name": "PROD_CORRELATION", "result": "PASS"}]}}
                 raise AssertionError(f"unexpected path: {path}")
 
         sleeps = []

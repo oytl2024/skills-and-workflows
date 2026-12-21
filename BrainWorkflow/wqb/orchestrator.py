@@ -1404,6 +1404,14 @@ class WorkflowOrchestrator:
         ]
         if alpha_rows is None or not matching_rows:
             return False
+        from wqb.research_workflow import is_live_preplanned
+        manifest = run_dir / 'run_manifest.json'
+        if manifest.exists():
+            policy = json.loads(manifest.read_text(encoding='utf-8')).get('start_snapshot', {}).get('research_policy')
+            if is_live_preplanned(policy):
+                from wqb.candidate_evidence import has_current_candidate_evidence
+                if not all(has_current_candidate_evidence(self.paths.knowledge_root, row) for row in matching_rows):
+                    return False
         return all(
             row.get("hard_pass") is True
             and not bool(row.get("failed"))

@@ -24,6 +24,25 @@ def repair_actions():
 
 
 class RepairRuntimeTests(unittest.TestCase):
+    def test_accepted_but_failed_repair_is_terminal_and_not_polled_again(self):
+        executor = RepairRuntimeExecutor({}, enable_live_api=True)
+        self.poll.return_value = {'status': 'ERROR', 'message': 'invalid argument at operator'}
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, 'invalid argument'):
+                executor(self.root, parent_row(), repair_actions(), 1)
+        self.submit.assert_called_once()
+        self.poll.assert_called_once()
+        self.assertFalse(list(self.root.rglob('all_alphas.jsonl')))
+
+    def test_live_repair_cannot_attribute_foreign_expression_to_planned_variant(self):
+        executor = RepairRuntimeExecutor({}, enable_live_api=True)
+        self.client.measurement_window_required = True
+        self.client.get_json.return_value = dict(id='child', regular={'code': 'rank(other)'},
+            settings={'decay': 4}, **{'is': {'startDate': '2020-01-01'}})
+        with self.assertRaisesRegex(RuntimeError, 'identity'):
+            executor(self.root, parent_row(), repair_actions(), 1)
+        self.assertFalse(list(self.root.rglob('all_alphas.jsonl')))
+
     def test_parent_settings_recovery_rejects_threshold_and_invalid_evidence_without_network(self):
         """Input: local rate-limit states. Output: assertions. Enforce retry authority before settings GET."""
         from wqb.repair_runtime import RepairRateLimited

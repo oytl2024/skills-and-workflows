@@ -76,44 +76,10 @@ def _candidate_file_valid(source: Path) -> bool:
         return False
 
 
-def _simulation_event_keys(record: dict[str, Any]) -> list[str]:
-    """Input: simulation event row. Output: identity keys. Match terminal events to their submitted simulation."""
-    return [
-        f"{name}:{str(record[name]).strip()}"
-        for name in ("progress_url", "simulation_id", "expression_hash")
-        if str(record.get(name, "") or "").strip()
-    ]
-
-
 def _has_in_flight_simulation(events_path: Path) -> bool:
-    """Input: simulation JSONL path. Output: bool. Track submitted simulations until their own terminal event."""
-    pending: dict[str, dict[str, Any]] = {}
-    submission_for_key: dict[str, str] = {}
-    try:
-        with events_path.open("r", encoding="utf-8") as file:
-            for line in file:
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                keys = _simulation_event_keys(record)
-                if not keys:
-                    continue
-                event = str(record.get("event", "")).upper()
-                if event == "SUBMITTED":
-                    submission_key = keys[0]
-                    pending[submission_key] = record
-                    for key in keys:
-                        submission_for_key[key] = submission_key
-                elif event in {"CHECKED", "ERROR"}:
-                    submission_key = submission_for_key.get(keys[0])
-                    if submission_key:
-                        pending.pop(submission_key, None)
-        return bool(pending)
-    except OSError:
-        return False
+    """Input: journal path. Output: true if any child lacks an unambiguous terminal event."""
+    from wqb.submission_attempts import unresolved_submissions
+    return bool(unresolved_submissions(_read_jsonl(events_path)))
 
 
 def _source_runs(runs_root: Path, active_run_dir: Path) -> list[Path]:

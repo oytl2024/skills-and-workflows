@@ -5,6 +5,29 @@ from wqb.live_research_resources import LiveResearchResources
 
 
 class LiveResearchResourcesTests(unittest.TestCase):
+    def test_live_call_shapes_reject_proven_conflicts_not_new_operators(self):
+        from wqb.expression_tools import compile_expression
+        from wqb.live_research_resources import selected_resources
+        from tests.test_expression_tools import call, field, literal
+        self.client.get_json.side_effect = [
+            dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX'),
+                          dict(id='events', dataset=dict(id='d'), type='VECTOR')], count=2),
+            [dict(name='rank', definition='rank(x, rate=2)'), dict(name='vec_avg', definition='vec_avg(x)'),
+             dict(name='add', definition='add(x, y, filter=false), x + y', description='Adds two or more inputs'),
+             dict(name='new_op', definition='new_op(x, choice="a")')]]
+        self.reader.query('get_datafields', {})
+        self.reader.query('get_operators', {})
+        resource = selected_resources(list(self.reader.cache.values()), [('d','signal'), ('d','events')],
+                                      self.scope, {})
+        for node in (call('rank', field(), literal(1), literal(2)), call('vec_avg', field()),
+                     call('new_op', field(), x=literal(3)), call('rank', field('events'))):
+            with self.subTest(node=node):
+                self.assertFalse(compile_expression(node, resource, self.scope)['valid'])
+        for node in (call('rank', call('vec_avg', field('events'))), call('add', field(), field(), field()),
+                     call('new_op', field(), choice=literal('b'))):
+            with self.subTest(node=node):
+                self.assertTrue(compile_expression(node, resource, self.scope)['valid'])
+
     def setUp(self):
         self.client = Mock()
         self.scope = dict(instrument_type='EQUITY', region='USA', delay=1, universe='TOP3000')
@@ -41,6 +64,12 @@ class LiveResearchResourcesTests(unittest.TestCase):
         self.assertEqual(reused['payload'], [{'name': 'scale'}])
         self.assertEqual(reused['source'], original['source'])
         second_client.get_json.assert_not_called()
+        from wqb.live_research_resources import selected_resources, verify_resources
+        selected = selected_resources(list(second.cache.values()), [], self.scope, {}, operators={'scale'})
+        verify_resources(selected, self.scope)
+        self.assertEqual([row['operator'] for row in selected['operator_rows']], ['scale'])
+        self.assertEqual(second.requests, 0)
+        self.assertIsNot(second.cache['/operators'], first.cache['/operators'])
         other = LiveResearchResources(second_client, dict(self.scope, delay=0), start_cache=cache)
         second_client.get_json.return_value = [{'name': 'other'}]
         self.assertEqual(other.query('get_operators', {})['payload'], [{'name': 'other'}])

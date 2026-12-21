@@ -1345,19 +1345,32 @@ def _load_runtime_snapshot(server: Any, paths: ConsolePaths) -> dict[str, Any]:
         with server.console_state_cache_lock:
             base = server.console_state_cache.get('state') or {}
         state = {**base, **load_runtime_state(paths)}
-        # Option Cards are one small artifact, not a cold knowledge-ledger compilation.
-        option_path = existing_decision_artifact_path(paths.knowledge_root, 'research_option_cards.jsonl')
-        from wqb.console_api import MAX_ARTIFACT_BYTES, _safe
-        from wqb.research_skill_resources import skill_knowledge
-        owner = decision_artifacts_root(paths.knowledge_root) if skill_knowledge(paths.knowledge_root) else paths.knowledge_root
-        _safe(owner, option_path)
-        if option_path.exists() and option_path.stat().st_size > MAX_ARTIFACT_BYTES:
-            raise ValueError('Option Cards exceed application read limit')
-        state['option_cards'] = _option_rows(paths)
+        state['option_cards'] = _application_options(paths)
         state['timeline'] = build_timeline_rows(state)
         state['current_work'] = select_current_work(state, state['timeline'])
         cached.update(state=state, loaded_at=now)
         return state
+
+
+def _application_options(paths: ConsolePaths) -> list[dict]:
+    """Input: ConsolePaths. Output: option rows after path and size validation."""
+    from wqb.console_api import MAX_ARTIFACT_BYTES, _safe
+    from wqb.research_skill_resources import skill_knowledge
+    option_path = existing_decision_artifact_path(paths.knowledge_root, 'research_option_cards.jsonl')
+    owner = decision_artifacts_root(paths.knowledge_root) if skill_knowledge(paths.knowledge_root) else paths.knowledge_root
+    _safe(owner, option_path)
+    if option_path.exists() and option_path.stat().st_size > MAX_ARTIFACT_BYTES:
+        raise ValueError('Option Cards exceed application read limit')
+    return _option_rows(paths)
+
+
+def _application_state(server: Any, paths: ConsolePaths) -> dict:
+    """Input: HTTP server and paths. Output: global inputs needed by the current application mode."""
+    from wqb.research_task_console import enabled
+    from wqb.research_tasks import task_for_root
+    if enabled(paths) and task_for_root(paths.runs_root) is None:
+        return {'option_cards': _application_options(paths)}
+    return _load_runtime_snapshot(server, paths)
 
 
 def _application_snapshot(server: Any, paths: ConsolePaths, task_id=None) -> dict[str, Any]:
@@ -1365,7 +1378,7 @@ def _application_snapshot(server: Any, paths: ConsolePaths, task_id=None) -> dic
     from wqb.console_api import project_application, project_command_statuses
     with server.application_snapshot_lock:
         server.application_sequence += 1
-        payload = project_application(paths, _load_runtime_snapshot(server, paths),
+        payload = project_application(paths, _application_state(server, paths),
                                       server.application_epoch, server.application_sequence, task_id)
         payload['command_statuses'] = project_command_statuses(paths)
         return payload
@@ -1383,7 +1396,7 @@ def _fresh_application_state(server: Any, paths: ConsolePaths) -> dict[str, Any]
     """Input: server/paths. Output: hot Console dict; bypass TTL for command authorization."""
     with server.console_runtime_lock:
         server.console_runtime_cache['state'] = None
-    return _load_runtime_snapshot(server, paths)
+    return _application_state(server, paths)
 
 
 def _run_application_command(server: Any, paths: ConsolePaths, command: dict, state: dict) -> dict:

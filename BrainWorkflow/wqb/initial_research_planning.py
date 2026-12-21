@@ -374,13 +374,16 @@ def _compiled_graph(answer: dict, resources: dict, scope: dict, brief: dict) -> 
         for arm_id, reverse in node['reverse'].items():
             reverse_ref = reference(reverse.pop('design_index'))
             primary = normalized[int(ref)]
+            if reverse['arm_id'] != arm_id:
+                raise ValueError('reverse must confirm the same primary arm')
             if generic:
                 import ast
+                from wqb.brain_expression_syntax import parse_expression
                 for arm in ARMS:
                     original_expression = pairs[ref]['experiment']['arms'][ARMS.index(arm)]['binding']['bound_expression']
                     reversed_expression = pairs[reverse_ref]['experiment']['arms'][ARMS.index(arm)]['binding']['bound_expression']
-                    expected = ast.UnaryOp(op=ast.USub(),operand=ast.parse(original_expression,mode='eval').body)
-                    if ast.dump(expected) != ast.dump(ast.parse(reversed_expression,mode='eval').body):
+                    expected = ast.UnaryOp(op=ast.USub(), operand=parse_expression(original_expression))
+                    if ast.dump(expected) != ast.dump(parse_expression(reversed_expression)):
                         raise ValueError('reverse must negate the same planned expression')
                 reverse.update(pair_ref=reverse_ref,simulation_identity=identity(reverse_ref,reverse['arm_id']))
                 continue
@@ -393,8 +396,6 @@ def _compiled_graph(answer: dict, resources: dict, scope: dict, brief: dict) -> 
                         'conditions', 'mechanism_family', 'condition_id'):
                 if candidate[key] != opposite[key]:
                     raise ValueError('reverse must preserve primary economic roles and features')
-            if reverse['arm_id'] != arm_id:
-                raise ValueError('reverse must confirm the same primary arm')
             reverse.update(pair_ref=reverse_ref,
                 simulation_identity=identity(reverse_ref, reverse['arm_id']))
         proposed.append(node)

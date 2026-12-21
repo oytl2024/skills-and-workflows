@@ -31,7 +31,8 @@ from collections import Counter
 from datetime import date
 
 from wqb.generator import LOOKBACKS
-from wqb.research_workflow import cap_simulation_count, precheck_expression
+from wqb.brain_expression_syntax import parse_expression
+from wqb.research_workflow import cap_simulation_count, is_live_preplanned, precheck_expression
 from wqb.semantic_contracts import semantic_fields_from_dict
 from wqb.template_binding import bind_template
 from wqb.resource_evidence import resource_contract_version
@@ -337,7 +338,7 @@ def _text(value: str) -> str:
 
 def _expression(value: str) -> str:
     """Input: bound expression str. Output: AST identity str. Ignore only syntactic spacing/parentheses."""
-    return ast.dump(ast.parse(value.strip(), mode='eval'), include_attributes=False)
+    return ast.dump(parse_expression(value.strip()), include_attributes=False)
 
 
 def _validate_candidate(snapshot: dict, candidate: dict, *, operational_context: dict | None = None) -> tuple:
@@ -427,9 +428,7 @@ def select_hypothesis_batch(snapshot: dict, candidates: list[dict], maximum: int
         raise ValueError('missing frozen selected_scope')
     context = validate_operational_resource_context(snapshot)
     policy = snapshot.get('research_policy', {})
-    live_tree = (type(policy.get('live_mcp_version')) is int and policy['live_mcp_version'] == 1
-                 and type(policy.get('preplanned_tree_version')) is int
-                 and policy['preplanned_tree_version'] == 1)
+    live_tree = is_live_preplanned(policy)
     for key in ('template_rows', 'data_ledger_rows', 'operator_rows'):
         if not isinstance(snapshot.get(key), list) or any(not isinstance(row, dict) for row in snapshot[key]):
             raise ValueError(f'missing or invalid frozen {key}')
@@ -548,7 +547,8 @@ def select_experiment_batch(snapshot: dict, experiments: list[dict], maximum: in
         arms = [_experiment_candidate(snapshot, arm) for arm in experiment['arms']]
         identities = [simulation_identity_hash(row['bound_expression'], row['settings']) for row in arms]
         ast_identities = [(_expression(row['bound_expression']), _json(row['settings'])) for row in arms]
-        if (len(set(ast_identities)) != 2 or any(not precheck_expression(row['bound_expression'], 'scout').ok for row in arms)):
+        if len(set(ast_identities)) != 2 or (not is_live_preplanned(snapshot.get('research_policy'))
+                and any(not precheck_expression(row['bound_expression'], 'scout').ok for row in arms)):
             reason.update(code='invalid_experiment', detail='Identical arms or Scout complexity rejection.')
             continue
         reusable = set()

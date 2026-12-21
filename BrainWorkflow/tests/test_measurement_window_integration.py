@@ -23,6 +23,85 @@ PERIOD = {'start': '2020-01-01', 'end': '2024-12-30'}
 
 
 class TreeWindowRoutingTests(unittest.TestCase):
+    def test_live_batch_matches_returned_details_before_persisting_checked(self):
+        from wqb import cli
+        from wqb.source_bridge import _has_in_flight_simulation
+        detail, pnl, row = window_fixture(reported_end=True)
+        client = offline_window_client(detail, pnl)
+        other = dict(detail, id='other', regular=dict(code='-rank(x)'))
+        client.get_json.side_effect = lambda path: other if path.endswith('/other') else detail
+        items = [dict(expression=expr, settings=row['settings'], ai_plan_receipt='frozen',
+                      expression_hash=simulation_identity_hash(expr, row['settings']))
+                 for expr in ('rank(x)', '-rank(x)')]
+        payloads = [cli.simulation_payload(r['settings'], r['expression']) for r in items]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('wqb.cli.submit_multisimulation', return_value='/simulations/batch'), \
+                patch('wqb.cli.poll_simulation', return_value=dict(status='COMPLETE', alpha=['other', ALPHA_ID])), \
+                patch('wqb.cli.benchmark_fields_for_record', return_value={}):
+            recorder = cli.RunRecorder(Path(directory))
+            cli.submit_candidate_payloads(client, recorder, payloads, items, 'multi', 'tree')
+            checked = recorder.read_jsonl('all_alphas.jsonl')
+            self.assertEqual({r['alpha_id']: r['expression'] for r in checked},
+                             {ALPHA_ID: 'rank(x)', 'other': '-rank(x)'})
+            self.assertEqual(client.get_json.call_count, 2)
+            self.assertFalse(_has_in_flight_simulation(recorder.run_dir / 'simulation_events.jsonl'))
+
+    def test_shared_progress_does_not_close_unchecked_child_or_repost(self):
+        from wqb import cli
+        from wqb.source_bridge import _decision_for_source
+        detail, pnl, row = window_fixture(reported_end=True)
+        client = offline_window_client(detail, pnl)
+        missing = dict(detail, id='wrong', regular=dict(code='rank(unrelated)'))
+        second = dict(detail, id='second', regular=dict(code='-rank(x)'))
+        items = [dict(expression=expr, settings=row['settings'], ai_plan_receipt='frozen',
+                      expression_hash=simulation_identity_hash(expr, row['settings']))
+                 for expr in ('rank(x)', '-rank(x)')]
+        payloads = [cli.simulation_payload(r['settings'], r['expression']) for r in items]
+        by_id = {ALPHA_ID: detail, 'wrong': missing, 'second': second}
+        client.get_json.side_effect = lambda path: by_id[path.rsplit('/', 1)[1]]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('wqb.cli.submit_multisimulation', return_value='/simulations/batch') as submit, \
+                patch('wqb.cli.poll_simulation', side_effect=[dict(status='COMPLETE', alpha=[ALPHA_ID, 'wrong']),
+                    dict(status='COMPLETE', alpha=['second', ALPHA_ID])]), \
+                patch('wqb.cli.benchmark_fields_for_record', return_value={}):
+            recorder = cli.RunRecorder(Path(directory))
+            recorder.publish_plan(items)
+            cli.submit_candidate_payloads(client, recorder, payloads, items, 'multi', 'tree')
+            self.assertEqual([r['alpha_id'] for r in recorder.read_jsonl('all_alphas.jsonl')], [ALPHA_ID])
+            decision = _decision_for_source(recorder.run_dir, '2026-12-02T00:00:00Z', require_complete_batch=True)
+            self.assertEqual(decision.action, 'complete_in_flight')
+            self.assertEqual(cli.complete_in_flight_simulations(client, recorder), ['second'])
+            self.assertEqual(cli.complete_in_flight_simulations(client, recorder), [])
+            self.assertEqual(len(recorder.read_jsonl('all_alphas.jsonl')), 2)
+            submit.assert_called_once()
+
+    def test_malformed_batch_and_ambiguous_400_cannot_misassign_or_retry(self):
+        from wqb import cli
+        from wqb.submission_attempts import uncertain_submission_hashes
+        detail, pnl, row = window_fixture(reported_end=True)
+        client = offline_window_client(detail, pnl)
+        response = requests.Response()
+        response.status_code = 400
+        response.headers['Location'] = '/simulations/possibly-accepted'
+        error = requests.HTTPError('bad batch', response=response)
+        items = [dict(expression=expr, settings=row['settings'], ai_plan_receipt='frozen',
+                      expression_hash=simulation_identity_hash(expr, row['settings']))
+                 for expr in ('rank(x)', '-rank(x)')]
+        payloads = [cli.simulation_payload(r['settings'], r['expression']) for r in items]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('wqb.cli.submit_multisimulation', side_effect=error), \
+                patch('wqb.cli.submit_simulation', side_effect=AssertionError('unexpected retry')):
+            recorder = cli.RunRecorder(Path(directory))
+            cli.submit_candidate_payloads(client, recorder, payloads, items, 'multi', 'tree')
+            self.assertEqual(len(uncertain_submission_hashes(recorder.read_jsonl('simulation_events.jsonl'))), 2)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('wqb.cli.submit_multisimulation', return_value='/simulations/batch'), \
+                patch('wqb.cli.poll_simulation', return_value=dict(status='COMPLETE', alpha=[ALPHA_ID, ALPHA_ID])):
+            recorder = cli.RunRecorder(Path(directory))
+            cli.submit_candidate_payloads(client, recorder, payloads, items, 'multi', 'tree')
+            self.assertFalse(recorder.read_jsonl('all_alphas.jsonl'))
+            self.assertTrue(recorder.read_jsonl('run_errors.jsonl'))
+
     def test_inflight_recovery_matches_reordered_partial_batch(self):
         from wqb.cli import RunRecorder, complete_in_flight_simulations
 

@@ -2,7 +2,8 @@ import time
 from dataclasses import replace
 from typing import Any
 
-from wqb.candidate_evidence import capture_evidence_revision, load_candidate_evidence, save_candidate_evidence
+from wqb.candidate_evidence import (capture_evidence_revision, load_candidate_evidence, save_candidate_evidence,
+    check_identity_matches, _checks, REQUIRED_BASELINE_CHECKS, REQUIRED_CORRELATION_CHECKS, SUBMISSION_CHECKS)
 from wqb.models import CheckItem, CheckSummary
 from wqb.measurement_window import EVIDENCE_KEY, fetch_window_evidence
 
@@ -12,9 +13,8 @@ CHECK_RESPONSE_RETRY_SECONDS = 5.0
 WARNING_RESULTS = {"WARNING"}
 PASS_RESULTS = {"PASS"}
 PENDING_RESULTS = {"PENDING"}
-SUBMISSION_ONLY_CHECKS = {"SELF_CORRELATION", "PROD_CORRELATION", "DATA_DIVERSITY", "REGULAR_SUBMISSION",
-                          "POWER_POOL_CORRELATION", "MATCHES_THEMES"}
-BASELINE_REQUIRED_CHECKS = {"LOW_SHARPE", "LOW_FITNESS"}
+SUBMISSION_ONLY_CHECKS = SUBMISSION_CHECKS
+BASELINE_REQUIRED_CHECKS = REQUIRED_BASELINE_CHECKS
 
 
 def _window_metrics(client, alpha_id: str, metrics: dict, alpha: dict | None = None) -> dict:
@@ -28,7 +28,7 @@ def _window_metrics(client, alpha_id: str, metrics: dict, alpha: dict | None = N
 
 def classify_check_response(alpha_id: str, check_response: dict[str, Any], metrics: dict[str, Any]) -> CheckSummary:
     """Input: alpha id, check JSON, metrics. Output: classified check summary for candidate gating."""
-    checks = check_response.get("is", {}).get("checks", [])
+    checks = _checks(check_response) or []
     failed: list[CheckItem] = []
     warnings: list[CheckItem] = []
     pending: list[CheckItem] = []
@@ -43,7 +43,7 @@ def classify_check_response(alpha_id: str, check_response: dict[str, Any], metri
             name=name,
             result=result,
             value=item.get("value"),
-            limit=item.get("limit") or item.get("threshold") or item.get("cutoff"),
+            limit=next((item[key] for key in ("limit", "threshold", "cutoff") if item.get(key) is not None), None),
         )
         if result in PASS_RESULTS:
             continue
@@ -87,7 +87,9 @@ def fetch_check_summary(
     metrics = _window_metrics(client, alpha_id, metrics, alpha)
     audit = {"evidence_source": "fresh", "checked_at": time.time(),
              "expires_at": None, "persistence_status": "ineligible"}
-    baseline_checks = metrics.get("checks", []) if isinstance(metrics, dict) else []
+    baseline_checks = _checks(alpha) or []
+    if not check_identity_matches(alpha_id, alpha, {}):
+        baseline_checks = []
     baseline = [item for item in baseline_checks if isinstance(item, dict)
                 and item.get("name") not in SUBMISSION_ONLY_CHECKS]
     names = {item.get("name") for item in baseline if isinstance(item.get("name"), str)}
@@ -96,7 +98,7 @@ def fetch_check_summary(
                               for item in baseline))
     if not baseline_ready:
         summary = classify_check_response(alpha_id, {"is": {"checks": baseline_checks}}, metrics)
-        if not BASELINE_REQUIRED_CHECKS.issubset(names):
+        if baseline_checks and not BASELINE_REQUIRED_CHECKS.issubset(names):
             summary = replace(summary, hard_pass=False, pending=[
                 *summary.pending, CheckItem(name="NO_CHECKS", result="PENDING")])
         return replace(summary, metrics={**metrics, "candidate_evidence": audit})
@@ -111,19 +113,16 @@ def fetch_check_summary(
             sleep_func(sleep_seconds)
     if not isinstance(check_response, dict):
         check_response = {}
-    latest_metrics = check_response.get("is")
-    latest_checks = latest_metrics.get("checks") if isinstance(latest_metrics, dict) else None
-    complete_payload = (isinstance(latest_checks, list) and bool(latest_checks)
-                        and all(isinstance(item, dict) and isinstance(item.get("name"), str)
-                                and isinstance(item.get("result"), str) for item in latest_checks))
-    if not isinstance(latest_checks, list):
-        latest_checks = []
-    merged = {item["name"]: item for item in baseline_checks if isinstance(item, dict) and "name" in item}
-    for item in latest_checks:
-        if isinstance(item, dict) and "name" in item:
-            merged[item["name"]] = item
-    if not complete_payload:
+    latest_checks = _checks(check_response) if check_identity_matches(alpha_id, alpha, check_response) else None
+    merged = {item["name"]: item for item in baseline_checks}
+    if not latest_checks:
         merged["NO_CHECKS"] = {"name": "NO_CHECKS", "result": "PENDING"}
+    else:
+        latest = {item['name']: item for item in latest_checks}
+        merged.update(latest)
+        for name in sorted(REQUIRED_CORRELATION_CHECKS):
+            if name not in latest or latest[name]['result'].upper() == 'WARNING':
+                merged[name] = {'name': name, 'result': 'PENDING'}
     summary = classify_check_response(alpha_id, {"is": {"checks": list(merged.values())}}, metrics)
     if summary.hard_pass:
         audit = save_candidate_evidence(client, alpha_id, alpha, check_response, evidence_revision)

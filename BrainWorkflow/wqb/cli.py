@@ -2170,8 +2170,20 @@ def _hypothesis_source_selection(config: dict[str, Any]):
         raise ResearchPlanningBlocked('v2 source config differs from consumed durable plan')
     import hashlib
     from wqb.generator import SCHEDULED_DECAYS, SCHEDULED_NEUTRALIZATIONS
-    manifest_path = receipt_path.parent.parent.parent / 'run_manifest.json'
-    if hashlib.sha256(manifest_path.read_bytes()).hexdigest() != saved['identity']['manifest_sha256']:
+    from wqb.research_tree import SUCCESSOR_PLANS
+    from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH, load_active_execution_package
+    run = receipt_path.parent.parent.parent
+    corrected = receipt_path.parent == run / SUCCESSOR_PLANS
+    if corrected or (run / SUCCESSOR_ACTIVATION_PATH).exists():
+        active = load_active_execution_package(run)
+        if (not corrected or 'correction_origin' not in active['manifest']
+                or active['snapshot'] != patch['hypothesis_snapshot']
+                or active['attachment']['tree_digest'] != saved.get('tree_digest')):
+            raise ResearchPlanningBlocked('source plan differs from activated execution package')
+        manifest_digest = active['seal']['manifest_sha256']
+    else:
+        manifest_digest = hashlib.sha256((run / 'run_manifest.json').read_bytes()).hexdigest()
+    if manifest_digest != saved['identity']['manifest_sha256']:
         raise ResearchPlanningBlocked('v2 source immutable manifest digest differs from plan')
     fixed = saved['identity'].get('settings', saved['identity'].get('parent', {}).get('settings'))
     for row in config['scheduled_hypotheses']:
@@ -2342,8 +2354,13 @@ def run_field_batch(
     else:
         candidates = generate_seed_candidates(
             seed_fields, settings, candidate_generation_limit, generation=0, template_mode=template_mode)
+    from wqb.research_workflow import is_live_preplanned
+    live_tree = v2 and is_live_preplanned(config['hypothesis_snapshot'].get('research_policy'))
     filtered_candidates = []
     for candidate in candidates:
+        if live_tree:
+            filtered_candidates.append(candidate)
+            continue
         precheck = precheck_expression(candidate.expression, workflow_stage)
         if precheck.ok:
             filtered_candidates.append(candidate)
@@ -2740,7 +2757,8 @@ def definitive_submission_rejection(error: requests.exceptions.RequestException)
     """Input: HTTP request error. Output: bool. Classify explicit 4xx responses as non-accepted submissions."""
     response = getattr(error, "response", None)
     status = getattr(response, "status_code", None)
-    return isinstance(status, int) and 400 <= status < 500
+    return (type(status) is int and 400 <= status < 500 and status != 408
+            and not getattr(response, 'headers', {}).get('Location'))
 
 
 def retry_planned_candidates(
@@ -2809,6 +2827,14 @@ def submit_candidate_payloads(
     benchmark_run_dir: str | Path | None = None,
 ) -> list[Any]:
     """Input: client, payloads, mode, options, vault root. Output: summaries. Submit and classify with active rules."""
+    from wqb.simulator import SimulationResultError
+    if len(payloads) != len(metadata):
+        raise ValueError('payload and metadata counts differ')
+    for payload, item in zip(payloads, metadata):
+        if item.get('ai_plan_receipt') and (payload.get('regular') != item.get('expression')
+                or payload.get('settings') != item.get('settings')
+                or simulation_identity_hash(payload['regular'], payload['settings']) != item.get('expression_hash')):
+            raise ValueError('payload differs from frozen experiment')
     summaries = []
     candidate_rows: list[dict[str, Any]] = []
     if submit_mode not in {"multi", "serial"}:
@@ -2858,6 +2884,8 @@ def submit_candidate_payloads(
                         "multi_chunk_sleep_seconds": multi_chunk_sleep_seconds,
                     },
                 )
+                if not definitive_submission_rejection(err):
+                    return summaries
                 if is_http_status_error(err, 400):
                     fallback_payloads.extend(chunk_payloads)
                     fallback_metadata.extend(chunk_metadata)
@@ -2901,8 +2929,20 @@ def submit_candidate_payloads(
                     )
                 continue
             try:
-                alpha_ids = resolve_multisimulation_alpha_ids(client, progress)
-            except requests.exceptions.RequestException as err:
+                alpha_ids = resolve_multisimulation_alpha_ids(client, progress, expected_count=len(chunk_metadata))
+                if len(set(alpha_ids)) != len(alpha_ids):
+                    raise SimulationResultError('duplicate Alpha identity in batch')
+                if any(item.get('ai_plan_receipt') for item in chunk_metadata):
+                    pairs = _match_frozen_inflight(client, chunk_metadata, alpha_ids)
+                    if len(pairs) != len(chunk_metadata):
+                        matched = {row['expression_hash'] for row, _, _ in pairs}
+                        recorder.append_jsonl('run_errors.jsonl', dict(stage=stage_prefix + '_identity',
+                            status_code='FROZEN_ALPHA_IDENTITY_UNRESOLVED', recoverable=True,
+                            simulation_identities=[row['expression_hash'] for row in chunk_metadata
+                                                   if row['expression_hash'] not in matched]))
+                else:
+                    pairs = [(item, aid, None) for item, aid in zip(chunk_metadata, alpha_ids)]
+            except (requests.exceptions.RequestException, SimulationResultError, ValueError) as err:
                 for item in chunk_metadata:
                     record_recoverable_network_error(
                         recorder,
@@ -2911,9 +2951,10 @@ def submit_candidate_payloads(
                         {"progress_url": progress_url, **item},
                     )
                 continue
-            for item, alpha_id in zip(chunk_metadata, alpha_ids):
+            for item, alpha_id, detail in pairs:
                 try:
-                    summary = fetch_check_summary(client, alpha_id)
+                    summary = (fetch_check_summary(client, alpha_id, alpha_detail=detail)
+                               if detail is not None else fetch_check_summary(client, alpha_id))
                 except requests.exceptions.RequestException as err:
                     record_recoverable_network_error(
                         recorder,
@@ -2923,7 +2964,6 @@ def submit_candidate_payloads(
                     )
                     continue
                 summaries.append(summary)
-                recorder.append_jsonl("simulation_events.jsonl", {"event": "CHECKED", "alpha_id": alpha_id, **item})
                 record = {
                     "alpha_id": alpha_id,
                     "status": "CHECKED",
@@ -2943,6 +2983,8 @@ def submit_candidate_payloads(
                     )
                 )
                 recorder.append_jsonl("all_alphas.jsonl", record)
+                recorder.append_jsonl("simulation_events.jsonl", {**item, "event": "CHECKED",
+                                      "alpha_id": alpha_id, "progress_url": progress_url})
                 if summary.hard_pass:
                     candidate_rows.append(candidate_row_from_summary(alpha_id, item, summary))
         if not fallback_payloads:
@@ -2989,9 +3031,18 @@ def submit_candidate_payloads(
             message = str(progress.get("message", "simulation returned ERROR"))
             recorder.append_jsonl("simulation_events.jsonl", {"event": "ERROR", "message": message, "progress_url": progress_url, **item})
             continue
-        alpha_id = extract_alpha_id(progress)
         try:
-            summary = fetch_check_summary(client, alpha_id)
+            alpha_id = extract_alpha_id(progress)
+            if item.get('ai_plan_receipt'):
+                matches = _match_frozen_inflight(client, [item], [alpha_id])
+                if not matches:
+                    raise SimulationResultError('unmatched frozen Alpha identity')
+                summary = fetch_check_summary(client, alpha_id, alpha_detail=matches[0][2])
+            else:
+                summary = fetch_check_summary(client, alpha_id)
+        except (SimulationResultError, ValueError) as err:
+            record_recoverable_network_error(recorder, stage_prefix + '_identity', err, item)
+            continue
         except requests.exceptions.RequestException as err:
             record_recoverable_network_error(
                 recorder,
@@ -3001,7 +3052,6 @@ def submit_candidate_payloads(
             )
             continue
         summaries.append(summary)
-        recorder.append_jsonl("simulation_events.jsonl", {"event": "CHECKED", "alpha_id": alpha_id, **item})
         record = {
             "alpha_id": alpha_id,
             "status": "CHECKED",
@@ -3021,6 +3071,8 @@ def submit_candidate_payloads(
             )
         )
         recorder.append_jsonl("all_alphas.jsonl", record)
+        recorder.append_jsonl("simulation_events.jsonl", {**item, "event": "CHECKED",
+                              "alpha_id": alpha_id, "progress_url": progress_url})
         if summary.hard_pass:
             candidate_rows.append(candidate_row_from_summary(alpha_id, item, summary))
     if candidate_rows:
@@ -3130,7 +3182,7 @@ def complete_in_flight_simulations(client, recorder: RunRecorder) -> list[str]:
             continue
 
         try:
-            if len(pending_events) == 1 and progress.get("alpha"):
+            if len(pending_events) == 1 and isinstance(progress.get("alpha"), (str, dict)):
                 alpha_ids = [extract_alpha_id(progress)]
             else:
                 alpha_ids = resolve_multisimulation_alpha_ids(client, progress)
