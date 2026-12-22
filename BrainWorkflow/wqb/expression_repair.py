@@ -28,6 +28,8 @@ def compile_policy(resources: dict, recipes: list, base_policy: dict | None = No
             raise ValueError('Repair recipe must contain a finite rules array')
         proposed.extend(deepcopy(recipe.get('rules',[])))
     for item in proposed:
+        if not isinstance(item, dict):
+            raise ValueError('Repair rule must be an object with a finite grid')
         rule={key:deepcopy(item[key]) for key in ('edit','grid','template','path','trigger') if key in item}
         rule.update(priority=item.get('priority',0),target_metric=item.get('target_metric','fitness'),
             target_direction=item.get('target_direction','increase'),parameter_direction=item.get('parameter_direction','any'),

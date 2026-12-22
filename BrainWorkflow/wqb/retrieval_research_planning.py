@@ -625,6 +625,10 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
             normalized = (normalize_design(arguments['design']) if generic else
                 validate_hypothesis_design(dict(summary='Offline proposed experiment.',
                     designs=[arguments['design']]), resources['evidence_pack'], SemanticPolicy())['designs'][0])
+            if generic and normalized['repair_recipe']:
+                from wqb.preplanned_start import _repair_policy
+                proposed = dict(resources, expression_repair_recipes=[normalized['repair_recipe']])
+                _repair_policy(proposed, identity['config'].get('repair_search_policy'))
             receipt = validate_exploration(normalized, resources, identity['scope'])
             _check_correction_identities(identity['config'], [receipt])
             expressions = [arm['binding']['bound_expression'] for arm in receipt['compiled']['experiment']['arms']]

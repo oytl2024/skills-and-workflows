@@ -22,6 +22,34 @@ def context():
 
 
 class ExpressionPlanningTests(unittest.TestCase):
+    def test_validate_checks_proposed_repair_grid(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from wqb import retrieval_research_planning as planning
+        task = dict(identity=dict(config=dict(expression_tool_version=1), scope=SCOPE))
+        source = context()
+        source['technical_exploration_version'] = 1
+        draft = design()
+        rule = dict(edit='decay')
+        draft['repair_recipe'] = dict(rules=[rule])
+        with (patch.object(planning, 'authenticated_design_task', return_value=task),
+              patch.object(planning, '_resolved_context', return_value=(source, {}, {})),
+              patch.object(planning, '_selected_history', return_value=dict(groups=[]))):
+            def validate():
+                return planning._query_design_task_local(Path('.'), 'validate', dict(design=draft))
+
+            bad = validate()
+            self.assertFalse(bad['valid'], bad)
+            self.assertIn('grid', bad['diagnostics'][0]['message'])
+            draft['repair_recipe']['rules'] = ['decay']
+            self.assertFalse(validate()['valid'])
+            draft['repair_recipe']['rules'] = [rule]
+            rule['grid'] = [2, 5]
+            good = validate()
+            self.assertTrue(good['valid'], good)
+            self.assertEqual(len(good['expressions']), 2)
+            self.assertNotIn('expression_repair_recipes', source)
+
     def test_logical_calls_have_one_identity_through_reverse_and_selection(self):
         from wqb.expression_planning import output_schema
         from wqb.hypothesis_selection import _expression
