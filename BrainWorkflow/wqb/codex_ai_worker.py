@@ -474,7 +474,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             overrides.extend(['-c', 'mcp_servers.brain_research.' + key + '=' + json.dumps(value)])
         argv[2:2] = overrides
     if retrieval:
-        from wqb.retrieval_research_planning import query_design_task
+        from wqb.retrieval_research_planning import check_plan_content, query_design_task
         from wqb.full_semantic_model_worker import normalize_worker_answer
         from wqb.semantic_compilation import _check_schema
 
@@ -490,6 +490,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                     from wqb.compact_tree import expand_answer
                     normalized = expand_answer(normalized, compact_fields)
                 _check_schema(retrieval_task['brief']['output_schema'], normalized)
+                check_plan_content(normalized)
             except (ValueError, TypeError, KeyError, RecursionError) as error:
                 return dict(valid=False, diagnostics=[dict(code=type(error).__name__, message=str(error))])
             try:

@@ -321,6 +321,13 @@ def _check_correction_identities(config: dict, receipts: list[dict]) -> None:
                 raise ValueError('platform_rejected_identity: corrected experiment still matches ' + identity)
 
 
+def check_plan_content(answer: dict) -> None:
+    """Reject explicit empty drafts before attempting to resolve their field selection."""
+    tree = answer.get('tree')
+    if answer.get('designs') == [] or (isinstance(tree, dict) and tree.get('nodes') == []):
+        raise ValueError('model_returned_no_plan: ' + str(answer.get('summary', ''))[:1000])
+
+
 def _resolve_answer(task: dict, answer: dict) -> dict:
     """Input: task/proposed complete answer. Output: validated selected resources/answer/Repair, without writing a package."""
     from wqb.initial_research_planning import _compiled_graph
@@ -329,8 +336,7 @@ def _resolve_answer(task: dict, answer: dict) -> dict:
     root = Path(identity['knowledge_root'])
     _validate_generation(task)
     _check_schema(task['brief']['output_schema'], answer)
-    if not answer['designs'] or not answer['tree']['nodes']:
-        raise ValueError('model_returned_no_plan: ' + answer['summary'][:1000])
+    check_plan_content(answer)
     from wqb.expression_planning import expression_mode, selected_fields
     generic=expression_mode(identity['config'])
     if generic:
@@ -607,6 +613,8 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
         if set(arguments) - {'selection', 'design', 'answer', 'history_selection'} or (
                 'design' in arguments and 'answer' in arguments):
             raise ValueError('unknown or conflicting draft validation arguments')
+        if isinstance(arguments.get('answer'), dict):
+            check_plan_content(arguments['answer'])
         designs = ([arguments['design']] if 'design' in arguments else
                    arguments.get('answer', {}).get('designs', []))
         from wqb.expression_planning import expression_mode,selected_fields,normalize_design
