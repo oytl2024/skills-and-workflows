@@ -49,3 +49,50 @@ class FieldFocusTests(unittest.TestCase):
             for bad in ([], ['','signal'], 'b', ['d', 3], ['d','x'*257]):
                 with self.assertRaisesRegex(ValueError, 'planning_field_focus'):
                     config(bad)
+
+    def test_vector_syntax_from_scoped_cached_operator_beyond_first_page(self):
+        from unittest.mock import Mock
+        from tests.test_expression_tools import SCOPE
+        from wqb.compact_tree import OPERATOR_PAGE, _node
+        from wqb.expression_tools import compile_expression
+        from wqb.live_research_resources import LiveResearchResources, selected_resources
+
+        def sample(kind='VECTOR', definition='vec_avg(x)', scope='REGULAR', budget=5,
+                   offset=OPERATOR_PAGE, mismatch=False):
+            fields = [dict(dataset=dict(id='d'), id='events', type=kind)]
+            ops = [dict(name=f'op{i}') for i in range(offset)]
+            ops.append(dict(name='vec_avg', definition=definition, scope=[scope]))
+            client = Mock()
+            client.get_json.side_effect = [dict(results=fields, count=1), ops]
+            reader = LiveResearchResources(client, SCOPE, max_requests=2)
+            task = dict(brief=dict(scope=SCOPE, tool_limits=dict(max_queries=budget)))
+            calls = []
+
+            def query(tool, args):
+                calls.append(tool)
+                if tool == 'skill':
+                    return {}
+                page = reader.query(tool, args)
+                if mismatch and tool == 'get_operators':
+                    page['scope'] = dict(SCOPE, delay=0)
+                return page
+
+            text, aliases = planning_context(task, query)
+            self.assertEqual(client.get_json.call_count, 2)
+            self.assertLess(len(calls), budget)
+            self.assertEqual(aliases, [['d', 'events']])
+            return json.loads(text), aliases, list(reader.cache.values())
+
+        for offset in (0, OPERATOR_PAGE):
+            data, aliases, responses = sample(offset=offset)
+            self.assertEqual(data['vector_syntax_only'], ['vec_avg', ['$', 0]])
+            resources = selected_resources(responses, [('d', 'events')], SCOPE, {})
+            result = compile_expression(_node(data['vector_syntax_only'], aliases), resources, SCOPE)
+            self.assertTrue(result['valid'], result)
+            self.assertEqual(result['output_type'], 'UNKNOWN')
+
+        for kwargs in (dict(kind='UNKNOWN'), dict(kind='MATRIX'), dict(definition=None),
+                       dict(definition='vec_avg(x, y)'),
+                       dict(scope='COMBO'), dict(mismatch=True), dict(budget=4)):
+            with self.subTest(**kwargs):
+                self.assertNotIn('vector_syntax_only', sample(**kwargs)[0])

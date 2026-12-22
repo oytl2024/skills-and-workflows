@@ -72,6 +72,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     focus = task.get('identity', {}).get('config', {}).get('planning_field_focus')
     fields, cards, operators = [], [], []
     zscore_available = False
+    field_scope = operator_page = None
     data.update(fields=cards, signatures=operators)
     def encode():
         return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
@@ -99,6 +100,10 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             if len(encode().encode()) + len(json.dumps(guidance).encode()) + 20 < MAX_BRIEF_BYTES:
                 data['method'] = guidance
             continue
+        if op == 'get_datafields':
+            field_scope = page.get('scope')
+        elif op == 'get_operators':
+            operator_page = page
         for row in page.get('items', []):
             if not isinstance(row, dict):
                 continue
@@ -126,6 +131,28 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 if len(encode().encode('utf-8')) > MAX_BRIEF_BYTES:
                     del data['matrix_example']
                 break
+    vector = next((i for i, card in enumerate(cards) if card[2] == 'VECTOR'), None)
+    if vector is not None and field_scope and field_scope == brief.get('scope') and operator_page:
+        def supports_average(page):
+            return page.get('scope') == field_scope and any(
+                isinstance(row, dict) and row.get('name') == 'vec_avg'
+                and row.get('definition') == 'vec_avg(x)' and isinstance(row.get('scope'), list)
+                and 'REGULAR' in row['scope'] for row in page.get('items', []))
+
+        supported = supports_average(operator_page)
+        # Operator filters page the same cached /operators response. Keep a final validation slot.
+        if (not supported and available >= 4 and operator_page.get('scope') == field_scope
+                and operator_page.get('next_offset') is not None):
+            try:
+                supported = supports_average(query('get_operators', {'search': 'vec_avg', 'limit': 1}))
+            except InterruptedError:
+                raise
+            except (ValueError, OSError):
+                pass
+        if supported:
+            data['vector_syntax_only'] = ['vec_avg', ['$', vector]]
+            if len(encode().encode('utf-8')) > MAX_BRIEF_BYTES:
+                del data['vector_syntax_only']
     if focus is not None and not fields:
         raise ValueError('planning_field_focus absent from scoped sample; check the field before planning')
     return encode(), fields
