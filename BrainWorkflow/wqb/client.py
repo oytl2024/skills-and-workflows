@@ -4,7 +4,7 @@ import math
 from contextlib import nullcontext
 from typing import Any
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -136,12 +136,15 @@ class WQBClient:
                 check_submission_allowed()
                 check_account_cooldown(shared_source)
             try:
-                response = self._dispatch("POST", f"{BASE_URL}/authentication", authentication=True, timeout=self.timeout_seconds)
+                response = self._dispatch("POST", f"{BASE_URL}/authentication", authentication=True,
+                                          timeout=self.timeout_seconds, allow_redirects=False)
             except requests.exceptions.RequestException:
                 if attempt < self.max_retries:
                     cooperative_sleep(self.base_backoff_seconds * (attempt + 1))
                     continue
                 raise
+            if 300 <= response.status_code < 400:
+                raise RuntimeError("authentication redirect refused")
             if shared_source and response.status_code == 429:
                 from wqb.rate_limit_state import RateLimitRecoveryRequired, read_rate_limit_state
                 record_account_429(run, response, 'authentication')
@@ -180,8 +183,10 @@ class WQBClient:
         managed = bool(os.environ.get(CONTROL_ENV))
         # Simulation POST has no idempotency guarantee; let the durable driver own retries.
         simulation_submit = method.upper() == "POST" and urlsplit(url).path.rstrip('/').endswith('/simulations')
-        if method.upper() == "POST":
-            kwargs["allow_redirects"] = False
+        # Keep every redirect inside the same owned request and retry budget.
+        # A non-read request may never be automatically redirected.
+        follow_redirects = method.upper() in {'GET', 'OPTIONS'} and kwargs.get('allow_redirects', True)
+        kwargs["allow_redirects"] = False
         managed_submit = managed and simulation_submit
         from wqb.research_group import (account_cooldown_source, reserve_payloads,
             record_payload_outcome, record_account_429, check_account_cooldown,
@@ -252,6 +257,26 @@ class WQBClient:
                 error.simulation_submit = False
                 raise error
             retry_after = response.headers.get("Retry-After")
+            if follow_redirects and response.status_code in (301, 302, 303, 307, 308):
+                if method.upper() == 'OPTIONS' and response.status_code not in (307, 308):
+                    raise RuntimeError("WQB redirect may change the OPTIONS method")
+                location = usable_simulation_location(response)
+                if not location:
+                    raise ValueError("redirect must use the WQB API origin")
+                redirected = wqb_api_url(urljoin(url, location))
+                if retry_after is not None and not respect_retry_after:
+                    # The simulation poller owns pacing when it explicitly opts out.
+                    return response
+                if attempt >= retry_limit:
+                    raise RuntimeError("WQB redirect exceeds request attempt budget")
+                if retry_after is not None:
+                    cooperative_sleep(retry_after_seconds(retry_after))
+                close = getattr(response, 'close', None)
+                if callable(close):
+                    close()
+                url = redirected
+                kwargs.pop('params', None)
+                continue
             if respect_retry_after and retry_after is not None and attempt < retry_limit:
                 cooperative_sleep(retry_after_seconds(retry_after))
                 continue

@@ -236,6 +236,58 @@ class WQBClientRequestTest(unittest.TestCase):
                 self.assertEqual(client.authenticate_calls, 0)
                 self.assertEqual(client.session.requests, [])
 
+    def test_read_redirect_counts_each_attempt_and_rechecks_origin(self):
+        session = FakeSession([FakeResponse(302, {'Location': '/users/self'}), FakeResponse(200)])
+        client = WQBClient(session=session, max_retries=1)
+        client.authenticated = True
+        result = client.request('GET', '/users')
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual([url for _, url, _ in session.requests],
+                         [f'{BASE_URL}/users', f'{BASE_URL}/users/self'])
+        self.assertTrue(all(kw.get('allow_redirects') is False for _, _, kw in session.requests))
+
+        for location in ('https://other.example/users/self', '//other.example/users/self'):
+            session = FakeSession([FakeResponse(302, {'Location': location}), FakeResponse(200)])
+            client = WQBClient(session=session)
+            client.authenticated = True
+            with self.subTest(location=location), self.assertRaisesRegex(ValueError, 'WQB API origin'):
+                client.request('GET', '/users')
+            self.assertEqual(len(session.requests), 1)
+
+        session = FakeSession([FakeResponse(302, {'Location': '/users/self'}), FakeResponse(200)])
+        client = WQBClient(session=session)
+        client.authenticated = True
+        with self.assertRaisesRegex(RuntimeError, 'redirect.*attempt'):
+            client.request('GET', '/users', max_attempts=1)
+        self.assertEqual(len(session.requests), 1)
+
+    def test_options_redirect_preserves_method_or_stops(self):
+        for status in (302, 307):
+            session = FakeSession([FakeResponse(status, {'Location': '/simulations/'}), FakeResponse(200)])
+            client = WQBClient(session=session, max_retries=1)
+            client.authenticated = True
+            if status == 302:
+                with self.assertRaisesRegex(RuntimeError, 'OPTIONS method'):
+                    client.request('OPTIONS', '/simulations')
+                self.assertEqual(len(session.requests), 1)
+            else:
+                self.assertEqual(client.request('OPTIONS', '/simulations').status_code, 200)
+                self.assertEqual([method for method, _, _ in session.requests], ['OPTIONS', 'OPTIONS'])
+
+    def test_authentication_redirect_not_followed_or_accepted(self):
+        class RedirectSession(FakeSession):
+            def post(self, url, **kwargs):
+                self.posts.append((url, kwargs))
+                return FakeResponse(307, {'Location': 'https://other.example/authentication'})
+        session = RedirectSession()
+        client = WQBClient(session=session)
+        with patch('wqb.client.load_credentials', return_value=('synthetic', 'synthetic')):
+            with self.assertRaisesRegex(RuntimeError, 'authentication.*redirect'):
+                client.authenticate()
+        self.assertFalse(client.authenticated)
+        self.assertEqual(len(session.posts), 1)
+        self.assertFalse(session.posts[0][1]['allow_redirects'])
+
     def test_retry_after_sleeps_before_final_attempt_only(self):
         fake_session = FakeSession(
             [
