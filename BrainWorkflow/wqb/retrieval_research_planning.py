@@ -328,6 +328,13 @@ def check_plan_content(answer: dict) -> None:
         raise ValueError('model_returned_no_plan: ' + str(answer.get('summary', ''))[:1000])
 
 
+def _check_parallel_selection(config: dict, selection: list[tuple[str, str]]) -> None:
+    """Apply the existing Start distinct-set rule to complete drafts, not individual tool reads."""
+    chosen = sorted([list(pair) for pair in selection])
+    if chosen in config.get('retrieval_excluded_selections', []):
+        raise ValueError('parallel retrieval designs selected duplicate data: choose a different complete field set')
+
+
 def _resolve_answer(task: dict, answer: dict) -> dict:
     """Input: task/proposed complete answer. Output: validated selected resources/answer/Repair, without writing a package."""
     from wqb.initial_research_planning import _compiled_graph
@@ -341,7 +348,9 @@ def _resolve_answer(task: dict, answer: dict) -> dict:
     generic=expression_mode(identity['config'])
     if generic:
         answer=dict(answer,selection=selected_fields(answer['designs']))
-    resources, annotation, repair = _resolved_context(task, _identities(answer), [] if generic else _design_source_refs(answer['designs']),
+    selection = _identities(answer)
+    _check_parallel_selection(identity['config'], selection)
+    resources, annotation, repair = _resolved_context(task, selection, [] if generic else _design_source_refs(answer['designs']),
         operator_names=_operator_names(answer['designs']) if generic else None)
     if generic:
         from wqb.preplanned_start import _repair_policy
@@ -372,7 +381,7 @@ def _resolve_answer(task: dict, answer: dict) -> dict:
             for b in item['compiled']['experiment']['context_bindings'].values()}
     used.update((b['dataset_id'], b['field_id']) for item in receipts
         for arm in item['compiled']['experiment']['arms'] for b in arm['binding']['bindings'].values())
-    if used != set(_identities(answer)):
+    if used != set(selection):
         raise ValueError('final selection must contain exactly the fields used by the tree')
     _validate_generation(task)
     return dict(resources=resources, answer=actual_answer, repair_search_policy=repair,
@@ -620,6 +629,8 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
         from wqb.expression_planning import expression_mode,selected_fields,normalize_design
         generic=expression_mode(identity['config'])
         selection = _identities(dict(selection=selected_fields(designs))) if generic and designs else _identities(arguments)
+        if 'answer' in arguments:
+            _check_parallel_selection(identity['config'], selection)
         resources, context, _ = _resolved_context(task, selection, [] if generic else _design_source_refs(designs))
         selected_context = _selected_history(task, arguments.get('history_selection', []))
         if selected_context['groups']:

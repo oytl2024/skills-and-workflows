@@ -122,6 +122,7 @@ class RetrievalStartTests(unittest.TestCase):
         config['research_policy']['platform_correction_model_attempts']=1
         calls=[]
         task_dirs=[]
+        answers=[]
         def model(directory,brief):
             from wqb.retrieval_research_planning import authenticated_design_task
             self.assertEqual(authenticated_design_task(directory)['brief'], brief,
@@ -146,8 +147,13 @@ class RetrievalStartTests(unittest.TestCase):
                         target_metric='fitness',target_direction='increase')]))],
                 tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
+            if answers:
+                duplicate=query_design_task(directory,'validate',dict(selection=[],answer=answers[0]))
+                self.assertFalse(duplicate['valid'],duplicate)
+                self.assertIn('parallel retrieval designs selected duplicate data',duplicate['diagnostics'][0]['message'])
             checked=query_design_task(directory,'validate',dict(selection=[],answer=answer))
             self.assertTrue(checked['valid'],checked)
+            answers.append(deepcopy(answer))
             return answer
         authority = dict(self.fixture.authority, enable_live_api=True)
         result=prepare_preplanned_start(self.fixture.paths,self.fixture.option,authority,config,
@@ -440,6 +446,70 @@ class RetrievalStartTests(unittest.TestCase):
             retrieval_model_runner=lambda *_: self.fail('retrieval model replay'))
         self.assertEqual(again['status'], 'completed', again)
         self.assertEqual(result['group']['group_id'], again['group']['group_id'])
+
+    def test_duplicate_full_field_set_is_reported_before_later_lane_seal(self):
+        from wqb import preplanned_start as start
+        from wqb.retrieval_research_planning import query_design_task
+        self.fixture.add_lane(1)
+        self.config['parallel_workflows'] = 2
+        answers = []
+
+        def model(directory, brief):
+            if answers:
+                first = answers[0]
+                # Reusing individual fields for exploration is still allowed.
+                preview = query_design_task(directory, 'validate', dict(selection=first['selection']))
+                self.assertTrue(preview['valid'], preview)
+                result = query_design_task(directory, 'validate',
+                    dict(selection=first['selection'], answer=first))
+                self.assertFalse(result['valid'], result)
+                self.assertIn('parallel retrieval designs selected duplicate data', result['diagnostics'][0]['message'])
+            answer = self.model(directory, brief)
+            result = query_design_task(directory, 'validate', dict(selection=answer['selection'], answer=answer))
+            self.assertTrue(result['valid'], result)
+            answers.append(deepcopy(answer))
+            return answer
+
+        result = start.prepare_preplanned_start(self.fixture.paths, self.fixture.option,
+            self.fixture.authority, self.config, model_runner=lambda _: self.fail('legacy model'),
+            retrieval_model_runner=model)
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertEqual(result['prepared_lanes'], 2)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_parallel_exclusion_only_blocks_exact_set_not_overlap_or_order(self):
+        from wqb.retrieval_research_planning import _check_parallel_selection
+        config = dict(retrieval_excluded_selections=[[['a','one'], ['b','two']]])
+        with self.assertRaisesRegex(ValueError, 'duplicate data'):
+            _check_parallel_selection(config, [('b','two'), ('a','one')])
+        _check_parallel_selection(config, [('a','one')])
+        _check_parallel_selection(config, [('a','one'), ('c','three')])
+        _check_parallel_selection(config, [('a','one'), ('b','two'), ('c','three')])
+
+    def test_returned_duplicate_does_not_seal_or_replay(self):
+        from wqb import preplanned_start as start
+        from wqb.retrieval_research_planning import read_design_task
+        self.fixture.add_lane(1)
+        self.config['parallel_workflows'] = 2
+        calls = []
+        answers = []
+        def model(directory, brief):
+            calls.append(directory)
+            if answers:
+                return deepcopy(answers[0])
+            answers.append(self.model(directory, brief))
+            return deepcopy(answers[0])
+        def prepare():
+            return start.prepare_preplanned_start(self.fixture.paths, self.fixture.option,
+                self.fixture.authority, self.config, model_runner=lambda _: self.fail('legacy model'),
+                retrieval_model_runner=model)
+        result = prepare()
+        self.assertEqual(result['status'], 'blocked', result)
+        self.assertIn('duplicate data', result['reason'])
+        self.assertEqual([read_design_task(directory)['status'] for directory in calls], ['completed','blocked'])
+        self.assertEqual(prepare()['status'], 'blocked')
+        self.assertEqual(len(calls), 2)
+        self.assertFalse((self.fixture.paths.run_root / 'active_research_group.json').exists())
 
     def test_invalid_draft_is_corrected_inside_the_same_design_task(self):
         """Input: an invalid proposal followed by a corrected one. Output: one model task, offline diagnostic, valid freeze."""

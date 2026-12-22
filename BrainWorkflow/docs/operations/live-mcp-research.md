@@ -112,6 +112,14 @@ first page is no longer implicitly excluded. Missing or unconfirmed exact
 pairs still block the focused plan rather than fabricating or substituting data.
 The search is not a restriction on other model resource queries.
 
+For parallel retrieval lanes, a complete draft is checked against the same
+distinct field-set exclusion enforced by Start. The draft validator reports
+a repeated *entire* field set before sealing the later lane, allowing a
+model to correct it within its existing call and tool budget. Individual
+field overlap, resource previews and expression compilation remain allowed.
+An uncorrected duplicate still blocks the group; no model replay or partial
+group launch is authorized by this check.
+
 ## Platform Validation Feedback
 
 A definitive structured single-simulation HTTP 400 without a progress address
