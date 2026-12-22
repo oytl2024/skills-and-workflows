@@ -28,6 +28,33 @@ class LiveResearchResourcesTests(unittest.TestCase):
             with self.subTest(node=node):
                 self.assertTrue(compile_expression(node, resource, self.scope)['valid'])
 
+    def test_documented_alias_and_quoted_default_check_call_shape(self):
+        from tests.test_expression_tools import call, field, literal
+        from wqb.expression_tools import compile_expression
+        from wqb.live_research_resources import selected_resources
+
+        self.client.get_json.side_effect = [
+            dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
+            [dict(name='ratio', definition='ratio(a, b), a / b'),
+             dict(name='pick', definition='pick(x, n, mode=\u201cskip\u201d)'),
+             dict(name='many', definition='many(a, b), a + b', description='Two or more inputs'),
+             dict(name='ambiguous', definition='ambiguous(a, b), a + c')]]
+        self.reader.query('get_datafields', {})
+        self.reader.query('get_operators', {})
+        resources = selected_resources(list(self.reader.cache.values()), [('d', 'signal')], self.scope, {})
+
+        for node in (call('ratio', field()), call('ratio', field(), field(), literal(1)),
+                     call('pick', field()), call('pick', field(), literal(2), n=literal(3))):
+            with self.subTest(node=node):
+                result = compile_expression(node, resources, self.scope)
+                self.assertFalse(result['valid'])
+                self.assertEqual(result['diagnostics'][0]['code'], 'operator_signature')
+        for node in (call('ratio', field(), field()), call('pick', field(), literal(2)),
+                     call('pick', field(), literal(2), mode=literal('skip')),
+                     call('many', field(), field(), field()), call('ambiguous', field(), field(), field())):
+            with self.subTest(node=node):
+                self.assertTrue(compile_expression(node, resources, self.scope)['valid'])
+
     def setUp(self):
         self.client = Mock()
         self.scope = dict(instrument_type='EQUITY', region='USA', delay=1, universe='TOP3000')

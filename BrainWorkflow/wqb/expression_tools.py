@@ -4,6 +4,7 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+import re
 
 from wqb.template_binding import bind_technical_template, IDENTIFIER, TemplateBindingError
 from wqb.brain_expression_syntax import render_expression, protect_literal_braces
@@ -18,9 +19,27 @@ COMPARISONS = {'>': ast.Gt, '>=': ast.GtE, '<': ast.Lt, '<=': ast.LtE, '==': ast
 UNARY = {'+': ast.UAdd, '-': ast.USub}
 
 
+def _documented_call(raw: str):
+    """Read a signature from documentation only. Never rewrite submitted expressions."""
+    from wqb.brain_expression_syntax import parse_expression
+
+    # Accept paired typographic quotes around a simple keyword default only.
+    text = raw.strip()
+    if '"' not in text and "'" not in text:
+        text = re.sub(r'=\s*\u201c([A-Za-z0-9_]+)\u201d(?=\s*[,)])', r'="\1"', text)
+    signature = parse_expression(text)
+    if isinstance(signature, ast.Tuple) and len(signature.elts) == 2:
+        call, alias = signature.elts
+        if (isinstance(call, ast.Call) and len(call.args) == 2 and not call.keywords
+                and isinstance(alias, ast.BinOp) and type(alias.op) in BINARY.values()
+                and all(isinstance(arg, ast.Name) and isinstance(side, ast.Name) and arg.id == side.id
+                        for arg, side in zip(call.args, (alias.left, alias.right)))):
+            return call
+    return signature
+
+
 def _check_call_shape(node: dict, rows: list, kinds: dict, path: str) -> None:
     """Input: structural call, scoped raw definitions and field types. Output: reject only unambiguous conflicts."""
-    from wqb.brain_expression_syntax import parse_expression
     name = node['operator']
     matches = [row for row in rows if row.get('operator') == name]
     if len(matches) != 1:
@@ -31,7 +50,7 @@ def _check_call_shape(node: dict, rows: list, kinds: dict, path: str) -> None:
         return
     # Parse simple parameter lists, not free-form descriptions, overloads or examples.
     try:
-        signature = parse_expression(raw.strip())
+        signature = _documented_call(raw)
     except (SyntaxError, ValueError, RecursionError):
         return
     if (not isinstance(signature, ast.Call) or not isinstance(signature.func, ast.Name)
