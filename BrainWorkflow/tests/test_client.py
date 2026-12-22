@@ -206,11 +206,25 @@ class WQBClientRequestTest(unittest.TestCase):
         fake_session = FakeSession()
         client = WQBClient(session=fake_session)
         client.authenticated = True
-        url = "https://example.com/users/self"
+        url = f"{BASE_URL}/users/self"
 
         client.request("GET", url)
 
         self.assertEqual(url, fake_session.requests[0][1])
+
+    def test_rejects_off_origin_before_authentication_or_dispatch(self):
+        for url in ('https://example.com/simulations/one',
+                    'http://api.worldquantbrain.com/simulations/one',
+                    'https://api.worldquantbrain.com.evil.test/operators',
+                    'https://user:pass@api.worldquantbrain.com/operators',
+                    'https://api.worldquantbrain.com:444/operators',
+                    '//example.com/operators'):
+            with self.subTest(url=url):
+                client = AuthenticatingClient()
+                with self.assertRaisesRegex(ValueError, 'WQB API origin'):
+                    client.request('GET', url)
+                self.assertEqual(client.authenticate_calls, 0)
+                self.assertEqual(client.session.requests, [])
 
     def test_retry_after_sleeps_before_final_attempt_only(self):
         fake_session = FakeSession(

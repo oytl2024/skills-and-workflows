@@ -132,10 +132,26 @@ class WQBClient:
                     or not 0 < request_timeout_seconds <= self.timeout_seconds):
                 raise ValueError('read timeout must reduce the configured limit')
             timeout = request_timeout_seconds
-        if path.startswith(("http://", "https://")):
-            url = path
-        else:
-            url = f"{BASE_URL}/{path.lstrip('/')}"
+        # Progress URLs can come from a server Location header. Never send the
+        # authenticated WQB session to another origin, even for a read.
+        try:
+            if any(ord(char) < 32 or ord(char) == 127 for char in path) or '\\' in path:
+                raise ValueError()
+            target = urlsplit(path)
+            base = urlsplit(BASE_URL)
+            if target.scheme or target.netloc:
+                if (target.scheme != base.scheme or target.hostname != base.hostname
+                        or target.port not in (None, 443) or target.username is not None
+                        or target.password is not None):
+                    raise ValueError()
+                url = path
+            else:
+                if path.startswith('//'):
+                    raise ValueError()
+                url = f"{BASE_URL}/{path.lstrip('/')}"
+        except ValueError:
+            # Do not echo an untrusted URL that might contain credential material.
+            raise ValueError("request must use the WQB API origin") from None
         managed = bool(os.environ.get(CONTROL_ENV))
         # Simulation POST has no idempotency guarantee; let the durable driver own retries.
         simulation_submit = method.upper() == "POST" and urlsplit(url).path.rstrip('/').endswith('/simulations')
