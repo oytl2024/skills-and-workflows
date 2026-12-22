@@ -29,6 +29,8 @@ DEFAULT_MAX_RETURNED_BYTES = 1_048_576
 CLIENT_WAIT_SECONDS = 30
 OPERATIONS = {'contract', 'fields', 'operators', 'templates', 'experience', 'source', 'resources', 'compile', 'validate'}
 OPERATIONS = OPERATIONS | set(RESOURCE_TOOLS) | {'skill'}
+# Call-path labels are telemetry only, never independent budgets or authentication.
+ORIGINS = {'unspecified', 'mcp', 'cli', 'worker_preload', 'worker_final_validation'}
 
 
 def record_tool_diagnostic(directory: Path, operation: str, arguments: dict,
@@ -78,10 +80,11 @@ class ToolBudget:
         """Input: validated limit dict. Output: task-owned zero-use counter, not research or model-call authority."""
         self.limits, self.queries, self.validations, self.returned_bytes = limits, 0, 0, 0
         self.rows_returned, self.source_bytes, self.elapsed_seconds = 0, 0, 0.0
+        self.charged_queries_by_origin = {}
 
-    def execute(self, operation: str, arguments: dict, evaluator) -> dict:
+    def execute(self, operation: str, arguments: dict, evaluator, *, origin: str = 'unspecified') -> dict:
         """Input: allowed operation/JSON args/callable. Output: bounded result with exact cumulative counters."""
-        if operation not in OPERATIONS or not isinstance(arguments, dict):
+        if operation not in OPERATIONS or not isinstance(arguments, dict) or not isinstance(origin, str) or origin not in ORIGINS:
             raise ValueError('unsupported local tool request')
         if len(_bytes(arguments)) > MAX_ARGUMENT_BYTES:
             raise ValueError('tool arguments exceed byte bound')
@@ -90,6 +93,8 @@ class ToolBudget:
         if operation in ('validate','compile') and self.validations >= self.limits['max_validations']:
             raise ValueError('retrieval_validation_budget_exhausted')
         self.queries += 1
+        counts = self.charged_queries_by_origin.setdefault(origin, {})
+        counts[operation] = counts.get(operation, 0) + 1
         self.validations += int(operation in ('validate','compile'))
         started = time.monotonic()
         try:
@@ -131,7 +136,7 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
     live_reader = None
     if live_mode(config):
         from wqb.client import WQBClient
-        live_reader = LiveResearchResources(WQBClient(timeout_seconds=12, max_retries=0),
+        live_reader = LiveResearchResources(WQBClient(timeout_seconds=12, max_retries=0, metrics_run_dir=directory),
             task['identity']['scope'], check_cancelled=check_cancelled, start_cache=start_cache)
     budget = ToolBudget(tool_limits(config))
     token = task['input_sha256']
@@ -143,6 +148,17 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
     descriptor = dict(schema_version=1, input_sha256=token, family=family,
                       address=local_address, authkey=authkey.hex())
     _write(_safe(directory, BROKER_PATH), descriptor)
+
+    def telemetry() -> dict:
+        # Keep accounting metadata out of model-facing results and response byte quotas.
+        # Client dispatches are resource calls, not HTTP attempts (auth/redirects are recorded
+        # separately by the existing WQBClient request metrics). Missing legacy counters are unknown.
+        counts = dict(charged_queries_by_origin={key: dict(value)
+            for key, value in budget.charged_queries_by_origin.items()})
+        if live_reader is not None:
+            counts['resource_usage'] = dict(client_dispatches=live_reader.requests,
+                lane_cache_hits=live_reader.lane_cache_hits, shared_cache_hits=live_reader.shared_cache_hits)
+        return counts
 
     def serve():
         """Input: none. Output: none; serialize tool access and sanitize all telemetry at its owner."""
@@ -169,16 +185,19 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
                     if request.get('close') is True:
                         connection.send_bytes(_bytes({'closed': True}))
                         break
-                    if set(request) != {'input_sha256', 'operation', 'arguments'}:
+                    if set(request) - {'origin'} != {'input_sha256', 'operation', 'arguments'}:
                         raise ValueError('invalid local tool envelope')
+                    origin = request.get('origin', 'unspecified')
+                    if not isinstance(origin, str) or origin not in ORIGINS:
+                        raise ValueError('invalid local tool origin')
                     operation = request['operation'] if isinstance(request['operation'], str) else ''
                     progress = dict(input_sha256=token, stage='validating' if operation in ('validate', 'compile') else 'retrieving',
                         operation=operation if operation in OPERATIONS else '',
-                        activity_at=datetime.now(timezone.utc).isoformat(), **budget.snapshot())
+                        activity_at=datetime.now(timezone.utc).isoformat(), **budget.snapshot(), **telemetry())
                     _write(_safe(directory, PROGRESS_PATH), progress)
                     result = budget.execute(operation, request['arguments'],
                         lambda op, args: _query_design_task_local(directory, op, args,
-                            **({'live_reader': live_reader} if live_reader is not None else {})))
+                            **({'live_reader': live_reader} if live_reader is not None else {})), origin=origin)
                     response = dict(result=result)
                 except Exception as error:
                     response = dict(error=type(error).__name__, message=str(error)[:1000])
@@ -191,7 +210,7 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
                     progress = dict(input_sha256=token, stage='planning',
                         operation=(request['operation'] if isinstance(request.get('operation'), str)
                                    and request['operation'] in OPERATIONS else ''),
-                        activity_at=datetime.now(timezone.utc).isoformat(), **budget.snapshot())
+                        activity_at=datetime.now(timezone.utc).isoformat(), **budget.snapshot(), **telemetry())
                     _write(_safe(directory, PROGRESS_PATH), progress)
                     connection.send_bytes(_bytes(response))
                 except (OSError, EOFError, ValueError):
@@ -216,7 +235,7 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
             raise RuntimeError('local research tool service did not stop')
 
 
-def request_tool(directory: Path, operation: str, arguments: dict) -> dict:
+def request_tool(directory: Path, operation: str, arguments: dict, *, origin: str = 'unspecified') -> dict:
     """Input: task Path/op/args. Output: local owner response; client never writes task or knowledge files."""
     from wqb.retrieval_research_planning import read_design_task
     task = read_design_task(directory)
@@ -232,7 +251,7 @@ def request_tool(directory: Path, operation: str, arguments: dict) -> dict:
             raise ValueError('research tool transport must be local')
     elif not isinstance(address, str) or not address.startswith(r'\\.\pipe\brain-research-'):
         raise ValueError('research tool transport must be task-local')
-    request = _bytes(dict(input_sha256=task['input_sha256'], operation=operation, arguments=arguments))
+    request = _bytes(dict(input_sha256=task['input_sha256'], operation=operation, arguments=arguments, origin=origin))
     if len(request) > MAX_ARGUMENT_BYTES + 4096:
         raise ValueError('local tool envelope exceeds byte bound')
     with Client(address, family=descriptor['family'], authkey=bytes.fromhex(descriptor['authkey'])) as connection:

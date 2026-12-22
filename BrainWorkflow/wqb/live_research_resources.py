@@ -162,6 +162,7 @@ class LiveResearchResources:
         self.client, self.scope = client, deepcopy(scope)
         self.max_requests, self.check_cancelled = max_requests, check_cancelled
         self.requests = 0
+        self.lane_cache_hits = self.shared_cache_hits = 0
         self.cache = {}
         self.start_cache = start_cache
 
@@ -212,6 +213,7 @@ class LiveResearchResources:
         path = self._path(tool, arguments)
         self.check_cancelled()
         if path in self.cache:
+            self.lane_cache_hits += 1
             return self._view(self.cache[path], arguments)
         method = 'OPTIONS' if tool == 'get_platform_setting_options' else 'GET'
         shared_key = (tuple(sorted(self.scope.items())), method, path)
@@ -219,6 +221,7 @@ class LiveResearchResources:
         if share and shared_key in self.start_cache:
             # The compiler freezes only the owning lane's cache, including shared hits.
             self.cache[path] = deepcopy(self.start_cache[shared_key])
+            self.shared_cache_hits += 1
             return self._view(self.cache[path], arguments)
         if self.requests >= self.max_requests:
             raise ValueError('live_resource_request_budget_exhausted')

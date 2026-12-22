@@ -535,10 +535,10 @@ def read_platform_correction(directory: Path, feedback: dict, receipt: dict) -> 
     return _resolve_answer(task, task['answer'])
 
 
-def query_design_task(directory: Path, operation: str, arguments: dict) -> dict:
+def query_design_task(directory: Path, operation: str, arguments: dict, *, origin: str = 'unspecified') -> dict:
     """Input: task Path/op/args. Output: quota-accounted local response; no client-side file writes."""
     from wqb.research_tool_service import request_tool
-    return request_tool(directory, operation, arguments)
+    return request_tool(directory, operation, arguments, origin=origin)
 
 
 def _task_contract(task: dict, arguments: dict) -> dict:
@@ -763,7 +763,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'mcp':
             from wqb.research_mcp import serve
             return serve(args.task_dir)
-        value = query_design_task(args.task_dir, args.operation, json.loads(args.arguments))
+        value = query_design_task(args.task_dir, args.operation, json.loads(args.arguments), origin='cli')
         emit_query_result(value)
         return 0
     except (ValueError, TypeError, KeyError, OSError) as error:

@@ -133,7 +133,7 @@ def serve(directory: Path, stream=None, emit=None) -> int:
                         operation, arguments = args['operation'], json.loads(args['arguments_json'])
                     else:
                         operation, arguments = ('skill' if name == 'read_research_skill' else name), args
-                    value = request_tool(directory, operation, arguments)
+                    value = request_tool(directory, operation, arguments, origin='mcp')
                     result = dict(content=[dict(type='text', text=json.dumps(value, ensure_ascii=False))], isError=False)
                 except (OSError, ValueError, TypeError, KeyError, InterruptedError) as error:
                     result = dict(content=[dict(type='text', text=str(error)[:1000])], isError=True)

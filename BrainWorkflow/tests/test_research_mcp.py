@@ -12,7 +12,7 @@ class ResearchMCPTests(unittest.TestCase):
         with patch('wqb.retrieval_research_planning.query_design_task', return_value=dict(items=[])) as query, \
                 patch('wqb.retrieval_research_planning.emit_query_result'):
             self.assertEqual(main(['query','--task-dir','task','--operation','get_datafields','--arguments','{}']),0)
-        query.assert_called_once_with(Path('task'),'get_datafields',{})
+        query.assert_called_once_with(Path('task'),'get_datafields',{}, origin='cli')
 
     def test_live_tools_have_only_named_reads_skill_and_local_construction(self):
         from wqb.research_mcp import task_tools
@@ -41,7 +41,7 @@ class ResearchMCPTests(unittest.TestCase):
         result = json.loads(replies[2]['result']['content'][0]['text'])
         self.assertFalse(result['valid'])
         self.assertEqual(result['tool_budget']['queries'], 1)
-        query.assert_called_once_with(Path('task'), 'validate', dict(selection=[]))
+        query.assert_called_once_with(Path('task'), 'validate', dict(selection=[]), origin='mcp')
 
     def test_task_path_is_not_a_tool_argument(self):
         from wqb.research_mcp import serve

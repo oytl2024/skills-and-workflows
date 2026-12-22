@@ -2,6 +2,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import json
+import io
 from unittest.mock import Mock, patch
 
 from tests.test_expression_tools import SCOPE
@@ -44,6 +46,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 """Input: task Path/brief dict. Output: complete tree built through production tool contracts."""
                 query_design_task(owner, 'get_datafields', {})
                 query_design_task(owner, 'get_operators', {})
+                from wqb.research_mcp import serve
+                requests = [dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-06-18')),
+                    dict(jsonrpc='2.0', id=2, method='tools/call', params=dict(name='get_operators', arguments={'search': 'rank'})),
+                    dict(jsonrpc='2.0', id=3, method='tools/call', params=dict(name='query',
+                        arguments=dict(operation='validate', arguments_json=json.dumps(dict(answer=answer)))))]
+                replies = []
+                serve(owner, io.BytesIO(('\n'.join(map(json.dumps, requests)) + '\n').encode()), replies.append)
+                self.assertTrue(all(not reply['result'].get('isError') for reply in replies))
+                self.assertTrue(json.loads(replies[-1]['result']['content'][0]['text'])['valid'])
                 guidance = query_design_task(owner, 'skill', dict(path='skills/brain-research/SKILL.md'))
                 self.assertIn('uncertainty', guidance['text'])
                 built = query_design_task(owner, 'compile', dict(expression=answer['designs'][0]['treatment']))
@@ -52,11 +63,20 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertTrue(checked['valid'], checked)
                 return answer
 
-            with patch('wqb.client.WQBClient', return_value=client):
+            with patch('wqb.client.WQBClient', return_value=client) as client_factory:
                 result = prepare_retrieval_design(directory, knowledge, SCOPE, dict(option_id='test'),
                     config, model_runner=lambda brief:model(directory,brief), check_cancelled=lambda:None)
                 self.assertEqual(result['status'], 'completed', result)
                 self.assertEqual(len(result['resources']['field_rows']), 1)
+                from wqb.research_tool_service import PROGRESS_PATH
+                progress = json.loads((directory / PROGRESS_PATH).read_text())
+                self.assertEqual(progress.get('charged_queries_by_origin'), {
+                    'unspecified': {'get_datafields': 1, 'get_operators': 1, 'skill': 1, 'compile': 1, 'validate': 1},
+                    'mcp': {'get_operators': 1, 'validate': 1}})
+                self.assertEqual(progress.get('resource_usage'), dict(client_dispatches=2, lane_cache_hits=1, shared_cache_hits=0))
+                self.assertEqual(progress['queries'], 7)
+                self.assertEqual(progress['validations'], 3)
+                self.assertEqual(client_factory.call_args.kwargs.get('metrics_run_dir'), directory)
                 self.assertFalse((knowledge / 'machine').exists())
                 self.assertFalse((knowledge / 'raw').exists())
                 from wqb.retrieval_research_planning import LIVE_RESPONSES_PATH

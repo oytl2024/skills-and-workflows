@@ -60,3 +60,19 @@ class ResearchToolServiceTests(unittest.TestCase):
         self.assertEqual(counts['source_bytes'], 4)
         self.assertGreaterEqual(counts['elapsed_seconds'], 0)
         self.assertNotIn('tokens', counts)
+
+    def test_origin_counts_track_charges_not_budget_rejections_or_model_bytes(self):
+        budget = ToolBudget(dict(max_queries=3, max_validations=2, max_returned_bytes=5000))
+        result = budget.execute('validate', {}, lambda *_: {'valid': True}, origin='mcp')
+        self.assertNotIn('charged_queries_by_origin', result['tool_budget'])
+        with self.assertRaisesRegex(ValueError, 'bad draft'):
+            def invalid(*_):
+                raise ValueError('bad draft')
+            budget.execute('validate', {}, invalid, origin='worker_final_validation')
+        with self.assertRaisesRegex(ValueError, 'validation_budget_exhausted'):
+            budget.execute('compile', {}, lambda *_: {}, origin='cli')
+        budget.execute('fields', {}, lambda *_: {}, origin='worker_preload')
+        self.assertEqual(budget.charged_queries_by_origin,
+            {'mcp': {'validate': 1}, 'worker_final_validation': {'validate': 1},
+             'worker_preload': {'fields': 1}})
+        self.assertEqual(budget.queries, 3)

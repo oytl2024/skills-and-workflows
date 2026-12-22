@@ -256,7 +256,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             from wqb.compact_tree import planning_context
             from wqb.retrieval_research_planning import query_design_task
             compact_data, compact_fields = planning_context(
-                retrieval_task, lambda op, args: query_design_task(run, op, args))
+                retrieval_task, lambda op, args: query_design_task(run, op, args, origin='worker_preload'))
     for raw_path in paths[:MAX_EVIDENCE_FILES]:
         evidence = _bound_evidence(raw_path, run)
         if explanation:
@@ -495,7 +495,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                 return dict(valid=False, diagnostics=[dict(code=type(error).__name__, message=str(error))])
             try:
                 receipt = query_design_task(run, 'validate', dict(selection=normalized['selection'], answer=normalized,
-                    history_selection=normalized.get('history_selection', [])))
+                    history_selection=normalized.get('history_selection', [])), origin='worker_final_validation')
             except ValueError as error:
                 if str(error) not in ('retrieval_query_budget_exhausted', 'retrieval_validation_budget_exhausted',
                         'retrieval_response_budget_exhausted'):

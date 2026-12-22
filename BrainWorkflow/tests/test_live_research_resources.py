@@ -174,6 +174,11 @@ class LiveResearchResourcesTests(unittest.TestCase):
         verify_resources(selected, self.scope)
         self.assertEqual([row['operator'] for row in selected['operator_rows']], ['scale'])
         self.assertEqual(second.requests, 0)
+        self.assertEqual(second.shared_cache_hits, 1)
+        self.assertEqual(second.lane_cache_hits, 0)
+        second.query('get_operators', {})
+        self.assertEqual(second.lane_cache_hits, 1)
+        self.assertEqual(second.requests, 0)
         self.assertIsNot(second.cache['/operators'], first.cache['/operators'])
         other = LiveResearchResources(second_client, dict(self.scope, delay=0), start_cache=cache)
         second_client.get_json.return_value = [{'name': 'other'}]

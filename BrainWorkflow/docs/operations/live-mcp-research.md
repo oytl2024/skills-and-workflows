@@ -86,6 +86,22 @@ it again when totaling tokens. Raw event streams are not persisted by the
 planning worker. This is planner usage, not API requests, research output
 quality, or a historical estimate for runs predating the receipt.
 
+The lane's `runtime/retrieval_research_planning/progress.json` also records
+charged tool operations by call path (`mcp`, `cli`, `worker_preload`,
+`worker_final_validation`, or `unspecified`). In particular, an MCP/CLI
+validation is separate from the worker's automatic final validation. These
+labels describe the standard call paths, not authenticated caller identities;
+all paths share the original query, validation and byte budgets. Budget-denied
+queries are not charged, while a failed evaluation after charging is counted.
+
+For live resources, `resource_usage` separates client dispatches, lane-cache
+hits and shared Start-cache hits. Client dispatches are not physical HTTP
+attempts: authentication, redirects and transport errors are separately
+recorded by the existing sanitized `runtime/request_metrics.jsonl` ledger.
+The latter is best-effort diagnostics, not an authoritative quota ledger.
+Neither counter is inserted into model-facing tool responses. Older progress
+files without these fields have unknown attribution, not zero use.
+
 ## Platform Validation Feedback
 
 A definitive structured single-simulation HTTP 400 without a progress address

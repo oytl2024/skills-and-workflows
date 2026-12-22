@@ -46,7 +46,7 @@ class RetrievalCheckpointWorkerTests(unittest.TestCase):
             self.assertEqual(result, answer)
             self.assertEqual(len(commands), 1)
             query.assert_called_once_with(run, 'validate', dict(
-                selection=answer['selection'], answer=answer, history_selection=[]))
+                selection=answer['selection'], answer=answer, history_selection=[]), origin='worker_final_validation')
             self.assertIn('read-only', commands[0])
             self.assertEqual(commands[0][commands[0].index('--model') + 1], 'gpt-6-luna')
             self.assertEqual([arg for arg in commands[0] if arg.startswith('model_reasoning_effort=')],
