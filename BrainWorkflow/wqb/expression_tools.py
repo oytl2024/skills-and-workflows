@@ -19,7 +19,7 @@ COMPARISONS = {'>': ast.Gt, '>=': ast.GtE, '<': ast.Lt, '<=': ast.LtE, '==': ast
 UNARY = {'+': ast.UAdd, '-': ast.USub}
 
 
-def _documented_call(raw: str):
+def _documented_call(raw: str, *, variadic_minimum: bool = False):
     """Read a signature from documentation only. Never rewrite submitted expressions."""
     from wqb.brain_expression_syntax import parse_expression
 
@@ -30,7 +30,8 @@ def _documented_call(raw: str):
     signature = parse_expression(text)
     if isinstance(signature, ast.Tuple) and len(signature.elts) == 2:
         call, alias = signature.elts
-        if (isinstance(call, ast.Call) and len(call.args) == 2 and not call.keywords
+        if (isinstance(call, ast.Call) and len(call.args) == 2
+                and (not call.keywords or variadic_minimum)
                 and isinstance(alias, ast.BinOp) and type(alias.op) in BINARY.values()
                 and all(isinstance(arg, ast.Name) and isinstance(side, ast.Name) and arg.id == side.id
                         for arg, side in zip(call.args, (alias.left, alias.right)))):
@@ -48,9 +49,13 @@ def _check_call_shape(node: dict, rows: list, kinds: dict, path: str) -> None:
     raw = row.get('raw_definition')
     if not isinstance(raw, str) or len(raw) > 1024:
         return
+    # Only an explicit minimum with a matching documented input prefix is binding.
+    # Broad words such as "variadic" alone do not establish a minimum.
+    description = str(row.get('raw_description') or '').lower()
+    two_or_more_inputs = bool(re.search(r'\b(?:two|2) or more inputs\b', description))
     # Parse simple parameter lists, not free-form descriptions, overloads or examples.
     try:
-        signature = _documented_call(raw)
+        signature = _documented_call(raw, variadic_minimum=two_or_more_inputs)
     except (SyntaxError, ValueError, RecursionError):
         return
     if (not isinstance(signature, ast.Call) or not isinstance(signature.func, ast.Name)
@@ -61,11 +66,20 @@ def _check_call_shape(node: dict, rows: list, kinds: dict, path: str) -> None:
     names = required + [kw.arg for kw in signature.keywords]
     if len(names) != len(set(names)):
         return
-    description = str(row.get('raw_description') or '').lower()
+    args, kwargs = node['args'], node['kwargs']
+    if two_or_more_inputs and len(required) == 2:
+        # The documented positional prefix is required; named options are not data inputs.
+        # Unknown extra names might be additional inputs: leave those to exploration.
+        prefix = set(required[:len(args)])
+        if prefix.intersection(kwargs):
+            raise ExpressionConstructionError('operator_signature', path, f'{name}: duplicate input; {raw}')
+        if len(args) + len(set(required).intersection(kwargs)) < 2 and not (set(kwargs) - set(names)):
+            raise ExpressionConstructionError('operator_signature', path, f'{name}: missing required input; {raw}')
+        # No maximum is established by the "or more" definition.
+        return
     if name in {'add', 'multiply', 'max', 'min'} or any(
             marker in description for marker in ('or more', 'variadic', 'variable number')):
         return
-    args, kwargs = node['args'], node['kwargs']
     bound = dict(zip(names, args))
     if len(args) > len(names) or set(bound).intersection(kwargs):
         raise ExpressionConstructionError('operator_signature', path, f'{name}: extra or duplicate input; {raw}')

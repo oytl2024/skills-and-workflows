@@ -55,6 +55,33 @@ class LiveResearchResourcesTests(unittest.TestCase):
             with self.subTest(node=node):
                 self.assertTrue(compile_expression(node, resources, self.scope)['valid'])
 
+    def test_documented_variadic_minimum_preserves_unbounded_inputs(self):
+        from tests.test_expression_tools import call, field, literal
+        from wqb.expression_tools import compile_expression
+        from wqb.live_research_resources import selected_resources
+
+        self.client.get_json.side_effect = [
+            dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
+            [dict(name='add', definition='add(x, y, filter=false), x + y',
+                  description='Adds two or more inputs'),
+             dict(name='many', definition='many(a, b)', description='Two or more inputs'),
+             dict(name='uncertain', definition='uncertain(a, b)', description='Variadic')]]
+        self.reader.query('get_datafields', {})
+        self.reader.query('get_operators', {})
+        resources = selected_resources(list(self.reader.cache.values()), [('d', 'signal')], self.scope, {})
+
+        for node in (call('add', field()), call('add', field(), filter=literal(False)),
+                     call('add', field(), field(), x=field()), call('many', field())):
+            with self.subTest(node=node):
+                result = compile_expression(node, resources, self.scope)
+                self.assertFalse(result['valid'], result)
+                self.assertEqual(result['diagnostics'][0]['code'], 'operator_signature')
+        for node in (call('add', field(), field()), call('add', field(), field(), field(), filter=literal(True)),
+                     call('add', field(), y=field()), call('many', field(), field(), field(), field()),
+                     call('uncertain', field())):
+            with self.subTest(node=node):
+                self.assertTrue(compile_expression(node, resources, self.scope)['valid'])
+
     def setUp(self):
         self.client = Mock()
         self.scope = dict(instrument_type='EQUITY', region='USA', delay=1, universe='TOP3000')
