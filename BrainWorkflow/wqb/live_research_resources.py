@@ -255,6 +255,12 @@ class LiveResearchResources:
         search = arguments.get('search', '').casefold()
         if search:
             rows = [row for row in rows if search in _text(row).casefold()]
+            # Stable ordering keeps all substring hits and their relative order across pages.
+            def exact_name(row):
+                name = row.get('name', row.get('operator')) if isinstance(row, dict) else None
+                return isinstance(name, str) and name.casefold() == search
+
+            rows.sort(key=exact_name, reverse=True)
         offset, limit = arguments.get('offset', 0), arguments.get('limit', 50)
         page = deepcopy(rows[offset:offset + limit])
         value = deepcopy({key: item for key, item in result.items() if key != 'payload'})

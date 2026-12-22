@@ -44,6 +44,26 @@ class LiveResearchResourcesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.reader.query('get_datafields', dict(region='CHN'))
 
+    def test_exact_operator_precedes_mentions_before_paging(self):
+        rows = [dict(name='pre_blend'), dict(name='other', description='See blend'),
+                dict(name='blend', definition='blend(x, weight=1)'), dict(name='unrelated')]
+        self.client.get_json.return_value = rows
+
+        def page(offset, search='BLEND'):
+            return self.reader.query('get_operators', dict(search=search, offset=offset, limit=1))
+
+        first = page(0)
+        self.assertEqual(first['items'], [rows[2]])
+        self.assertEqual(first['payload'], first['items'])
+        self.assertEqual((first['count'], first['next_offset']), (3, 1))
+        self.assertEqual(page(1)['items'] + page(2)['items'], rows[:2])
+        self.assertIsNone(page(2)['next_offset'])
+        self.assertEqual(page(0, 'len')['items'], rows[:1])
+        original = self.reader.query('get_operators', {})
+        self.assertEqual(original['items'], rows)
+        self.assertEqual(original['source'], first['source'])
+        self.assertEqual(self.client.get_json.call_count, 1)
+
     def test_cache_is_immutable_and_does_not_spend_reads(self):
         self.client.get_json.return_value = [dict(name='rank')]
         first = self.reader.query('get_operators', {})
