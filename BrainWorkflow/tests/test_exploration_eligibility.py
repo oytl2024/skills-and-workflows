@@ -260,6 +260,21 @@ class ExplorationCertificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.attach(receipt, cert)
 
+    def test_operational_snapshot_compiles_each_pair_once_and_rechecks_raw_source(self):
+        from unittest.mock import patch
+
+        cert = self.certify()
+        receipt = validate_exploration(self.design, self.resources, self.scope)
+        snapshot = build_exploration_snapshot([receipt], resource_certificates=[cert])
+        with patch.object(eligibility, 'compile_hypothesis_design',
+                          wraps=eligibility.compile_hypothesis_design) as compile_pair:
+            context = eligibility._validate_operational_exploration_sources(self.run, self.vault, snapshot)
+        self.assertEqual(context['experiments'], [receipt['compiled']['experiment']])
+        self.assertEqual(compile_pair.call_count, 1)
+        (self.vault / next(iter(self.resources['source_texts']))).unlink()
+        with self.assertRaises((ValueError, OSError)):
+            eligibility._validate_operational_exploration_sources(self.run, self.vault, snapshot)
+
     def test_pure_frozen_certificate_does_not_replace_operational_io(self):
         cert = self.certify()
         receipt = validate_exploration(self.design, self.resources, self.scope)

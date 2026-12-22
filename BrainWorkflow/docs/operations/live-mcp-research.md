@@ -161,3 +161,25 @@ Offline smoke from BrainWorkflow (Python 3.12, UTF-8):
 ```text
 python -B -X utf8 -m unittest tests.test_compact_tree tests.test_live_research_resources tests.test_live_research_planning tests.test_expression_tools tests.test_measurement_window_integration tests.test_candidate_evidence tests.test_repair_runtime tests.test_research_task_console -q
 ```
+
+## Offline RSI: resource and efficiency checks
+
+- A scoped field/dataset result can complete a filtered query without completing the
+  unfiltered catalog. Both are observations about the returned API count, not
+  proof of account-wide availability. A page whose rows contradict its count is
+  rejected without storing it, and the attempt still counts against the read budget.
+- Unfiltered operator pages use the same scoped capture without scanning or copying
+  the unreturned rows. Search and provenance behavior are unchanged. Frozen text
+  expressions reject duplicate or unpacked named arguments before a Repair can
+  silently normalize them into different expressions.
+- Terminal reports distinguish checked observations from distinct expression hashes
+  recorded as ready for approval. The historical gate-pass rate uses wall time
+  from task creation to terminal state; it is not current submission eligibility.
+  A stalled/failed/stopped task does not receive a throughput rate. Planner receipts
+  still cover only recorded planner attempts; realized USD per full-workflow token
+  remains unknown without attributed payout receipts and complete token accounting.
+
+For a fair next comparison, freeze exact scope, initial workloads, model/version,
+candidate checks, and caps. Keep failures, waits, and retries in the report. Compare
+gate passes/hour and token coverage across matched batches before attributing any
+change to the planner. Use verified settlement receipts only for realized USD.

@@ -46,6 +46,18 @@ def fixture():
 
 
 class HypothesisDesignTests(unittest.TestCase):
+    def test_json_text_control_policy_matches_historical_boundary(self):
+        from wqb.hypothesis_design import _json_copy
+
+        for code in (*range(128), 0x2028, 0x4E2D):
+            text = 'a' + chr(code) + 'z'
+            with self.subTest(code=code):
+                if code < 32 and code not in (9, 10, 13):
+                    with self.assertRaisesRegex(ValueError, 'bounded nonblank text'):
+                        _json_copy(text)
+                else:
+                    self.assertEqual(_json_copy(text), text)
+
     def test_resource_version_is_producer_owned_and_strict(self):
         answer, pack = fixture()
         pack['resource_contract_version'] = 2

@@ -92,6 +92,15 @@ class ExpressionToolsTests(unittest.TestCase):
             with self.subTest(expression=expression), self.assertRaises(ValueError):
                 expression_ast(expression, supplied)
 
+    def test_roundtrip_rejects_duplicate_or_unpacked_keywords_without_mutating_input(self):
+        from wqb.expression_tools import expression_ast
+
+        for expression in ('ts_delta(signal, d=5, d=22)', 'rank(signal, **signal)'):
+            with self.subTest(expression=expression), self.assertRaisesRegex(ValueError, 'keyword'):
+                expression_ast(expression, resources())
+        self.assertEqual(expression_ast('ts_delta(signal, d=5)', resources()),
+                         call('ts_delta', field(), d=literal(5)))
+
     def test_unknown_signature_is_explorable_without_claiming_type_proof(self):
         supplied = resources()
         supplied['technical_exploration_version'] = 1

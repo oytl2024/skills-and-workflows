@@ -57,6 +57,12 @@ def load_start_config(paths) -> dict:
     for key in ('retrieval_max_queries', 'retrieval_max_validations', 'retrieval_max_returned_bytes', 'task_simulation_cap'):
         if key in clean and (type(clean[key]) is not int or clean[key] <= 0):
             raise ValueError(key + ' must be a positive integer')
+    if 'planning_field_focus' in config:
+        focus = config['planning_field_focus']
+        if (not isinstance(focus, list) or len(focus) != 2 or
+                any(not isinstance(v, str) or not v.strip() or len(v) > 256 for v in focus)):
+            raise ValueError('planning_field_focus requires [dataset_id, field_id]')
+        clean['planning_field_focus'] = list(focus)
     policy = config.get('research_policy', {})
     if not isinstance(policy, dict):
         raise ValueError('research_policy must be an object')
@@ -113,6 +119,9 @@ def load_start_config(paths) -> dict:
                 raise ValueError(key + ' fields must be strings or integers')
     if 'live_api_enabled' in clean and type(clean['live_api_enabled']) is not bool:
         raise ValueError('live_api_enabled must be bool')
+    if clean.get("research_policy", {}).get("preplanned_tree_version") == 1:
+        from wqb.research_group_driver import sanitize_worker_config
+        sanitize_worker_config(clean)
     return deepcopy(clean)
 
 
@@ -685,6 +694,8 @@ def _execute_preplanned_start(paths, original: dict) -> dict:
     from wqb.research_group import read_group
     from wqb.research_group_driver import initialize_group_runtime
     from wqb.runtime_control import DEFAULT_MAX_RUNTIME_SECONDS, DEFAULT_MAX_RECOVERIES
+    from wqb.research_group_driver import sanitize_worker_config
+    sanitize_worker_config(original['preplanned_config'])
     runtime_paths = OrchestratorPaths(paths.project_root, paths.workflow_root, paths.knowledge_root, paths.runs_root)
     config = deepcopy(original['preplanned_config'])
     runners = {}

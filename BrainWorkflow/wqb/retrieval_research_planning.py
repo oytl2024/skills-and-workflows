@@ -28,7 +28,7 @@ LIVE_RESPONSES_PATH = 'runtime/retrieval_research_planning/resources.json'
 CONTRACT_SECTIONS = ('overview', 'composition_contract', 'tool_contracts', 'output_schema')
 LOCK_SECONDS = 5.0
 LOCK_POLL_SECONDS = 0.05
-CONFIG_KEYS = ('instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
+CONFIG_KEYS = ('planning_field_focus', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'language',
     'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',

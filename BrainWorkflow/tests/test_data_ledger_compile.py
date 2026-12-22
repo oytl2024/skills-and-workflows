@@ -149,7 +149,7 @@ class DataLedgerCompileTests(unittest.TestCase):
         from tests.test_resource_evidence import timing_contract
         from wqb.data_ledger import data_ledger_record_from_dict, data_ledger_record_to_dict
         expected = dict(dataset_id="", dataset_name="", field_id="", field_type="", region="", delay=0,
-                        universe="", semantic_tags=[], coverage=0.0, alpha_count=0, user_count=0,
+                        universe="", semantic_tags=[], coverage=None, alpha_count=0, user_count=0,
                         simulation_usage_count=0, submitted_usage_count=0, last_used_at="", best_result_label="",
                         correlation_risk="unknown", source_paths=[], source_quality="", coverage_status="",
                         source_updated_at="", available_regions=[], available_delays=[], available_universes=[],
@@ -157,6 +157,8 @@ class DataLedgerCompileTests(unittest.TestCase):
                         instrument_type="", date_coverage="", data_category="", crowding_risk="unknown",
                         known_operators=[], repair_usage_count=0, field_description="")
         self.assertEqual(data_ledger_record_to_dict(data_ledger_record_from_dict({})), expected)
+        self.assertEqual(data_ledger_record_to_dict(data_ledger_record_from_dict({'coverage': 0.0})),
+                         dict(expected, coverage=0.0))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "data.jsonl"
             row = dict(expected, timing_contract=timing_contract())

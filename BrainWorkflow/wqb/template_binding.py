@@ -67,6 +67,10 @@ def parse_kernel(skeleton: str, names: set[str], window: int = 20) -> tuple[ast.
         if isinstance(item, ast.Call) and (not isinstance(item.func, ast.Name) or
                                            not IDENTIFIER.fullmatch(item.func.id)):
             raise TemplateBindingError('only named operator calls are supported')
+        if isinstance(item, ast.Call):
+            keywords = [keyword.arg for keyword in item.keywords]
+            if None in keywords or len(set(keywords)) != len(keywords):
+                raise TemplateBindingError('unsupported unpacked or duplicate keyword argument')
         if isinstance(item, ast.Compare) and len(item.ops) != 1:
             raise TemplateBindingError('local compiler does not support chained comparisons')
     return node, tokens

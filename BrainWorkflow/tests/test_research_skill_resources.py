@@ -20,6 +20,32 @@ class ResearchSkillResourcesTests(unittest.TestCase):
                 with self.subTest(path=path), self.assertRaises(ValueError):
                     query_skill(root, dict(path=path))
 
+    def test_report_summary_is_small_and_reads_header_even_for_large_report(self):
+        import json
+        from wqb.research_task_report import render_report
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = root / 'run'
+            run.mkdir()
+            report = root / 'researchreport/case.md'
+            report.parent.mkdir()
+            task = dict(runs_root=str(run), task_id='case', status='completed_no_candidate',
+                        selection=dict(scope=dict(region='USA', delay=1, universe='TOP3000')),
+                        reason='no_signal', created_at='', ended_at='')
+            report.write_text(render_report(task) + 'x' * 2_100_000, encoding='utf-8')
+            result = query_skill(root, dict(path='researchreport/case.md', summary=True))
+            self.assertEqual(result['summary']['status'], 'completed_no_candidate')
+            self.assertEqual(result['summary']['scope']['region'], 'USA')
+            self.assertEqual(result['summary']['point_count'], 0)
+            self.assertIsNone(result['summary']['observed_efficiency']['realized_usd_per_full_workflow_token'])
+            self.assertLess(len(json.dumps(result)), 4000)
+            self.assertEqual(result['authority'], 'research_guidance_not_platform_proof')
+            with self.assertRaises(ValueError):
+                query_skill(root, dict(path='researchreport/case.md', summary=True, start=5))
+            with self.assertRaises(ValueError):
+                query_skill(root, dict(path='researchreport/case.md'))
+
     def test_discovery_is_bounded_and_does_not_read_other_directories(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -189,11 +189,11 @@ class FakePlatform:
         baseline = [dict(name='LOW_SHARPE', result='PASS'),
                     dict(name='LOW_FITNESS', result='FAIL' if self.mode == 'repairable' else 'PASS')]
         sharpe = 0.1 if self.mode == 'repairable' and not identifier.endswith('-0') else 1.3
-        return dict(id=identifier, status='UNSUBMITTED', regular=self.alphas[identifier]['regular'],
+        return dict(id=identifier, status='UNSUBMITTED', regular=dict(code=self.alphas[identifier]['regular']),
                     settings=self.alphas[identifier]['settings'],
                     **{'is': dict(sharpe=1.8 if self.mode == 'qualified' else sharpe,
                                   fitness=1.2 if self.mode == 'qualified' else 0.6, turnover=0.2, returns=0.08,
-                                  checks=baseline, provenance=FAKE_LABEL)})
+                                  checks=baseline, provenance=FAKE_LABEL, startDate='2020-01-01', endDate='2025-01-01')})
 
 
 class EconomicHypothesisAcceptanceTests(unittest.TestCase):

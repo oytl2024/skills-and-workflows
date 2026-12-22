@@ -29,9 +29,10 @@ MAX_SEMANTIC_WIKI_ROWS = 12
 CASE_REPORT_DIR = Path("wiki") / "60_research_cases"
 CASE_REASON_PRIORITY = {
     "submitted_or_approved": 0,
-    "near_miss": 1,
-    "repair_loop": 2,
-    "representative_failure": 3,
+    "candidate_ready": 1,
+    "near_miss": 2,
+    "repair_loop": 3,
+    "representative_failure": 4,
 }
 
 
@@ -237,6 +238,8 @@ def _lesson_from_case_reason(reason: str, failed: list[str]) -> str:
     failed_text = ", ".join(failed) if failed else "the recorded checks"
     if reason == "submitted_or_approved":
         return "Record the submitted or approved result so later work can distinguish validated ideas from untested variants."
+    if reason == "candidate_ready":
+        return "Retain the historical gate-pass evidence, not current eligibility, approval or submission authority."
     if reason == "near_miss":
         return f"Treat a stable near miss as a bounded repair candidate; address {failed_text} before expanding the family."
     if reason == "repair_loop":

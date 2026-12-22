@@ -1,5 +1,7 @@
 """Small read-only Skill/report interface, independent of platform inventories."""
 import hashlib
+import json
+import re
 import os
 from pathlib import Path, PurePosixPath
 
@@ -7,6 +9,8 @@ from pathlib import Path, PurePosixPath
 MAX_TEXT_BYTES = 512_000
 MAX_TEXT_CHARS = 8000
 MAX_DISCOVERY_FILES = 2000
+MAX_REPORT_HEADER_BYTES = 64_000
+MAX_REPORT_SUMMARY_BYTES = 4_000
 ROOTS = ('skills/brain-research', 'researchreport')
 
 
@@ -35,13 +39,42 @@ def _path(root: Path, relative: str) -> Path:
     return current
 
 
+def _report_summary(path: Path, relative: str) -> dict:
+    """Read the bounded canonical report header, not the trajectory or credentials."""
+    from wqb.research_tasks import TERMINAL
+    from wqb.research_task_report import _clean
+
+    with path.open('rb') as stream:
+        head = stream.read(MAX_REPORT_HEADER_BYTES)
+    block = re.match(rb'<!-- research-task-report:v1 -->\n\n# [A-Za-z0-9_-]+\s+```json\n(.*?)\n```', head, re.S)
+    if block is None:
+        raise ValueError('report summary header missing or exceeds byte budget; use ordinary report read')
+    metadata = json.loads(block.group(1))
+    if (not isinstance(metadata, dict) or metadata.get('task_id') != path.stem
+            or metadata.get('status') not in TERMINAL):
+        raise ValueError('report summary identity/status mismatch')
+    scope = metadata.get('selection', {}).get('scope', {}) if isinstance(metadata.get('selection'), dict) else {}
+    summary = {key: metadata.get(key) for key in ('task_id', 'status', 'created_at', 'ended_at',
+        'point_count', 'error_count', 'unique_checked_observation_count', 'observed_efficiency', 'planning_tokens')}
+    summary['scope'] = {key: scope[key] for key in ('instrument_type', 'region', 'delay', 'universe')
+                        if isinstance(scope, dict) and key in scope}
+    reason = metadata.get('reason')
+    summary['reason'] = reason[:300] if isinstance(reason, str) else None
+    result = dict(path=relative, summary=_clean(summary), header_sha256=hashlib.sha256(block.group(0)).hexdigest(),
+                  authority='research_guidance_not_platform_proof',
+                  note='Header only; no gate authority or causal inference. Use ordinary report read for trajectory.')
+    if len(json.dumps(result, ensure_ascii=False).encode('utf-8')) > MAX_REPORT_SUMMARY_BYTES:
+        raise ValueError('report summary exceeds byte budget')
+    return result
+
+
 def query_skill(root: Path, arguments: dict) -> dict:
     """Input: knowledge Path and paging/path dict. Output: Markdown guidance page or bounded path listing."""
     root = Path(root)
     if not isinstance(arguments, dict):
         raise ValueError('Skill arguments must be an object')
     if 'path' in arguments:
-        if set(arguments) - {'path', 'start', 'length'}:
+        if set(arguments) - {'path', 'start', 'length', 'summary'} or type(arguments.get('summary', False)) is not bool:
             raise ValueError('unknown Skill read arguments')
         start, length = arguments.get('start', 0), arguments.get('length', MAX_TEXT_CHARS)
         if type(start) is not int or start < 0 or type(length) is not int or not 1 <= length <= MAX_TEXT_CHARS:
@@ -49,6 +82,10 @@ def query_skill(root: Path, arguments: dict) -> dict:
         path = _path(root, arguments['path'])
         if path.suffix != '.md' or not path.is_file():
             raise ValueError('Skill resources must be existing Markdown files')
+        if arguments.get('summary'):
+            if not arguments['path'].startswith('researchreport/') or set(arguments) != {'path', 'summary'}:
+                raise ValueError('summary requires a report path and no paging arguments')
+            return _report_summary(path, arguments['path'])
         with path.open('rb') as stream:
             bound = 2_000_000 if arguments['path'].startswith('researchreport/') else MAX_TEXT_BYTES
             raw = stream.read(bound + 1)

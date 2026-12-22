@@ -21,7 +21,8 @@ def _node(value, fields: list, depth: int = 0) -> dict:
     if type(value) in (bool, int, float, str):
         return dict(kind='literal', value=value)
     if not isinstance(value, list) or not value or not isinstance(value[0], str):
-        raise ValueError('expected nonempty structural expression')
+        raise ValueError('expected nonempty structural expression, one call with operator first '
+                         '["op",arg,...], not [["op",arg,...]]')
     name, args = value[0], value[1:]
     if name == '$':
         if len(args) == 1 and type(args[0]) is int and 0 <= args[0] < len(fields):
@@ -67,7 +68,10 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     objective = brief.get('objective', {})
     data['objective'] = {key: objective[key] for key in ('option_id', 'primary_incentive', 'title',
                                                         'platform_correction') if key in objective}
+    # Only narrow the displayed sample. Scope, MCP access and admission rules stay unchanged.
+    focus = task.get('identity', {}).get('config', {}).get('planning_field_focus')
     fields, cards, operators = [], [], []
+    zscore_available = False
     data.update(fields=cards, signatures=operators)
     def encode():
         return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
@@ -101,15 +105,29 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             if op == 'get_operators':
                 signature = row.get('definition') or row.get('name')
                 if isinstance(signature, str) and len(signature) <= 180:
-                    append_card(operators, signature)
+                    if (append_card(operators, signature) and row.get('name') == 'ts_zscore'
+                            and signature == 'ts_zscore(x, d)' and isinstance(row.get('scope'), list)
+                            and 'REGULAR' in row['scope']):
+                        zscore_available = True
             else:
                 dataset = row.get('dataset')
                 pair = [dataset.get('id') if isinstance(dataset, dict) else None, row.get('id')]
                 if not all(isinstance(key, str) and key for key in pair) or pair in fields:
                     continue
+                if focus is not None and pair != focus:
+                    continue
                 card = [*pair, row.get('type'), str(row.get('description') or '')[:DESCRIPTION_CHARS]]
                 if append_card(cards, card):
                     fields.append(pair)
+    if zscore_available:
+        for index, card in enumerate(cards):
+            if card[2] == 'MATRIX':
+                data['matrix_example'] = ['ts_zscore', ['$', index], 22]
+                if len(encode().encode('utf-8')) > MAX_BRIEF_BYTES:
+                    del data['matrix_example']
+                break
+    if focus is not None and not fields:
+        raise ValueError('planning_field_focus absent from scoped sample; check the field before planning')
     return encode(), fields
 
 
@@ -119,9 +137,9 @@ fields, operators, guidance or full contracts. No shell, config, credential, net
 Return the strict tree once. Code expands, compiles and validates the whole plan, so do not echo it to tools.
 Use empty selection/history_selection/data_characteristics arrays unless providing actual trait hypotheses.
 Each design_version=4 needs a hypothesis with mechanism, direction, condition, competing explanation and falsifier.
-baseline and treatment are JSON-encoded arrays (strings on the wire), NOT formula text. ["$",0] is first
-fields row [dataset,id,type,description]; ["$","dataset","id"] also works. Scalars are literals. Named calls:
-["rank",["$",0],{"rate":2}], ["ts_delta",["$",0],22], ["-",["$",0]], [">",["$",0],0].
+baseline and treatment: one JSON string each. Operator first, no outer list.
+["$",0] selects fields[0] [dataset,id,type,description]; ["$","dataset","id"] also works. Scalars are literals.
+Call shape: ["rank",["$",0],{"rate":2}]. MATRIX needs no reduction.
 Reduce VECTOR explicitly. GROUP is a grouping input. Unknown properties are hypotheses, not facts.
 repair_recipe is a JSON-encoded object like {"rules":[{"edit":"wrap","template":["ts_mean",["parent"],["parameter"]],
 "grid":[5,22],"target_metric":"turnover","target_direction":"decrease"}]}. Original full AST and finite recipes also work.

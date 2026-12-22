@@ -1,4 +1,5 @@
 """Script-owned terminal Markdown report; no model calls or parallel research ledger."""
+from datetime import datetime
 import json
 import math
 import os
@@ -92,18 +93,80 @@ def _planning_tokens(paths: list[Path]) -> dict:
                 subtotal[key] += usage[key]
     return dict(receipts_found=len(paths), unreadable_receipts=unreadable,
                 measured_attempts=measured, uncertain_attempts=uncertain,
-                measured_subtotal=subtotal if measured else None)
+                measured_subtotal=subtotal if measured else None,
+                measured_input_plus_output_tokens=(subtotal['input_tokens'] + subtotal['output_tokens']
+                                                  if measured else None))
+
+
+def _lane_attempt_counts(lanes: list[Path]) -> dict:
+    """Summarize persisted per-lane budget charges, not receipts of platform completion."""
+    from wqb.daily_simulation_budget import has_shared_policy, read_daily_budget
+    counts = []
+    for lane in lanes:
+        try:
+            status_path = lane / 'runtime_status.json'
+            status = json.loads(status_path.read_text(encoding='utf-8')) if status_path.exists() else {}
+            control_path = lane / 'runtime_control.json'
+            control = json.loads(control_path.read_text(encoding='utf-8')) if control_path.exists() else {}
+            if not isinstance(status, dict) or not isinstance(control, dict):
+                continue
+            if control.get('simulation_budget_mode') == 'daily' or has_shared_policy(lane):
+                # The ledger can be ahead of the status file after an interrupted charge.
+                value = read_daily_budget(lane)['lifetime_attempts']
+            else:
+                value = status.get('simulation_attempts')
+            if type(value) is int and value >= 0:
+                counts.append(value)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            continue
+    return dict(recorded_simulation_attempts=sum(counts) if counts else None,
+                lane_attempt_coverage=dict(lanes_found=len(lanes), lanes_measured=len(counts)))
+
+
+def _observed_efficiency(task: dict, records: list[dict], lanes: list[Path]) -> dict:
+    """Count distinct historical gate passes, never fresh submission eligibility or realized payout."""
+    passed = set()
+    for record in records:
+        decisions = record.get('candidate_gate')
+        for item in decisions if isinstance(decisions, list) else ():
+            if not isinstance(item, dict) or item.get('decision') != 'ready_for_approval':
+                continue
+            digest, alpha_id = item.get('expression_hash'), item.get('platform_alpha_id')
+            if (isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest)
+                    and isinstance(alpha_id, str) and alpha_id.strip()):
+                passed.add(digest)
+    elapsed = None
+    try:
+        start, end = (datetime.fromisoformat(task[key]) for key in ('created_at', 'ended_at'))
+        if start.utcoffset() is not None and end.utcoffset() is not None and end > start:
+            elapsed = (end - start).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        pass
+    complete = ((task['status'] == 'awaiting_submission' and bool(passed))
+                or task['status'] == 'completed_no_candidate')
+    attempts = _lane_attempt_counts(lanes)
+    coverage = attempts['lane_attempt_coverage']
+    count = attempts['recorded_simulation_attempts']
+    return dict(wall_seconds=elapsed, unique_gate_pass_expression_count=len(passed),
+                gate_pass_expressions_per_hour=(len(passed) * 3600 / elapsed if complete and elapsed else None),
+                recorded_simulation_attempts_per_hour=(count * 3600 / elapsed
+                    if complete and elapsed and count is not None and coverage['lanes_measured'] == coverage['lanes_found']
+                    else None),
+                realized_usd_per_full_workflow_token=None, **attempts)
 
 
 def render_report(task: dict) -> str:
     """Input: terminal task dict. Output: Markdown trajectory/errors with explicit missing or unknown observations."""
     root = _safe(Path(task['runs_root']))
     points, errors, trees, repairs, finals, routing, usage_paths = [], [], [], [], [], [], []
+    lanes = []
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or path.is_junction():
             raise ValueError('linked report evidence')
         if not path.is_file():
             continue
+        if path.name == 'run_manifest.json' and path.parent.parent == root:
+            lanes.append(path.parent)
         if path.name == 'planning_token_usage.json':
             usage_paths.append(path)
         if path.name in POINT_FILES | ERROR_FILES:
@@ -176,7 +239,8 @@ def render_report(task: dict) -> str:
         and isinstance(point.get('expression_hash'), str) and re.fullmatch('[0-9a-f]{64}', point['expression_hash'])}
     metadata.update(report_version=1, point_count=len(points), error_count=len(errors),
                     unique_checked_observation_count=len(checked_identities),
-                    planning_tokens=_planning_tokens(usage_paths))
+                    planning_tokens=_planning_tokens(usage_paths),
+                    observed_efficiency=_observed_efficiency(task, finals, lanes))
     lines = ['<!-- research-task-report:v1 -->', '# ' + task['task_id'], _json_block(metadata),
         '## Initial Hypotheses And Planned Tree', _json_block(trees) if trees else 'No sealed tree was recorded.',
         '## Optimization Trajectory',
@@ -190,7 +254,11 @@ def render_report(task: dict) -> str:
         '## Errors And Blockers', _clean(task.get('reason', '')) or 'No terminal cause recorded.',
         _json_block(errors), '## Final Outcome And Limitations',
         'Terminal status: ' + task['status'] + '. Qualification is only established by complete valid check evidence. '
-        'Unknown external outcomes remain unresolved; this report grants no submission permission.', _json_block(finals)])
+        'Recorded simulation attempts are local budget charges, not platform-confirmed completions. '
+        'Measured planning tokens are a subtotal; cached input is already included in input tokens. '
+        'Historical gate-pass throughput is not current submission eligibility. Realized USD per full-workflow token is '
+        'unknown without payout attribution and complete token accounting. Unknown external outcomes remain unresolved; '
+        'this report grants no submission permission.', _json_block(finals)])
     return '\n\n'.join(lines) + '\n'
 
 
@@ -225,6 +293,43 @@ def publish_report(root: Path, task_id: str, knowledge: Path) -> Path:
     return path
 
 
+def _historical_outcomes(text: str) -> dict:
+    """Read only explicit persisted final decisions; no checked row confers candidate authority."""
+    tail = text.rsplit('## Final Outcome And Limitations\n', 1)
+    if len(tail) != 2:
+        raise ValueError('missing final outcome section')
+    block = re.search(r'```json\n(.*?)\n```\s*\Z', tail[1], re.S)
+    finals = json.loads(block.group(1)) if block else None
+    if not isinstance(finals, list) or any(not isinstance(row, dict) for row in finals):
+        raise ValueError('invalid final outcome records')
+    result = {}
+    for key in ('candidate_gate', 'approved_queue', 'user_approval', 'manual_submission_status'):
+        rows = {}
+        for final in finals:
+            values = final.get(key, [])
+            if not isinstance(values, list) or any(not isinstance(row, dict) for row in values):
+                raise ValueError('invalid historical ' + key)
+            for row in values:
+                rows.setdefault(json.dumps(row, sort_keys=True, ensure_ascii=False), row)
+        result[key] = list(rows.values())
+    return result
+
+
+def _historical_case_reason(points: list[dict], outcomes: dict) -> str:
+    """Rank observed case evidence without promoting weak measurements or candidate proposals."""
+    if any(row.get('status') in ('manually_submitted', 'api_submitted', 'queued')
+           for key in ('manual_submission_status', 'approved_queue') for row in outcomes[key]):
+        return 'submitted_or_approved'
+    if any(row.get('decision') == 'ready_for_approval'
+           and isinstance(row.get('platform_alpha_id'), str) and row['platform_alpha_id'].strip()
+           and isinstance(row.get('expression_hash'), str) and re.fullmatch('[0-9a-f]{64}', row['expression_hash'])
+           for row in outcomes['candidate_gate']):
+        return 'candidate_ready'
+    if any(row.get('benchmark_label') in ('near_miss', 'repairable_signal') for row in points):
+        return 'near_miss'
+    return 'representative_failure'
+
+
 def load_report_records(knowledge: Path, *, max_reports: int | None = None) -> list[dict]:
     """Input: vault Path. Output: in-memory research rows for existing summary readers; no duplicate ledger writes."""
     directories = [_safe(Path(knowledge) / name) for name in ('researchreport', 'machine/researchreport')]
@@ -250,11 +355,13 @@ def load_report_records(knowledge: Path, *, max_reports: int | None = None) -> l
             points = [json.loads(match) for match in re.findall(r'### Point \d+\s+```json\n(.*?)\n```', text, re.S)]
             if metadata['task_id'] != path.stem or metadata['status'] not in TERMINAL or len(points) != metadata['point_count']:
                 raise ValueError('report metadata/point count mismatch')
+            if any(not isinstance(point, dict) for point in points):
+                raise ValueError('invalid measured point')
+            outcomes = _historical_outcomes(text)
             rows.append(dict(run_id=path.stem, objective=json.dumps(metadata['selection'], ensure_ascii=False),
                 final_state=metadata['status'], synced_at=metadata['ended_at'], task_report_path=path.relative_to(knowledge).as_posix(),
                 backtest=points, triage=[point for point in points if point.get('hard_pass') is False], repair={},
-                candidate_gate=[point for point in points if point.get('hard_pass') is True],
-                case_reason='near_miss' if points else 'representative_failure'))
+                case_reason=_historical_case_reason(points, outcomes), **outcomes))
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             rows.append(dict(run_id=path.stem, final_state='report_parse_error', backtest=[], repair={},
                 task_report_path=path.relative_to(knowledge).as_posix(), reason=str(error)))

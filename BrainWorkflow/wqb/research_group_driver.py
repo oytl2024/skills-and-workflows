@@ -249,12 +249,12 @@ def sanitize_worker_config(config: dict) -> dict:
         if key in config:
             value = config[key]
             if type(value) not in (int, float) or not 0 < value <= 1_000_000:
-                raise ValueError('invalid numeric worker configuration')
+                raise ValueError(f'invalid numeric worker configuration for {key}')
             clean[key] = value
     for key, choices in ENUM_CONFIG.items():
         if key in config:
             if type(config[key]) is not str or config[key] not in choices:
-                raise ValueError('invalid enumerated worker configuration')
+                raise ValueError(f'invalid enumerated worker configuration for {key}')
             clean[key] = config[key]
     return clean
 

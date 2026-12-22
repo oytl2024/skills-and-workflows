@@ -239,6 +239,12 @@ def validate_exploration_attachment(run: Path, knowledge_root: Path, receipt: di
     and immutable stored certificate. This grants no live model/platform authority.
     """
     verified = verify_exploration(receipt)
+    _check_verified_attachment(run, knowledge_root, verified, certificate)
+    return verified
+
+
+def _check_verified_attachment(run: Path, knowledge_root: Path, verified: dict, certificate: dict) -> None:
+    """Recheck owning run and source bytes for a receipt rebuilt in this same call chain."""
     inputs = verified['compiler_input']
     bound = _verify_certificate(certificate, inputs['resources'], inputs['scope'])
     current = _resource_certificate(run, knowledge_root, inputs['resources'], inputs['scope'])
@@ -255,7 +261,6 @@ def validate_exploration_attachment(run: Path, knowledge_root: Path, receipt: di
         raise ValueError('missing or unreadable pre-model exploration certificate') from exc
     if _digest(saved) != _digest(bound):
         raise ValueError('persisted exploration resource certificate changed')
-    return verified
 
 
 def freeze_exploration(run: Path, receipt: dict, *, knowledge_root: Path | None = None,
@@ -330,6 +335,12 @@ def build_exploration_snapshot(receipts: list[dict], *, resource_certificates: l
 
 def validate_exploration_snapshot(snapshot: dict) -> dict:
     """Input: frozen snapshot dict. Output: pure compiler selector context dict, never live IO authority."""
+    context, _ = _rebuild_exploration_snapshot(snapshot)
+    return context
+
+
+def _rebuild_exploration_snapshot(snapshot: dict) -> tuple[dict, dict]:
+    """Return the selector context and the freshly verified receipt/certificate copies."""
     if not exploration_scout_enabled(snapshot.get('research_policy')):
         raise ValueError('exploration context requires explicit policy')
     if 'semantic_release' in snapshot or 'operational_resource_context' in snapshot:
@@ -365,7 +376,7 @@ def validate_exploration_snapshot(snapshot: dict) -> dict:
                 exploration_template_ids=[row['template_id'] for row in rebuilt['template_rows']])
     if knowledge_catalog_admission(rebuilt):
         result['resource_admission_policy'] = rebuilt['resource_admission_policy']
-    return result
+    return result, rebuilt['exploration_context']
 
 
 def validate_operational_exploration(run: Path, knowledge_root: Path, snapshot: dict) -> dict:
@@ -383,11 +394,10 @@ def validate_operational_exploration(run: Path, knowledge_root: Path, snapshot: 
 
 def _validate_operational_exploration_sources(run: Path, knowledge_root: Path, snapshot: dict) -> dict:
     """Input: owner/vault Paths and snapshot. Output: original source-certified context for script-owned freeze or legacy execution."""
-    context = validate_exploration_snapshot(snapshot)
-    frozen = snapshot['exploration_context']
+    context, frozen = _rebuild_exploration_snapshot(snapshot)
     certificates = frozen.get('resource_certificates')
     if not isinstance(certificates, list) or len(certificates) != len(frozen['receipts']):
         raise ValueError('operational exploration requires pre-model resource certificates')
     for receipt, certificate in zip(frozen['receipts'], certificates):
-        validate_exploration_attachment(run, knowledge_root, receipt, certificate)
+        _check_verified_attachment(run, knowledge_root, receipt, certificate)
     return context

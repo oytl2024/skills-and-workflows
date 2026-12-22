@@ -233,10 +233,14 @@ class LiveResearchResources:
             if len(rows) > limit:
                 raise ValueError('resource server exceeded requested page size')
             next_offset = offset + len(rows)
+            if count is not None and ((rows and next_offset > count) or (not rows and offset < count)):
+                raise ValueError('inconsistent resource pagination: returned rows disagree with count')
             more = next_offset < count if count is not None else len(rows) == limit
+            query_complete = offset == 0 and count is not None and count == len(rows)
             result.update(items=rows, count=count, has_more=more,
                           next_offset=next_offset if more and rows else None,
-                          catalog_complete=offset == 0 and count is not None and count == len(rows))
+                          query_complete=query_complete,
+                          catalog_complete=query_complete and not any(key in arguments for key in ('dataset_id', 'search')))
         self.cache[path] = deepcopy(result)
         if share:
             self.start_cache[shared_key] = self.cache[path]
@@ -244,14 +248,16 @@ class LiveResearchResources:
 
     def _view(self, result: dict, arguments: dict) -> dict:
         """Input: cached response and local page filters. Output: copied operator page or original resource view."""
-        value = deepcopy(result)
-        if result['tool'] == 'get_operators':
-            payload = result['payload']
-            rows = payload if isinstance(payload,list) else payload.get('results',payload.get('operators',[]))
-            search = arguments.get('search','').casefold()
+        if result['tool'] != 'get_operators':
+            return deepcopy(result)
+        payload = result['payload']
+        rows = payload if isinstance(payload, list) else payload.get('results', payload.get('operators', []))
+        search = arguments.get('search', '').casefold()
+        if search:
             rows = [row for row in rows if search in _text(row).casefold()]
-            offset, limit = arguments.get('offset',0), arguments.get('limit',50)
-            page = deepcopy(rows[offset:offset+limit])
-            value.update(items=page, payload=page, count=len(rows),
-                next_offset=offset+limit if offset+limit < len(rows) else None)
+        offset, limit = arguments.get('offset', 0), arguments.get('limit', 50)
+        page = deepcopy(rows[offset:offset + limit])
+        value = deepcopy({key: item for key, item in result.items() if key != 'payload'})
+        value.update(items=page, payload=page, count=len(rows),
+                     next_offset=offset + limit if offset + limit < len(rows) else None)
         return value

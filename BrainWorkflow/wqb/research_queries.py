@@ -353,8 +353,10 @@ def _source(root: Path, arguments: dict, *, direct: bool = False) -> dict:
         if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
             raise ValueError('resource changed during read; query again')
         end = start + len(excerpt)
+        wiki = path.startswith('wiki/')
         return dict(items=[dict(source_paths=[path], source_refs=[dict(path=path,
-            source_type='local_resource', knowledge_status='unreviewed', captured_at=None,
+            source_type='compiled_wiki' if wiki else 'local_resource',
+            knowledge_status='compiled_unreviewed' if wiki else 'unreviewed', captured_at=None,
             platform_capture=False, excerpt_sha256=hashlib.sha256(excerpt.encode()).hexdigest())],
             excerpt=excerpt, start=start, end=end, total_chars=None,
             next_start=end if more else None)], total=1, offset=0, next_offset=None)

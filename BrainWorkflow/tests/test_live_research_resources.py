@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from wqb.live_research_resources import LiveResearchResources
 
@@ -86,6 +86,16 @@ class LiveResearchResourcesTests(unittest.TestCase):
                 self.reader.query(tool, args)
         self.client.get_json.assert_not_called()
 
+    def test_unfiltered_operator_page_does_not_scan_entire_catalog(self):
+        self.client.get_json.return_value = [dict(name=f'op_{i}') for i in range(100)]
+        with patch('wqb.live_research_resources._text', side_effect=AssertionError('unfiltered full scan')):
+            page = self.reader.query('get_operators', {'offset': 25, 'limit': 2})
+        self.assertEqual([row['name'] for row in page['items']], ['op_25', 'op_26'])
+        self.assertEqual(page['next_offset'], 27)
+        page['items'][0]['name'] = 'mutated'
+        self.assertEqual(self.reader.query('get_operators', {'offset': 25, 'limit': 1})['items'][0]['name'], 'op_25')
+        self.client.get_json.assert_called_once()
+
     def test_failed_reads_consume_attempt_allowance(self):
         self.client.get_json.side_effect = OSError('offline')
         for _ in range(3):
@@ -106,6 +116,24 @@ class LiveResearchResourcesTests(unittest.TestCase):
         result = self.reader.query('get_datafields', dict(offset=50, limit=1))
         self.assertEqual(result['next_offset'], 51)
         self.assertFalse(result['catalog_complete'])
+
+    def test_filtered_results_never_certify_unfiltered_catalog_coverage(self):
+        self.client.get_json.return_value = dict(results=[dict(id='a')], count=1)
+        filtered = self.reader.query('get_datafields', dict(dataset_id='subset', search='signal'))
+        self.assertTrue(filtered['query_complete'])
+        self.assertFalse(filtered['catalog_complete'])
+        self.assertTrue(self.reader.query('get_datafields', {})['catalog_complete'])
+
+    def test_stalled_or_contradictory_resource_pages_are_not_trusted(self):
+        for payload in (dict(results=[], count=10), dict(results=[dict(id='a')], count=0)):
+            with self.subTest(payload=payload):
+                client = Mock()
+                client.get_json.return_value = payload
+                reader = LiveResearchResources(client, self.scope)
+                with self.assertRaisesRegex(ValueError, 'inconsistent resource pagination'):
+                    reader.query('get_datafields', {})
+                self.assertEqual(reader.requests, 1)
+                self.assertFalse(reader.cache)
 
     def test_settings_only_uses_options_not_simulation_post(self):
         self.client.request.return_value.json.return_value = dict(actions={})

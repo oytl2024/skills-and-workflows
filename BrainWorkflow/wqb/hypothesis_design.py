@@ -122,6 +122,7 @@ DESIGN_WORKER_CONTRACT = dict(version=3, instructions=(
     'An exhausted idea requires an explicit new experiment with a changed falsifiable mechanism or condition, '
     'not a repeated claim or a parameter-only relabeling. Empty context supplies no empirical support. '
 ))
+DISALLOWED_JSON_TEXT = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
 MAX_JSON_DEPTH = 24
 MAX_TEXT_LENGTH = 7000
 MAX_HORIZON = PROJECT_WINDOW_POLICY['maximum']
@@ -249,7 +250,7 @@ def _json_copy(value: object, depth: int = 0, source_metadata: bool = False, ful
         return [_json_copy(item, depth + 1, source_metadata, full_source) for item in value]
     if type(value) is str:
         limit = MAX_JSON_BYTES if full_source else MAX_TEXT_LENGTH
-        if (not source_metadata and not value.strip()) or len(value) > limit or any(ord(c) < 32 and c not in '\n\r\t' for c in value):
+        if (not source_metadata and not value.strip()) or len(value) > limit or DISALLOWED_JSON_TEXT.search(value):
             raise ValueError('expected bounded nonblank text')
         return value if source_metadata else value.strip()
     if value is None or type(value) is bool:
