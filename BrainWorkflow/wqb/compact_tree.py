@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 
 from wqb.expression_tools import BINARY, COMPARISONS, MAX_AST_DEPTH, UNARY
+from wqb.live_research_resources import explicit_non_regular
 
 
 FIELD_PAGE = 12
@@ -108,6 +109,8 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             if not isinstance(row, dict):
                 continue
             if op == 'get_operators':
+                if explicit_non_regular(row.get('scope')):
+                    continue
                 signature = row.get('definition') or row.get('name')
                 if isinstance(signature, str) and len(signature) <= 180:
                     if (append_card(operators, signature) and row.get('name') == 'ts_zscore'

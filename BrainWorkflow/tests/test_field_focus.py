@@ -24,6 +24,17 @@ class FieldFocusTests(unittest.TestCase):
         self.assertEqual(calls, ['get_datafields', 'get_operators'])
         return json.loads(text), aliases
 
+    def test_brief_omits_explicitly_non_regular_scope_but_preserves_unknown(self):
+        def query(tool, args):
+            if tool == 'get_datafields':
+                return dict(items=[dict(dataset=dict(id='d'), id='signal', type='MATRIX')])
+            return dict(items=[dict(name='combo', definition='combo(x)', scope=['COMBO']),
+                               dict(name='regular', definition='regular(x)', scope=['REGULAR']),
+                               dict(name='unknown', definition='unknown(x)')])
+        task = dict(brief=dict(tool_limits=dict(max_queries=3)))
+        data = json.loads(planning_context(task, query)[0])
+        self.assertEqual(data['signatures'], ['regular(x)', 'unknown(x)'])
+
     def test_selects_exact_pair_and_reindexes_alias_without_extra_queries(self):
         full, aliases = self.brief()
         self.assertEqual(len(aliases), 2)

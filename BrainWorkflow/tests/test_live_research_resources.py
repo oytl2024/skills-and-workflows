@@ -82,6 +82,37 @@ class LiveResearchResourcesTests(unittest.TestCase):
             with self.subTest(node=node):
                 self.assertTrue(compile_expression(node, resources, self.scope)['valid'])
 
+    def test_explicit_non_regular_operator_not_compiled_but_unknown_remains_explorable(self):
+        from tests.test_expression_tools import call, field
+        from wqb.expression_tools import compile_expression
+        from wqb.live_research_resources import selected_resources, verify_resources
+        self.client.get_json.side_effect = [
+            dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
+            [dict(name='regular_op', definition='regular_op(x)', scope=['REGULAR', 'COMBO']),
+             dict(name='combo_only', definition='combo_only(x)', scope=['COMBO']),
+             dict(name='selection_only', definition='selection_only(x)', scope=['SELECTION']),
+             dict(name='unknown_op', definition='unknown_op(x)')]]
+        self.reader.query('get_datafields', {})
+        page = self.reader.query('get_operators', {})
+        self.assertEqual(len(page['items']), 4)
+        responses = list(self.reader.cache.values())
+        resource = selected_resources(responses, [('d', 'signal')], self.scope, {})
+        verify_resources(resource, self.scope)
+        for name in ('combo_only', 'selection_only'):
+            with self.subTest(name=name):
+                result = compile_expression(call(name, field()), resource, self.scope)
+                self.assertFalse(result['valid'], result)
+                self.assertEqual(result['diagnostics'][0]['code'], 'operator_scope')
+        for name in ('regular_op', 'unknown_op'):
+            with self.subTest(name=name):
+                self.assertTrue(compile_expression(call(name, field()), resource, self.scope)['valid'])
+        with self.assertRaisesRegex(ValueError, 'operator scope'):
+            selected_resources(responses, [('d', 'signal')], self.scope, {}, operators={'combo_only'})
+        row = next(row for row in resource['operator_rows'] if row['operator'] == 'combo_only')
+        row['operator_scope'] = ['REGULAR']
+        with self.assertRaisesRegex(ValueError, 'operator facts changed'):
+            verify_resources(resource, self.scope)
+
     def setUp(self):
         self.client = Mock()
         self.scope = dict(instrument_type='EQUITY', region='USA', delay=1, universe='TOP3000')

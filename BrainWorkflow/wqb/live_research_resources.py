@@ -32,6 +32,12 @@ def _text(value) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))
 
 
+def explicit_non_regular(operator_scope) -> bool:
+    """Only documented COMBO/SELECTION-only applicability excludes a REGULAR call."""
+    return (isinstance(operator_scope, list) and bool(operator_scope)
+            and all(isinstance(value, str) and value in ('COMBO', 'SELECTION') for value in operator_scope))
+
+
 def selected_resources(responses: list, selection: list, scope: dict, settings: dict,
                        *, operators: set | None = None) -> dict:
     """Input: task-returned response dicts, selected pairs/scope/settings. Output: minimal compiler resources."""
@@ -83,8 +89,12 @@ def selected_resources(responses: list, selection: list, scope: dict, settings: 
     for name, (fact, source) in sorted(known_operators.items()):
         if operators is not None and name not in operators:
             continue
+        if operators is not None and explicit_non_regular(fact.get('scope')):
+            raise ValueError('operator scope excludes REGULAR: ' + name)
         path = material('operator', fact, source)
         row = dict(operator=name, source_paths=[path], raw_description=fact.get('description', ''))
+        if 'scope' in fact:
+            row['operator_scope'] = deepcopy(fact['scope'])
         if isinstance(fact.get('definition'), str):
             row['raw_definition'] = fact['definition']
         operator_rows.append(row)
@@ -132,7 +142,8 @@ def verify_resources(resources: dict, scope: dict) -> None:
             fact = observed['fact']
             if (observed['kind'] != 'operator' or row['operator'] != fact.get('name',fact.get('operator'))
                     or row.get('raw_definition','') != (fact.get('definition','') if isinstance(fact.get('definition',''),str) else '')
-                    or row.get('raw_description','') != fact.get('description','') or 'definition' in row):
+                    or row.get('raw_description','') != fact.get('description','') or 'definition' in row
+                    or ('operator_scope' in row and row['operator_scope'] != fact.get('scope'))):
                 raise ValueError('live operator facts changed or unproven typed contract added')
 
 

@@ -46,6 +46,9 @@ def _check_call_shape(node: dict, rows: list, kinds: dict, path: str) -> None:
     if len(matches) != 1:
         return
     row = matches[0]
+    from wqb.live_research_resources import explicit_non_regular
+    if explicit_non_regular(row.get('operator_scope')):
+        raise ExpressionConstructionError('operator_scope', path, f'{name}: documented scope excludes REGULAR')
     raw = row.get('raw_definition')
     if not isinstance(raw, str) or len(raw) > 1024:
         return
