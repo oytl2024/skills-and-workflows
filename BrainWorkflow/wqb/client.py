@@ -21,6 +21,50 @@ DEFAULT_HEADERS = {
 }
 
 
+def wqb_api_url(path: str) -> str:
+    """Resolve only direct API-origin paths without echoing untrusted values."""
+    # Progress URLs can come from a server Location header. Never send the
+    # authenticated WQB session to another origin, even for a read.
+    try:
+        if any(ord(char) < 32 or ord(char) == 127 for char in path) or '\\' in path:
+            raise ValueError()
+        target = urlsplit(path)
+        base = urlsplit(BASE_URL)
+        if target.scheme or target.netloc:
+            if (target.scheme != base.scheme or target.hostname != base.hostname
+                    or target.port not in (None, 443) or target.username is not None
+                    or target.password is not None):
+                raise ValueError()
+            return path
+        else:
+            if path.startswith('//'):
+                raise ValueError()
+            return f"{BASE_URL}/{path.lstrip('/')}"
+    except ValueError:
+        # Do not echo an untrusted URL that might contain credential material.
+        raise ValueError("request must use the WQB API origin") from None
+
+
+def usable_simulation_location(response) -> str:
+    """Retain only a nonempty, API-origin progress link; do not echo dubious locations."""
+    location = response.headers.get("Location")
+    if not isinstance(location, str) or not location or location.strip() != location:
+        return ""
+    try:
+        wqb_api_url(location)
+    except ValueError:
+        return ""
+    return location
+
+
+def simulation_response_unknown(response) -> bool:
+    """An accepted status needs a usable Location; contradictory replies never authorize replay."""
+    status = response.status_code
+    if 200 <= status < 300:
+        return not usable_simulation_location(response)
+    return not 400 <= status < 500 or bool(response.headers.get("Location"))
+
+
 class WQBClient:
     def __init__(
         self,
@@ -132,26 +176,7 @@ class WQBClient:
                     or not 0 < request_timeout_seconds <= self.timeout_seconds):
                 raise ValueError('read timeout must reduce the configured limit')
             timeout = request_timeout_seconds
-        # Progress URLs can come from a server Location header. Never send the
-        # authenticated WQB session to another origin, even for a read.
-        try:
-            if any(ord(char) < 32 or ord(char) == 127 for char in path) or '\\' in path:
-                raise ValueError()
-            target = urlsplit(path)
-            base = urlsplit(BASE_URL)
-            if target.scheme or target.netloc:
-                if (target.scheme != base.scheme or target.hostname != base.hostname
-                        or target.port not in (None, 443) or target.username is not None
-                        or target.password is not None):
-                    raise ValueError()
-                url = path
-            else:
-                if path.startswith('//'):
-                    raise ValueError()
-                url = f"{BASE_URL}/{path.lstrip('/')}"
-        except ValueError:
-            # Do not echo an untrusted URL that might contain credential material.
-            raise ValueError("request must use the WQB API origin") from None
+        url = wqb_api_url(path)
         managed = bool(os.environ.get(CONTROL_ENV))
         # Simulation POST has no idempotency guarantee; let the durable driver own retries.
         simulation_submit = method.upper() == "POST" and urlsplit(url).path.rstrip('/').endswith('/simulations')
@@ -214,11 +239,11 @@ class WQBClient:
                     record_account_429(run, response, method)
                 if identities:
                     record_payload_outcome(run, identities, response)
-                    if 200 <= response.status_code < 300 and response.headers.get('Location'):
+                    if 200 <= response.status_code < 300 and usable_simulation_location(response):
                         record_account_progress(run, prior_rate, 'group_simulation_submission_accepted')
             if simulation_submit:
-                if 300 <= response.status_code < 400 or response.status_code >= 500:
-                    raise RuntimeError("simulation submission outcome unknown after server error; reconcile before retry")
+                if simulation_response_unknown(response):
+                    raise RuntimeError("simulation submission outcome unknown; reconcile before retry")
                 return response
             if shared_source and response.status_code == 429:
                 # Surface the real response once; driver owns GET recovery and its finite lease.

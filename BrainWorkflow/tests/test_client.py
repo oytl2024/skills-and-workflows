@@ -34,6 +34,16 @@ class MeasurementWindowClientModeTests(unittest.TestCase):
             self.assertEqual(len(session.requests), 1)
             self.assertFalse(session.requests[0][2]["allow_redirects"])
 
+    def test_ambiguous_submission_location_is_not_retryable_rejection(self):
+        for status, headers in ((201, {}), (201, {'Location': 'https://other.example/simulations/one'}),
+                                (429, {'Location': '/simulations/one'})):
+            session = FakeSession([FakeResponse(status, headers), FakeResponse(201)])
+            client = WQBClient(session=session)
+            client.authenticated = True
+            with self.subTest(status=status, headers=headers), self.assertRaisesRegex(RuntimeError, 'outcome unknown'):
+                client.post_json('/simulations', {})
+            self.assertEqual(len(session.requests), 1)
+
     def test_only_matching_frozen_catalog_or_live_tree_requests_window_evidence(self):
         from wqb.cli import build_client
 

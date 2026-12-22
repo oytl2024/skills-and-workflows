@@ -44,6 +44,25 @@ class ResearchGroupTests(unittest.TestCase):
                 record_payload_outcome(root/'lane-0',ids,SimpleNamespace(status_code=status,headers=headers))
                 self.assertFalse(_reserve_identities(path,'lane-0',[ids[0]],submission=True))
 
+    def test_ambiguous_location_does_not_claim_acceptance_or_enable_retry(self):
+        from types import SimpleNamespace
+        from wqb.research_group import _reserve_identities, record_payload_outcome
+        cases = [(201, {}), (201, {'Location': 'https://other.example/simulations/one'}),
+                 (307, {'Location': '/simulations/one'}), (429, {'Location': '/simulations/one'})]
+        for status, headers in cases:
+            with self.subTest(status=status, headers=headers), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                group = create_group(root, plans(1), self.authority())
+                path = Path(group['group_dir'])
+                ids = ['a' * 64]
+                self.assertTrue(_reserve_identities(path, 'lane-0', ids, submission=True))
+                record_payload_outcome(root / 'lane-0', ids, SimpleNamespace(status_code=status, headers=headers))
+                saved = json.loads((path.parent / 'simulation_reservations.json').read_text())[ids[0]]
+                self.assertEqual(saved['submission_status'], 'unknown')
+                self.assertFalse(_reserve_identities(path, 'lane-0', ids, submission=True))
+                if status == 201:
+                    self.assertFalse(saved['progress_url'])
+
     def test_paused_group_blocks_existing_submission_boundary(self):
         from wqb.runtime_control import CONTROL_ENV, RuntimePaused, check_submission_allowed
         with tempfile.TemporaryDirectory() as tmp:

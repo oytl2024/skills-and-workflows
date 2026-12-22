@@ -623,7 +623,7 @@ class ResearchGroupDriverTests(unittest.TestCase):
                 _write(job / 'network_current.json', {**row, 'state': 'completed', 'response_recorded': True})
                 from wqb.research_group import record_payload_outcome
                 record_payload_outcome(run, row['simulation_identities'],
-                    SimpleNamespace(status_code=201, headers={'Location': 'https://fixture/simulations/known'}))
+                    SimpleNamespace(status_code=201, headers={'Location': 'https://api.worldquantbrain.com/simulations/known'}))
             child.returncode = -9
             tree.observations.append(json.loads((run / 'runtime/source_run_lock.json').read_text())['status'])
             return confirmed
@@ -780,7 +780,7 @@ class ResearchGroupDriverTests(unittest.TestCase):
         result, tree, run, job = self.supervise('late-response')
         self.assertEqual(result['request_outcome'], 'response_recorded_reconcile')
         claims = json.loads((run.parent / 'research_groups/simulation_reservations.json').read_text())
-        self.assertEqual(claims['c' * 64]['progress_url'], 'https://fixture/simulations/known')
+        self.assertEqual(claims['c' * 64]['progress_url'], 'https://api.worldquantbrain.com/simulations/known')
         self.assertNotIn('https://', (job / 'network_supervision.json').read_text())
 
     def local_trickle(self, stop=False, complete=False):

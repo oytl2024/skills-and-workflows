@@ -39,7 +39,10 @@ def transport(status=201):
     response = requests.Response()
     response.status_code = status
     response._content = b'{}'
-    response.headers.update(Location='/simulations/fake', **{'Retry-After': '0'} if status == 429 else {})
+    if 200 <= status < 300:
+        response.headers['Location'] = '/simulations/fake'
+    elif status == 429:
+        response.headers['Retry-After'] = '0'
     session.request.return_value = response
     client = WQBClient(session=session)
     client.authenticated = True
@@ -306,6 +309,7 @@ class GroupRuntimeIntegrationTests(unittest.TestCase):
                     with self.assertRaises(requests.HTTPError if status == 429 else RuntimeError):
                         submit_simulation(client, payload)
                     session.request.return_value.status_code = 201
+                    session.request.return_value.headers['Location'] = '/simulations/fake'
                     if status == 429:
                         self.assertEqual(submit_simulation(client, payload), '/simulations/fake')
                     else:

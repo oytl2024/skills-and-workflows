@@ -38,8 +38,9 @@ def fixture_execution(arguments):
             client = WQBClient(timeout_seconds=.6, max_retries=0)
             client.session.trust_env = False
             client.authenticated = True
-            response = client.request('POST', os.environ['FIXTURE_HTTP'] + '/simulations',
-                json={'regular': 'rank(close)', 'settings': {}})
+            with patch('wqb.client.BASE_URL', os.environ['FIXTURE_HTTP']):
+                response = client.request('POST', '/simulations',
+                    json={'regular': 'rank(close)', 'settings': {}})
             finish_submission_attempt(recorder, metadata, attempt, 'SUBMITTED',
                 progress_url=response.headers['Location'])
             descendant.terminate()

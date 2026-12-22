@@ -368,12 +368,13 @@ def record_payload_outcome(run: Path, identities: list[str], response) -> None:
             if response is None:
                 claims[identity]['submission_status'] = 'not_sent'
             else:
-                status = ('rejected_batch_400' if response.status_code == 400 and len(identities) > 1
+                from wqb.client import simulation_response_unknown, usable_simulation_location
+                status = ('unknown' if simulation_response_unknown(response) else
+                          'rejected_batch_400' if response.status_code == 400 and len(identities) > 1
                           and not response.headers.get('Location') else
-                          'rejected_429' if response.status_code == 429 else
-                          'unknown' if response.status_code >= 500 else 'sent')
+                          'rejected_429' if response.status_code == 429 else 'sent')
                 claims[identity].update(submission_status=status, status_code=response.status_code,
-                                       progress_url=response.headers.get('Location', ''))
+                                       progress_url=usable_simulation_location(response))
         _write(path, claims)
 
 
