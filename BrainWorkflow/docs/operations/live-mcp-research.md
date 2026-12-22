@@ -100,7 +100,17 @@ attempts: authentication, redirects and transport errors are separately
 recorded by the existing sanitized `runtime/request_metrics.jsonl` ledger.
 The latter is best-effort diagnostics, not an authoritative quota ledger.
 Neither counter is inserted into model-facing tool responses. Older progress
-files without these fields have unknown attribution, not zero use.
+files without these fields have unknown attribution, not zero use. The
+terminal report records these owner-matched snapshots under
+`planning_tool_usage` (including failed plans), without rewriting historical
+reports or treating missing/partial records as a task-wide total.
+
+When a compact planning field focus is supplied, the initial scoped field
+query asks for its dataset and search term within the same query budget, then
+selects only the exact pair returned. A field absent from the default unfiltered
+first page is no longer implicitly excluded. Missing or unconfirmed exact
+pairs still block the focused plan rather than fabricating or substituting data.
+The search is not a restriction on other model resource queries.
 
 ## Platform Validation Feedback
 

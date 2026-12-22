@@ -107,6 +107,45 @@ class ResearchTaskReportTests(unittest.TestCase):
             self.assertEqual(metrics['measured_input_plus_output_tokens'], 110)
             self.assertNotIn('not for export', report)
 
+    def test_report_preserves_per_plan_tool_counts_without_inventing_legacy_attribution(self):
+        from wqb.research_task_report import render_report
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            counts = dict(input_sha256='a'*64, stage='planning', queries=4, validations=2,
+                charged_queries_by_origin={'mcp': {'get_operators': 1, 'validate': 1},
+                    'worker_preload': {'get_operators': 1},
+                    'worker_final_validation': {'validate': 1}},
+                resource_usage=dict(client_dispatches=1, lane_cache_hits=1, shared_cache_hits=0),
+                raw_argument='OMIT_PRIVATE_ARGUMENT')
+            variants = {
+                'current': counts,
+                'legacy': {k: counts[k] for k in ('input_sha256', 'stage', 'queries', 'validations')},
+                'missing': None,
+                'mismatch': dict(counts, input_sha256='b'*64),
+                'bad_attribution': dict(counts, charged_queries_by_origin={'mcp': {'validate': 4}}),
+            }
+            for name, progress in variants.items():
+                owner = root / name / 'runtime/retrieval_research_planning'
+                owner.mkdir(parents=True)
+                (owner / 'task.json').write_text(json.dumps(dict(input_sha256='a'*64)))
+                if progress is not None:
+                    (owner / 'progress.json').write_text(json.dumps(progress))
+            report = render_report(dict(runs_root=str(root), task_id='test', selection={},
+                status='failed', reason='', created_at='', ended_at=''))
+            meta = json.loads(report.split('```json\n', 1)[1].split('\n```', 1)[0])
+            rows = {row['path'].split('/')[0]: row for row in meta['planning_tool_usage']}
+            self.assertEqual(set(rows), set(variants))
+            self.assertEqual(rows['current']['charged_queries_by_origin'], counts['charged_queries_by_origin'])
+            self.assertEqual(rows['current']['resource_usage'], counts['resource_usage'])
+            self.assertEqual(rows['legacy']['recorded_queries'], 4)
+            self.assertIsNone(rows['legacy']['charged_queries_by_origin'])
+            self.assertIsNone(rows['legacy']['resource_usage'])
+            self.assertIsNone(rows['missing']['recorded_queries'])
+            self.assertIsNone(rows['mismatch']['recorded_queries'])
+            self.assertIsNone(rows['bad_attribution']['charged_queries_by_origin'])
+            self.assertNotIn('OMIT_PRIVATE_ARGUMENT', report)
+
     def test_report_retains_structured_platform_rejection_not_response_body(self):
         from wqb.research_task_report import render_report
 

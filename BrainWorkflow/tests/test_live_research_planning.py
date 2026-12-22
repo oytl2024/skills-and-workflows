@@ -77,6 +77,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(progress['queries'], 7)
                 self.assertEqual(progress['validations'], 3)
                 self.assertEqual(client_factory.call_args.kwargs.get('metrics_run_dir'), directory)
+                from wqb.research_task_report import render_report
+                report = render_report(dict(runs_root=str(directory), task_id='test', selection={},
+                    status='failed', reason='', created_at='', ended_at=''))
+                recorded = json.loads(report.split('```json\n', 1)[1].split('\n```', 1)[0])['planning_tool_usage'][0]
+                self.assertEqual(recorded['charged_queries_by_origin'], progress['charged_queries_by_origin'])
+                self.assertEqual(recorded['resource_usage'], progress['resource_usage'])
                 self.assertFalse((knowledge / 'machine').exists())
                 self.assertFalse((knowledge / 'raw').exists())
                 from wqb.retrieval_research_planning import LIVE_RESPONSES_PATH

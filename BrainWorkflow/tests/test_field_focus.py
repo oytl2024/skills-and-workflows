@@ -44,6 +44,34 @@ class FieldFocusTests(unittest.TestCase):
         self.assertLess(len(json.dumps(focused)), len(json.dumps(full)))
         self.assertEqual(focused['matrix_example'][1], ['$',0])
 
+    def test_focus_beyond_default_page_uses_scoped_search_without_extra_queries(self):
+        from unittest.mock import Mock
+        from urllib.parse import urlsplit, parse_qs
+        from tests.test_expression_tools import SCOPE
+        from wqb.live_research_resources import LiveResearchResources, selected_resources
+        from wqb.expression_tools import compile_expression
+        from wqb.compact_tree import _node
+
+        client = Mock()
+        def get(path):
+            if path == '/operators':
+                return [dict(name='ts_zscore', definition='ts_zscore(x, d)', scope=['REGULAR'])]
+            args = parse_qs(urlsplit(path).query)
+            if args.get('dataset.id') == ['target'] and args.get('search') == ['late']:
+                return dict(results=[dict(dataset=dict(id='target'), id='late_other', type='MATRIX'),
+                    dict(dataset=dict(id='target'), id='late', type='MATRIX')], count=2)
+            return dict(results=[dict(dataset=dict(id='a'), id='first', type='MATRIX')], count=2)
+        client.get_json.side_effect = get
+        reader = LiveResearchResources(client, SCOPE, max_requests=2)
+        task = dict(identity=dict(config=dict(planning_field_focus=['target', 'late'])),
+            brief=dict(scope=SCOPE, tool_limits=dict(max_queries=3)))
+        data, aliases = planning_context(task, reader.query)
+        self.assertEqual(aliases, [['target', 'late']])
+        self.assertEqual(client.get_json.call_count, 2)
+        resources = selected_resources(list(reader.cache.values()), [('target','late')], SCOPE, {})
+        self.assertTrue(compile_expression(_node(json.loads(data)['matrix_example'], aliases),
+            resources, SCOPE)['valid'])
+
     def test_missing_pair_never_substitutes_or_fabricates(self):
         with self.assertRaisesRegex(ValueError, 'planning_field_focus'):
             self.brief(['unseen','signal'])

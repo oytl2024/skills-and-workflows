@@ -98,6 +98,49 @@ def _planning_tokens(paths: list[Path]) -> dict:
                                                   if measured else None))
 
 
+def _planning_tool_usage(path: Path, identity, root: Path) -> dict:
+    """Project one owner-bound recorded snapshot, not a reconstruction of total calls."""
+    from wqb.research_tool_service import ORIGINS, OPERATIONS, RESOURCE_TOOLS
+    result = dict(path=path.relative_to(root).as_posix(), recorded_queries=None,
+        recorded_validations=None, snapshot_stage=None, charged_queries_by_origin=None, resource_usage=None)
+
+    def count(value):
+        return type(value) is int and value >= 0
+
+    try:
+        progress = _safe(path.with_name('progress.json'))
+        if not isinstance(identity, str) or not re.fullmatch('[0-9a-f]{64}', identity):
+            return result
+        if progress.stat().st_size > PLANNING_USAGE_MAX_BYTES:
+            return result
+        row = json.loads(progress.read_text(encoding='utf-8'))
+        if (not isinstance(row, dict) or row.get('input_sha256') != identity
+                or row.get('stage') not in ('planning', 'retrieving', 'validating')
+                or not all(count(row.get(key)) for key in ('queries', 'validations'))
+                or row['validations'] > row['queries']):
+            return result
+        result.update(recorded_queries=row['queries'], recorded_validations=row['validations'],
+                      snapshot_stage=row['stage'])
+        origins = row.get('charged_queries_by_origin')
+        if (isinstance(origins, dict) and set(origins) <= ORIGINS
+                and all(isinstance(ops, dict) and set(ops) <= OPERATIONS
+                        and all(count(n) for n in ops.values()) for ops in origins.values())
+                and sum(n for ops in origins.values() for n in ops.values()) == row['queries']
+                and sum(n for ops in origins.values() for op, n in ops.items()
+                        if op in ('validate', 'compile')) == row['validations']):
+            result['charged_queries_by_origin'] = origins
+        resources = row.get('resource_usage')
+        keys = {'client_dispatches', 'lane_cache_hits', 'shared_cache_hits'}
+        limit = (sum(n for ops in origins.values() for op, n in ops.items() if op in RESOURCE_TOOLS)
+                 if result['charged_queries_by_origin'] is not None else row['queries'])
+        if (isinstance(resources, dict) and set(resources) == keys
+                and all(count(n) for n in resources.values()) and sum(resources.values()) <= limit):
+            result['resource_usage'] = resources
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        pass
+    return result
+
+
 def _lane_attempt_counts(lanes: list[Path]) -> dict:
     """Summarize persisted per-lane budget charges, not receipts of platform completion."""
     from wqb.daily_simulation_budget import has_shared_policy, read_daily_budget
@@ -159,7 +202,7 @@ def render_report(task: dict) -> str:
     """Input: terminal task dict. Output: Markdown trajectory/errors with explicit missing or unknown observations."""
     root = _safe(Path(task['runs_root']))
     points, errors, trees, repairs, finals, routing, usage_paths = [], [], [], [], [], [], []
-    lanes = []
+    lanes, tool_usage = [], []
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or path.is_junction():
             raise ValueError('linked report evidence')
@@ -204,6 +247,7 @@ def render_report(task: dict) -> str:
             try:
                 row = json.loads(path.read_text(encoding='utf-8'))
                 answer = row.get('answer')
+                tool_usage.append(_planning_tool_usage(path, row.get('input_sha256'), root))
                 if isinstance(answer, dict):
                     trees.append(dict(path=str(path.relative_to(root)), initial_design={key: answer[key]
                         for key in ('summary', 'designs', 'tree', 'data_characteristics') if key in answer}))
@@ -239,7 +283,7 @@ def render_report(task: dict) -> str:
         and isinstance(point.get('expression_hash'), str) and re.fullmatch('[0-9a-f]{64}', point['expression_hash'])}
     metadata.update(report_version=1, point_count=len(points), error_count=len(errors),
                     unique_checked_observation_count=len(checked_identities),
-                    planning_tokens=_planning_tokens(usage_paths),
+                    planning_tokens=_planning_tokens(usage_paths), planning_tool_usage=tool_usage,
                     observed_efficiency=_observed_efficiency(task, finals, lanes))
     lines = ['<!-- research-task-report:v1 -->', '# ' + task['task_id'], _json_block(metadata),
         '## Initial Hypotheses And Planned Tree', _json_block(trees) if trees else 'No sealed tree was recorded.',
@@ -256,6 +300,8 @@ def render_report(task: dict) -> str:
         'Terminal status: ' + task['status'] + '. Qualification is only established by complete valid check evidence. '
         'Recorded simulation attempts are local budget charges, not platform-confirmed completions. '
         'Measured planning tokens are a subtotal; cached input is already included in input tokens. '
+        'Planning tool usage is a recorded per-plan snapshot; missing attribution is unknown, and resource '
+        'client dispatches are not physical HTTP attempts. '
         'Historical gate-pass throughput is not current submission eligibility. Realized USD per full-workflow token is '
         'unknown without payout attribution and complete token accounting. Unknown external outcomes remain unresolved; '
         'this report grants no submission permission.', _json_block(finals)])

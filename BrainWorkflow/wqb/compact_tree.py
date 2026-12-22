@@ -69,7 +69,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     objective = brief.get('objective', {})
     data['objective'] = {key: objective[key] for key in ('option_id', 'primary_incentive', 'title',
                                                         'platform_correction') if key in objective}
-    # Only narrow the displayed sample. Scope, MCP access and admission rules stay unchanged.
+    # Target the displayed sample, not the permitted exploration space.
     focus = task.get('identity', {}).get('config', {}).get('planning_field_focus')
     fields, cards, operators = [], [], []
     zscore_available = False
@@ -87,7 +87,12 @@ def planning_context(task: dict, query) -> tuple[str, list]:
 
     # Reserve validation capacity; a small user budget never silently grows.
     available = max(0, brief['tool_limits']['max_queries'] - 1)
-    for op, args in [('get_datafields', {'limit': FIELD_PAGE}), ('get_operators', {'limit': OPERATOR_PAGE}),
+    field_args = {'limit': FIELD_PAGE}
+    if focus is not None and all(len(part) <= 240 for part in focus):
+        # A focused pair may be absent from the default first page. Ask for the
+        # dataset and search term in the same budgeted call; still match exactly.
+        field_args.update(dataset_id=focus[0], search=focus[1])
+    for op, args in [('get_datafields', field_args), ('get_operators', {'limit': OPERATOR_PAGE}),
                      ('skill', {'path': 'skills/brain-research/references/research-method.md', 'length': SKILL_CHARS})][:available]:
         try:
             page = query(op, args)
@@ -157,7 +162,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             if len(encode().encode('utf-8')) > MAX_BRIEF_BYTES:
                 del data['vector_syntax_only']
     if focus is not None and not fields:
-        raise ValueError('planning_field_focus absent from scoped sample; check the field before planning')
+        raise ValueError('planning_field_focus exact pair not returned by scoped field query; check the field before planning')
     return encode(), fields
 
 
