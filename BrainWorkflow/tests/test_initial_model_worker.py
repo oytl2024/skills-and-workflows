@@ -42,7 +42,9 @@ class InitialModelWorkerTests(unittest.TestCase):
     def fake_model(self, argv, **kwargs):
         """Input: fake Codex argv/options. Output: CompletedProcess; inspect readonly wire contract."""
         self.assertIn('read-only', argv)
-        self.assertIn('model_reasoning_effort=medium', argv)
+        self.assertEqual(argv[argv.index('--model') + 1], 'gpt-6-luna')
+        self.assertEqual([arg for arg in argv if arg.startswith('model_reasoning_effort=')],
+                         ['model_reasoning_effort=low'])
         self.prompt = argv[-1]
         self.assertLess(len(self.prompt.encode('utf-8')), 32000)
         schema = json.loads(Path(argv[argv.index('--output-schema') + 1]).read_text(encoding='utf-8'))

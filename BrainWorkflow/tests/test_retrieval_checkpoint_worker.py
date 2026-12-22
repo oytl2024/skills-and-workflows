@@ -17,15 +17,14 @@ class RetrievalCheckpointWorkerTests(unittest.TestCase):
             input_path.parent.mkdir(parents=True)
             input_path.write_text(json.dumps(dict(checkpoint_type=planning.CHECKPOINT_TYPE,
                 evidence_paths=[planning.TASK_PATH], reason='Offline test.')), encoding='utf-8')
-            task_path = run / planning.TASK_PATH
-            task_path.parent.mkdir(parents=True)
-            task_path.write_text('{}', encoding='utf-8')
             schema = dict(type='object', properties=dict(summary=dict(type='string'),
                 selection=dict(type='array', items=dict(type='string')),
                 reverse=dict(type='object', properties=dict(baseline=dict(type='string')),
                     required=[], additionalProperties=False)),
                 required=['summary', 'selection'], additionalProperties=False)
             task = dict(brief=dict(output_schema=schema),identity=dict(config={}))
+            task['input_sha256'] = planning._digest(task['identity'])
+            planning._save(run, task)
             answer = dict(summary='An offline plan.', selection=['field'], reverse={})
             commands = []
 
@@ -39,13 +38,18 @@ class RetrievalCheckpointWorkerTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, '', '')
 
             with patch.object(planning, 'authenticated_design_task', return_value=task), \
-                    patch.object(planning, 'query_design_task', return_value=dict(valid=True)), \
+                    patch.object(planning, 'query_design_task', return_value=dict(valid=True)) as query, \
                     patch.object(planning, 'retrieval_projection', return_value=dict(query_command=['local-query'])), \
                     patch.object(worker.shutil, 'which', return_value='codex'), \
                     patch('wqb.ai_checkpoints._run_cancellable', side_effect=execute):
                 result = worker.run_worker(input_path, input_path.parent / 'result.json')
             self.assertEqual(result, answer)
+            self.assertEqual(len(commands), 1)
+            query.assert_called_once_with(run, 'validate', dict(
+                selection=answer['selection'], answer=answer, history_selection=[]))
             self.assertIn('read-only', commands[0])
-            self.assertIn('model_reasoning_effort=medium', commands[0])
+            self.assertEqual(commands[0][commands[0].index('--model') + 1], 'gpt-6-luna')
+            self.assertEqual([arg for arg in commands[0] if arg.startswith('model_reasoning_effort=')],
+                             ['model_reasoning_effort=low'])
             self.assertIn('local-query', commands[0][-1])
             self.assertNotIn('Read full source_texts', commands[0][-1])

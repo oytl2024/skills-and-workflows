@@ -406,7 +406,9 @@ class PreplannedStartTests(unittest.TestCase):
         def fake_model(argv, **kwargs):
             """Input: Codex argv/options. Output: offline CompletedProcess with strict structured answer."""
             self.assertIn('read-only', argv)
-            self.assertIn('model_reasoning_effort=medium', argv)
+            self.assertEqual(argv[argv.index('--model') + 1], 'gpt-6-luna')
+            self.assertEqual([arg for arg in argv if arg.startswith('model_reasoning_effort=')],
+                             ['model_reasoning_effort=low'])
             model_calls.append(argv)
             Path(argv[argv.index('--output-last-message') + 1]).write_text(
                 json.dumps(self.model_answer), encoding='utf-8')
