@@ -335,7 +335,7 @@ def _check_parallel_selection(config: dict, selection: list[tuple[str, str]]) ->
         raise ValueError('parallel retrieval designs selected duplicate data: choose a different complete field set')
 
 
-def _resolve_answer(task: dict, answer: dict) -> dict:
+def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     """Input: task/proposed complete answer. Output: validated selected resources/answer/Repair, without writing a package."""
     from wqb.initial_research_planning import _compiled_graph
     from wqb.research_query_index import validate_query_generation
@@ -352,6 +352,7 @@ def _resolve_answer(task: dict, answer: dict) -> dict:
     _check_parallel_selection(identity['config'], selection)
     resources, annotation, repair = _resolved_context(task, selection, [] if generic else _design_source_refs(answer['designs']),
         operator_names=_operator_names(answer['designs']) if generic else None)
+    base_annotation = annotation
     if generic:
         from wqb.preplanned_start import _repair_policy
         from wqb.initial_research_planning import _annotation_context
@@ -384,6 +385,9 @@ def _resolve_answer(task: dict, answer: dict) -> dict:
     if used != set(selection):
         raise ValueError('final selection must contain exactly the fields used by the tree')
     _validate_generation(task)
+    if draft:
+        return dict(valid=True, validated_kind='tree', expressions=[], annotation_context=base_annotation,
+                    diagnostics=[], authority='offline_only')
     return dict(resources=resources, answer=actual_answer, repair_search_policy=repair,
                 selected_context=selected_context)
 
@@ -622,15 +626,19 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
         if set(arguments) - {'selection', 'design', 'answer', 'history_selection'} or (
                 'design' in arguments and 'answer' in arguments):
             raise ValueError('unknown or conflicting draft validation arguments')
-        if isinstance(arguments.get('answer'), dict):
-            check_plan_content(arguments['answer'])
-        designs = ([arguments['design']] if 'design' in arguments else
-                   arguments.get('answer', {}).get('designs', []))
+        if 'answer' in arguments:
+            if not isinstance(arguments['answer'], dict):
+                raise ValueError('draft answer must be an object')
+            answer = dict(arguments['answer'], selection=arguments.get('selection', []))
+            check_plan_content(answer)
+            # A separate history selection must still be checked even when the tree specifies its own.
+            if arguments.get('history_selection', []) != answer.get('history_selection', []):
+                _selected_history(task, arguments.get('history_selection', []))
+            return _resolve_answer(task, answer, draft=True)
+        designs = [arguments['design']] if 'design' in arguments else []
         from wqb.expression_planning import expression_mode,selected_fields,normalize_design
         generic=expression_mode(identity['config'])
         selection = _identities(dict(selection=selected_fields(designs))) if generic and designs else _identities(arguments)
-        if 'answer' in arguments:
-            _check_parallel_selection(identity['config'], selection)
         resources, context, _ = _resolved_context(task, selection, [] if generic else _design_source_refs(designs))
         selected_context = _selected_history(task, arguments.get('history_selection', []))
         if selected_context['groups']:
@@ -651,12 +659,9 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
             receipt = validate_exploration(normalized, resources, identity['scope'])
             _check_correction_identities(identity['config'], [receipt])
             expressions = [arm['binding']['bound_expression'] for arm in receipt['compiled']['experiment']['arms']]
-        elif 'answer' in arguments:
-            _resolve_answer(task, dict(arguments['answer'], selection=arguments.get('selection',[])))
-            expressions = []
         else:
             expressions = []
-        kind = 'design' if 'design' in arguments else 'tree' if 'answer' in arguments else 'resource_context_only'
+        kind = 'design' if 'design' in arguments else 'resource_context_only'
         return dict(valid=True, validated_kind=kind, expressions=expressions, annotation_context=context,
                     diagnostics=[], authority='offline_only')
     except (ValueError, TypeError, KeyError, OSError) as error:

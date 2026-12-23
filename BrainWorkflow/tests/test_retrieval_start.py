@@ -151,7 +151,11 @@ class RetrievalStartTests(unittest.TestCase):
                 duplicate=query_design_task(directory,'validate',dict(selection=[],answer=answers[0]))
                 self.assertFalse(duplicate['valid'],duplicate)
                 self.assertIn('parallel retrieval designs selected duplicate data',duplicate['diagnostics'][0]['message'])
-            checked=query_design_task(directory,'validate',dict(selection=[],answer=answer))
+            from wqb import retrieval_research_planning as planning
+            with patch.object(planning, '_resolved_context', wraps=planning._resolved_context) as resolve:
+                checked=query_design_task(directory,'validate',dict(selection=[],answer=answer))
+            self.assertEqual(resolve.call_count, 1)
+            self.assertEqual(checked['annotation_context'], traits['annotation_context'])
             self.assertTrue(checked['valid'],checked)
             answers.append(deepcopy(answer))
             return answer
