@@ -386,6 +386,9 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
         from wqb.initial_research_planning import _annotation_context
         resources['expression_repair_recipes']=[deepcopy(design['repair_recipe']) for design in answer['designs']]
         repair=_repair_policy(resources,identity['config'].get('repair_search_policy'))
+        if draft or task.get('status') in ('running', 'outcome_received'):
+            from wqb.expression_repair import validate_proposed_wrappers
+            validate_proposed_wrappers(repair)
         annotation=_annotation_context(resources,dict(start_snapshot=dict(repair_search_policy=repair)))
     selected_context = _selected_history(task, answer['history_selection'])
     if selected_context['groups']:
@@ -684,7 +687,8 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
             if generic and normalized['repair_recipe']:
                 from wqb.preplanned_start import _repair_policy
                 proposed = dict(resources, expression_repair_recipes=[normalized['repair_recipe']])
-                _repair_policy(proposed, identity['config'].get('repair_search_policy'))
+                from wqb.expression_repair import validate_proposed_wrappers
+                validate_proposed_wrappers(_repair_policy(proposed, identity['config'].get('repair_search_policy')))
             receipt = validate_exploration(normalized, resources, identity['scope'])
             _check_correction_identities(identity['config'], [receipt])
             expressions = [arm['binding']['bound_expression'] for arm in receipt['compiled']['experiment']['arms']]

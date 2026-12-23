@@ -106,6 +106,13 @@ def _wrap(template, parent, value):
     return output
 
 
+def validate_proposed_wrappers(policy: dict) -> None:
+    """Input: finite new-plan policy. Check parent-independent wrapper invariants before sealing."""
+    for rule in policy['rules']:
+        if rule['edit'] == 'wrap':
+            _wrap(rule['template'], dict(kind='literal', value=0), rule['grid'][0])
+
+
 def _parameter_value(parent, path):
     """Input: AST/path. Output: existing scalar, including parsed signed numeric literals; never evaluate expressions."""
     current=parent

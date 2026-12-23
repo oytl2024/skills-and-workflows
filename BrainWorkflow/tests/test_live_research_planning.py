@@ -75,6 +75,69 @@ class LiveResearchPlanningTests(unittest.TestCase):
             _resolve_answer(task, task['answer'])
             self.assertEqual(client.get_json.call_count, 2)
 
+    def test_impossible_repair_wrapper_is_reported_inside_single_model_task(self):
+        from copy import deepcopy
+        from wqb.config import DEFAULT_CONFIG
+        from wqb.retrieval_research_planning import prepare_retrieval_design, query_design_task
+        from tests.test_expression_tools import call, field
+        from wqb.repair_search import prepare_search
+        from wqb.cli import simulation_identity_hash
+        for corrected in (True, False):
+            with self.subTest(corrected=corrected), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                directory = root / 'planning'
+                config = dict(DEFAULT_CONFIG, live_mcp_version=1, expression_tool_version=1,
+                    direct_knowledge_version=1, independent_tasks_version=1,
+                    measurement_period=dict(start='2014-01-01', end='2023-12-29'), **SCOPE)
+                answer = dict(summary='Compare two transformations.', designs=[design()], selection=[],
+                    history_selection=[], data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(
+                        node_id='r', parent_id=None, parent_arm_id=None, design_index=0,
+                        targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
+                rule = dict(edit='wrap', grid=[5], target_metric='turnover', target_direction='decrease',
+                    template=call('ts_mean', field(), dict(kind='parameter')))
+                answer['designs'][0]['repair_recipe'] = dict(rules=[rule])
+                client = Mock()
+                client.get_json.side_effect = [
+                    dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
+                    [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)'),
+                     dict(name='ts_mean', definition='ts_mean(x,d)')]]
+                calls = []
+                checks = []
+                def model(brief):
+                    calls.append(brief)
+                    query_design_task(directory, 'get_datafields', {})
+                    query_design_task(directory, 'get_operators', {})
+                    checks.append(query_design_task(directory, 'validate', dict(design=answer['designs'][0])))
+                    checks.append(query_design_task(directory, 'validate', dict(answer=answer)))
+                    proposed = deepcopy(answer)
+                    if corrected:
+                        proposed['designs'][0]['repair_recipe']['rules'][0]['template'] = call(
+                            'ts_mean', dict(kind='parent'), dict(kind='parameter'))
+                        checks.append(query_design_task(directory, 'validate', dict(answer=proposed)))
+                    return proposed
+                with patch('wqb.client.WQBClient', return_value=client):
+                    result = prepare_retrieval_design(directory, root / 'knowledge', SCOPE, dict(option_id='test'),
+                        config, model_runner=model, check_cancelled=lambda: None)
+                    self.assertEqual([check['valid'] for check in checks],
+                                     [False, False, True] if corrected else [False, False])
+                    self.assertTrue(all('cannot introduce a field' in check['diagnostics'][0]['message']
+                                        for check in checks[:2]))
+                    self.assertEqual(result['status'], 'completed' if corrected else 'blocked', result.get('reason'))
+                    again = prepare_retrieval_design(directory, root / 'knowledge', SCOPE, dict(option_id='test'),
+                        config, model_runner=lambda _: self.fail('model replay'), check_cancelled=lambda: None)
+                    self.assertEqual(again['status'], result['status'])
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(client.get_json.call_count, 2)
+                if corrected:
+                    policy = result['repair_search_policy']
+                    settings = result['resources']['settings']
+                    parent = dict(alpha_id='offline', expression='rank(signal)', settings=settings,
+                        expression_hash=simulation_identity_hash('rank(signal)', settings),
+                        metrics=dict(sharpe=1.5, fitness=.8, returns=.1, turnover=.35),
+                        status='CHECKED', hard_pass=False, failed=['LOW_FITNESS'], pending=[])
+                    variants = prepare_search(root, parent, [], 8, policy)['variants']
+                    self.assertTrue(any(row['expression'] == 'ts_mean(rank(signal), 5)' for row in variants))
+
     def test_one_plan_compiles_and_seals_without_raw_machine_or_wiki(self):
         from wqb.retrieval_research_planning import prepare_retrieval_design, query_design_task
         from wqb.preplanned_start import prepare_preplanned_start
