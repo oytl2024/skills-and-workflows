@@ -25,6 +25,9 @@ def _documented_call(raw: str, *, variadic_minimum: bool = False):
 
     # Accept paired typographic quotes around a simple keyword default only.
     text = raw.strip()
+    if variadic_minimum:
+        # Remove only the documented ellipsis after two named inputs, preserving options and aliases.
+        text = re.sub(r'^(\w+\(\s*\w+\s*,\s*\w+)(?:\s*,\s*|\s+)\.{2,3}(?=\s*[,)])', r'\1', text)
     if '"' not in text and "'" not in text:
         text = re.sub(r'=\s*\u201c([A-Za-z0-9_]+)\u201d(?=\s*[,)])', r'="\1"', text)
     signature = parse_expression(text)
@@ -55,7 +58,7 @@ def _check_call_shape(node: dict, rows: list, kinds: dict, path: str) -> None:
     # Only an explicit minimum with a matching documented input prefix is binding.
     # Broad words such as "variadic" alone do not establish a minimum.
     description = str(row.get('raw_description') or '').lower()
-    two_or_more_inputs = bool(re.search(r'\b(?:two|2) or more inputs\b', description))
+    two_or_more_inputs = bool(re.search(r'\b(?:(?:two|2) or more inputs|at least (?:two|2) inputs are required)\b', description))
     # Parse simple parameter lists, not free-form descriptions, overloads or examples.
     try:
         signature = _documented_call(raw, variadic_minimum=two_or_more_inputs)

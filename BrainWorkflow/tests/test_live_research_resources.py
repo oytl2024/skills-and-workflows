@@ -65,20 +65,28 @@ class LiveResearchResourcesTests(unittest.TestCase):
             [dict(name='add', definition='add(x, y, filter=false), x + y',
                   description='Adds two or more inputs'),
              dict(name='many', definition='many(a, b)', description='Two or more inputs'),
+             dict(name='combine', definition='combine(a, b, ..., flag=false), a * b',
+                  description='Combines two or more inputs'),
+             dict(name='upper', definition='upper(a, b, ..)', description='At least 2 inputs are required'),
+             dict(name='lower', definition='lower(a, b ..)', description='At least 2 inputs are required'),
+             dict(name='unclear', definition='unclear(a, b, ..)', description='Variadic'),
              dict(name='uncertain', definition='uncertain(a, b)', description='Variadic')]]
         self.reader.query('get_datafields', {})
         self.reader.query('get_operators', {})
         resources = selected_resources(list(self.reader.cache.values()), [('d', 'signal')], self.scope, {})
 
         for node in (call('add', field()), call('add', field(), filter=literal(False)),
-                     call('add', field(), field(), x=field()), call('many', field())):
+                     call('add', field(), field(), x=field()), call('many', field()),
+                     call('combine', field(), flag=literal(False)), call('upper', field()), call('lower', field())):
             with self.subTest(node=node):
                 result = compile_expression(node, resources, self.scope)
                 self.assertFalse(result['valid'], result)
                 self.assertEqual(result['diagnostics'][0]['code'], 'operator_signature')
         for node in (call('add', field(), field()), call('add', field(), field(), field(), filter=literal(True)),
                      call('add', field(), y=field()), call('many', field(), field(), field(), field()),
-                     call('uncertain', field())):
+                     call('uncertain', field()), call('unclear', field()),
+                     call('combine', field(), field(), field(), flag=literal(True)),
+                     call('upper', field(), field()), call('lower', field(), field(), field())):
             with self.subTest(node=node):
                 self.assertTrue(compile_expression(node, resources, self.scope)['valid'])
 
