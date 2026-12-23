@@ -335,6 +335,34 @@ def _check_parallel_selection(config: dict, selection: list[tuple[str, str]]) ->
         raise ValueError('parallel retrieval designs selected duplicate data: choose a different complete field set')
 
 
+def _check_shared_roots(task: dict, tree: dict) -> None:
+    """Read-only early feedback for new task roots. Submission still reserves atomically."""
+    from wqb.research_tasks import task_for_root
+    from wqb.research_group import _read
+    owner = task['identity']['config'].get('retrieval_owner')
+    if not owner or task.get('status') not in ('running', 'outcome_received'):
+        return
+    workspace = task_for_root(Path(owner['runs_root']))
+    if not workspace:
+        return
+    ledger = _safe(workspace[0], 'research_groups/simulation_reservations.json')
+    if not ledger.exists():
+        return
+    claims = _read(ledger)
+    for node in tree['nodes']:
+        if node['node_id'] not in tree['roots']:
+            continue
+        conflicts = []
+        for arm, digest in node['expected_simulation_identities'].items():
+            claim = claims.get(digest)
+            status = claim.get('submission_status') if isinstance(claim, dict) else None
+            if status in ('sent', 'unknown'):
+                conflicts.append(f'{arm}={status}')
+        if conflicts:
+            raise ValueError(f"design {node['pair_ref']} matches shared submissions ({', '.join(conflicts)}) "
+                             "with identical expressions and settings. Revise the root without replay.")
+
+
 def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     """Input: task/proposed complete answer. Output: validated selected resources/answer/Repair, without writing a package."""
     from wqb.initial_research_planning import _compiled_graph
@@ -376,7 +404,7 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
                      if key not in ('selection', 'history_selection')}
     brief['output_schema']['properties'].pop('history_selection')
     brief['output_schema']['required'].remove('history_selection')
-    _, _, receipts, _ = _compiled_graph(actual_answer, resources, identity['scope'], brief)
+    tree, _, receipts, _ = _compiled_graph(actual_answer, resources, identity['scope'], brief)
     _check_correction_identities(identity['config'], receipts)
     used = {(b['dataset_id'], b['field_id']) for item in receipts
             for b in item['compiled']['experiment']['context_bindings'].values()}
@@ -385,6 +413,7 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     if used != set(selection):
         raise ValueError('final selection must contain exactly the fields used by the tree')
     _validate_generation(task)
+    _check_shared_roots(task, tree)
     if draft:
         return dict(valid=True, validated_kind='tree', expressions=[], annotation_context=base_annotation,
                     diagnostics=[], authority='offline_only')

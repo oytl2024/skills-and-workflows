@@ -11,6 +11,70 @@ from tests.test_expression_planning import design
 
 
 class LiveResearchPlanningTests(unittest.TestCase):
+    def test_validate_reports_exact_shared_root_before_seal(self):
+        from copy import deepcopy
+        from wqb.cli import simulation_identity_hash
+        from wqb.generator import build_settings
+        from wqb.config import DEFAULT_CONFIG
+        from wqb.research_tasks import create_task
+        from wqb.retrieval_research_planning import prepare_retrieval_design, query_design_task
+        from tests.test_expression_tools import call, field
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runs = Path(create_task(root, 'example', dict(scope=SCOPE))['runs_root'])
+            directory = runs / 'start_preflight/preplanned/test/retrieval/lane-0'
+            config = dict(DEFAULT_CONFIG, **SCOPE)
+            config.update(live_mcp_version=1, expression_tool_version=1, direct_knowledge_version=1,
+                          independent_tasks_version=1, retrieval_owner=dict(runs_root=str(runs), request_id='start'),
+                          measurement_period=dict(start='2014-01-01', end='2023-12-29'))
+            answer = dict(summary='Compare two transformations.', designs=[design()], selection=[],
+                history_selection=[], data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(
+                    node_id='r', parent_id=None, parent_arm_id=None, design_index=0,
+                    targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
+            client = Mock()
+            client.get_json.side_effect = [
+                dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
+                [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)')]]
+            ledger = root / 'research_groups/simulation_reservations.json'
+            ledger.parent.mkdir(exist_ok=True)
+            settings = build_settings(config)
+            digest = simulation_identity_hash('rank(signal)', settings)
+            other = simulation_identity_hash('rank(signal)', dict(settings, decay=settings['decay'] + 1))
+            checks = []
+
+            def model(brief):
+                query_design_task(directory, 'get_datafields', {})
+                query_design_task(directory, 'get_operators', {})
+                for key, status in ((other, 'sent'), (digest, 'unknown'), (digest, 'sent')):
+                    saved = json.dumps({key: dict(group_id='prior', run_id='other', submission_status=status)})
+                    ledger.write_text(saved, encoding='utf8')
+                    checks.append(query_design_task(directory, 'validate', dict(answer=answer)))
+                    self.assertEqual(ledger.read_text(encoding='utf8'), saved)
+                revised = deepcopy(answer)
+                revised['designs'][0]['baseline'] = call('rank', call('rank', field()))
+                checks.append(query_design_task(directory, 'validate', dict(answer=revised)))
+                return revised
+
+            with (patch('wqb.client.WQBClient', return_value=client),
+                  patch('wqb.console_start.read_start_request', return_value=dict(
+                      request_id='start', status='preparing', source_intent='test')),
+                  patch('wqb.console_start._source_intent', return_value='test')):
+                result = prepare_retrieval_design(directory, root / 'knowledge', SCOPE, dict(option_id='test'),
+                    config, model_runner=model, check_cancelled=lambda: None)
+            self.assertEqual(result['status'], 'completed', result.get('reason'))
+            self.assertEqual([check['valid'] for check in checks], [True, False, False, True])
+            for check in checks[1:3]:
+                self.assertIn('baseline', check['diagnostics'][0]['message'])
+                self.assertNotIn(digest, str(check))
+            from wqb.retrieval_research_planning import _resolve_answer, read_design_task
+            task = read_design_task(directory)
+            with self.assertRaisesRegex(ValueError, 'baseline=sent'):
+                _resolve_answer(dict(task, status='outcome_received'), answer)
+            revised_key = simulation_identity_hash('rank(rank(signal))', settings)
+            ledger.write_text(json.dumps({revised_key: dict(submission_status='sent')}), encoding='utf8')
+            _resolve_answer(task, task['answer'])
+            self.assertEqual(client.get_json.call_count, 2)
+
     def test_one_plan_compiles_and_seals_without_raw_machine_or_wiki(self):
         from wqb.retrieval_research_planning import prepare_retrieval_design, query_design_task
         from wqb.preplanned_start import prepare_preplanned_start
