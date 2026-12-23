@@ -619,6 +619,41 @@ class ResearchTreeTests(unittest.TestCase):
         self.assertEqual(result['status'], 'budget_wait')
         self.assertEqual(json.loads((self.run / 'runtime_status.json').read_text(encoding='utf-8'))['simulation_attempts'], 149)
 
+    def test_other_task_unknown_branch_does_not_block_novel_sibling(self):
+        from wqb.research_tasks import create_task
+        from wqb.research_group import create_group, _reserve_identities
+        workspace = self.root / 'workspace'
+        task = create_task(workspace, 'current', dict(scope=self.scope))
+        original = self.run
+        self.run = Path(task['runs_root']) / original.name
+        self.run.mkdir()
+        seed = dict(selected_scope=self.scope, research_policy=self.manifest['start_snapshot']['research_policy'])
+        _write(self.run / 'run_manifest.json', self.manifest | dict(start_snapshot=seed))
+        certificate = eligibility.certify_exploration_resources(self.run, self.vault, self.compiler_resources, self.scope)
+        snapshot = eligibility.build_exploration_snapshot(list(self.receipts.values()),
+            resource_certificates=[certificate] * len(self.receipts))
+        snapshot.update(measurement_period=self.period,
+                        tree_comparison_policy=self.manifest['start_snapshot']['tree_comparison_policy'])
+        _write(self.run / 'run_manifest.json', self.manifest | dict(start_snapshot=snapshot))
+        _write(self.run / 'runtime_control.json', json.loads((original / 'runtime_control.json').read_text()))
+        _write(self.run / 'runtime_status.json', dict(simulation_attempts=0, elapsed_seconds=0))
+        self.freeze()
+        self.assertEqual(len(self.advance()['candidates']), 2)
+        prior = create_task(workspace, 'prior', dict(scope=self.scope))
+        group = create_group(Path(prior['runs_root']), [dict(run_id='prior', plan_digest='a' * 64)],
+            dict(enable_live_api=False, max_runtime_seconds=3600, max_recoveries=3))
+        blocked = self.identities('left')['treatment']
+        self.assertTrue(_reserve_identities(Path(group['group_dir']), 'prior', [blocked], submission=True))
+        ledger = workspace / 'research_groups/simulation_reservations.json'
+        before = ledger.read_bytes()
+        result = self.advance([self.checked(), self.checked(arm='treatment')])
+        self.assertEqual(result['status'], 'ready')
+        expected = self.checked('right', 'treatment')['expression']
+        self.assertEqual([row['bound_expression'] for row in result['candidates']], [expected])
+        self.assertTrue(any(wait['code'] == 'identity_recovery_required' and wait['node_id'] == 'left'
+                            for wait in result['waits']))
+        self.assertEqual(ledger.read_bytes(), before)
+
     def test_global_history_unknown_identity_blocks_whole_pair(self):
         self.freeze()
         other = self.root / 'source-batch'

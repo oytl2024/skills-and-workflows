@@ -17,7 +17,7 @@ class ResearchLoopRuntimeTests(unittest.TestCase):
         from wqb.recorder import RunRecorder
         from wqb.research_planning import prepare_source_plan, ResearchPlanningBlocked
         from wqb.runtime_control import request_runtime_state, RuntimePaused
-        for scenario in ('submitted', 'unknown', '429', 'stop'):
+        for scenario in ('submitted', 'unknown', '429', 'contradictory_429', 'stop'):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 snapshot, experiments = paired_selection_fixture(root)
@@ -35,9 +35,11 @@ class ResearchLoopRuntimeTests(unittest.TestCase):
                 recorder = RunRecorder(root / 'source')
                 transport = Mock()
                 response = requests.Response()
-                response.status_code = 429 if scenario == '429' else 201
+                response.status_code = 429 if scenario in ('429', 'contradictory_429') else 201
                 response.url = 'https://offline.invalid/simulations'
-                response.headers.update({'Location': '/simulations/offline-pair', 'Retry-After': '1'})
+                response.headers['Retry-After'] = '1'
+                if scenario != '429':
+                    response.headers['Location'] = '/simulations/offline-pair'
                 def dispatch(method, url, **kwargs):
                     """Input: fake HTTP request. Output: fake response or unknown-result timeout. Assert durable evidence before transport."""
                     self.assertEqual(method, 'POST')
@@ -58,13 +60,13 @@ class ResearchLoopRuntimeTests(unittest.TestCase):
                             run_field_batch(client, recorder, config, workflow_stage='scout', submit_mode='multi', defer_poll=True)
                         self.assertEqual(transport.request.call_count, 0)
                         continue
-                    if scenario == 'unknown':
+                    if scenario in ('unknown', 'contradictory_429'):
                         with self.assertRaisesRegex(RuntimeError, 'outcome unknown'):
                             run_field_batch(client, recorder, config, workflow_stage='scout', submit_mode='multi', defer_poll=True)
                     else:
                         run_field_batch(client, recorder, config, workflow_stage='scout', submit_mode='multi', defer_poll=True)
                     self.assertEqual(transport.request.call_count, 1)
-                    if scenario in ('submitted', 'unknown'):
+                    if scenario in ('submitted', 'unknown', 'contradictory_429'):
                         with self.assertRaises(ResearchPlanningBlocked):
                             run_field_batch(client, recorder, config, workflow_stage='scout', submit_mode='multi', defer_poll=True)
                     request_runtime_state(run, 'paused')

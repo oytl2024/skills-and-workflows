@@ -384,6 +384,17 @@ def _global_excluded(run: Path, snapshot: dict) -> set:
     """Input: run Path/Start snapshot. Output: global historical/peer-reserved identity set, never fake metrics."""
     root = Path(snapshot.get('source_run_root', run.parent))
     excluded = set(run_root_expression_hashes(root))
+    # A different task may have claimed a POST before publishing any source
+    # event. Honor that durable account evidence at pair planning, while the
+    # existing atomic submission fence remains authoritative for new races.
+    from wqb.research_tasks import task_for_root
+    from wqb.research_group import _read as read_group_record
+    owner = task_for_root(run.parent)
+    if owner:
+        ledger = _safe(owner[0], 'research_groups/simulation_reservations.json')
+        if ledger.exists():
+            excluded.update(identity for identity, claim in read_group_record(ledger).items()
+                            if isinstance(claim, dict) and claim.get('submission_status') in ('sent', 'unknown'))
     for peer in run.parent.iterdir():
         if not peer.is_dir() or peer == run or peer.is_symlink() or peer.is_junction():
             continue
