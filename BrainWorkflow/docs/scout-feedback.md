@@ -24,10 +24,7 @@ failed checks. The existing decision retains full evidence.
   review from an old summary.
 
 This is advisory only. No model, resource, simulation or submission call
-is added. No budgets are reserved. A future opt-in checkpoint must
-reverify the decision, enforce task-wide single use before dispatch,
-bind time, model, tool and full pair budgets, and validate a distinct
-Scout through the broker. Unknown outcomes must stay stopped.
+is added. No budgets are reserved. Unknown outcomes must stay stopped.
 The platform correction path cannot stand in for that authorization.
 
 Offline check from BrainWorkflow:
@@ -37,3 +34,31 @@ Offline check from BrainWorkflow:
 Synthetic fixtures exercise source publication, stage verification,
 tradeoff and weak results, deferred checks, restart and tampering.
 They do not measure model adoption, token savings or investment returns.
+
+## Optional task claim (version 1)
+
+Before a **new** independent Console Start set the top-level integer
+`scout_review_version` to `1` in local workflow configuration and supply
+the normal positive `task_simulation_cap`. Leave the key absent or set it
+to 0 to disable. Version 1 requires the owned live expression retrieval
+path. It freezes the option into the group membership digest. Editing
+defaults after Start cannot opt in an old task.
+
+Only a verified `review_tradeoff` at scout_seed probes the claim. Look for
+`artifact_summary.scout_review` and the shared task file
+`runs/scout_review_claim.json`. A claim requires an acknowledged running
+Start revision, original verified trees in every lane, no active Repair,
+settled checked identities matching the group's sent ledger and charges,
+no cooldown, and room for both arms and 240 seconds. A busy fence,
+unresolved sibling or Stop can leave no claim. There is no background
+retry. All lanes share one exclusive file. Even a partial or unknown
+receipt consumes this slot. Do not delete it to retry.
+
+The claim binds scope, settings, period, evidence, owner and a ceiling of
+one Codex call, four resource queries, two validations, 16 KiB returned,
+120 seconds planning, 120 seconds execution and two simulations. Lower
+Start resource limits win. This is a snapshot, not a quota reservation.
+`dispatch_allowed` stays false. There is no review worker, broker launch,
+new tree or automatic submission in this version. A future consumer must
+recheck all live limits, authenticate its own task phase, durably record
+unknown before any launch and freeze a new independent Scout pair.

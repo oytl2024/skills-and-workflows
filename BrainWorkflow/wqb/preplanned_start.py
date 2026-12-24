@@ -583,6 +583,13 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                 raise ValueError('task_simulation_cap requires a positive integer')
             identity['task_simulation_cap'] = task_cap
         from wqb.live_research_resources import live_mode
+        review = config.get('scout_review_version', 0)
+        if type(review) is not int or review not in (0, 1):
+            raise ValueError('scout_review_version requires integer 0 or 1')
+        if review:
+            if not (retrieval and generic and live_mode(config) and task_cap and config.get('retrieval_owner')):
+                raise ValueError('Scout review requires capped, owned live expression planning')
+            identity['scout_review_version'] = review
         if live_mode(config):
             identity['live_mcp_version'] = 1
         if retrieval:
@@ -652,7 +659,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                     raise ValueError('no source-backed exact-scope lane resources; local maintenance required')
                 repair_policies = [_repair_policy(resource, supplied_repair, rulebook=default_rulebook) for resource in resources]
                 prepared = prepare_group_lanes(paths, resources, scope, selected_option, authority,
-                    task_simulation_cap=task_cap,
+                    task_simulation_cap=task_cap, scout_review_version=review,
                     plan_depth=policy['plan_depth'], initial_hypotheses=policy['initial_hypotheses'],
                     **({'execution_package_version': PACKAGE_VERSION} if use_package else {}),
                     **({'direct_knowledge_version': 1} if direct else {}),

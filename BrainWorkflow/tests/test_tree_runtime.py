@@ -276,6 +276,13 @@ class TreeRuntimeTests(unittest.TestCase):
                 rows.append(self.fixture.checked(node, arm, sharpe=1.0 if strong else .2,
                     fitness=.5 if node == 'right' else .3, failed=['LOW_SHARPE'],
                     pending=['SELF_CORRELATION'] if pending else []))
+            if hasattr(self, 'group'):
+                from wqb.research_group import reserve_payloads, record_payload_outcome
+                from wqb.daily_simulation_budget import charge_daily_budget
+                ids = reserve_payloads(self.run, [dict(regular=r['expression'], settings=r['settings']) for r in rows])
+                charge_daily_budget(self.run, len(ids))
+                record_payload_outcome(self.run, ids, Mock(status_code=201,
+                    headers={'Location': 'https://api.worldquantbrain.com/simulations/synthetic'}))
             Path(result['run_dir'], 'all_alphas.jsonl').write_text(
                 ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf8')
             return result
@@ -292,10 +299,160 @@ class TreeRuntimeTests(unittest.TestCase):
               patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules())):
             return advance_post_schedule_stage(self.run, 'scout_seed')
 
+    def _task_lane(self, cap=8, sibling=False):
+        from wqb.research_tasks import create_task, update_task
+        from wqb.research_group import create_group, resume_group
+        from wqb.daily_simulation_budget import ensure_daily_policy
+        from wqb.runtime_control import _write
+        from tests.test_research_tree import ResearchTreeTests
+
+        def make_lane(base):
+            root = base / 'workspace'
+            task = create_task(root, 'synthetic', dict(scope={}))
+            runs = Path(task['runs_root'])
+            ensure_daily_policy(root)
+            plans = [dict(run_id='lane', plan_digest='a'*64)]
+            if sibling:
+                plans.append(dict(run_id='peer', plan_digest='b'*64))
+            self.group = create_group(runs, plans,
+                dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=1),
+                task_simulation_cap=cap, scout_review_version=1)
+            update_task(root, task['task_id'], status='running', group_dir=self.group['group_dir'])
+            return runs / 'lane'
+
+        self.fixture = ResearchTreeTests()
+        self.fixture.setUp(make_lane)
+        self.addCleanup(self.fixture.doCleanups)
+        self.run = lane = self.fixture.run
+        group = self.group
+        self.fixture.freeze()
+        control = json.loads((lane / 'runtime_control.json').read_text())
+        _write(lane / 'runtime_control.json', dict(control, enable_live_api=True))
+        if sibling:
+            for name in ('runtime_control.json', 'runtime_status.json'):
+                _write(lane.parent / 'peer' / name, json.loads((lane / name).read_text()))
+        active = resume_group(Path(group['group_dir']), group['request_revision'])
+        from wqb.console_start import _write_request
+        _write_request(lane.parent, dict(group_dir=group['group_dir'], request_id='synthetic',
+            status='completed', group_dispatch=dict(status='acknowledged', request_revision=active['request_revision']),
+            preplanned_config=dict(
+                selected_scope=self.fixture.scope, task_simulation_cap=cap, scout_review_version=1,
+                ai_executor='codex', retrieval_max_queries=2)))
+        return lane.parent / 'scout_review_claim.json'
+
+    def test_task_claim_is_once_and_never_dispatches(self):
+        path = self._task_lane()
+        stage = self._feedback_stage()
+        self.assertEqual(stage['research_feedback']['decision'], 'review_tradeoff')
+        self.assertEqual(stage['scout_review'], 'claimed')
+        record = json.loads(path.read_text())
+        self.assertFalse(record['dispatch_allowed'])
+        self.assertEqual(record['limits']['simulations'], 2)
+        self.assertEqual(record['feedback'], stage['research_feedback'])
+        self.assertEqual(record['limits']['resource_queries'], 2)
+        from wqb.scout_review import claim_review
+        self.assertEqual(claim_review(self.run), 'already_claimed')
+        self.assertEqual(record, json.loads(path.read_text()))
+
+    def test_distinct_lanes_contend_for_one_task_receipt(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from wqb.scout_review import claim_review
+        from wqb.daily_simulation_budget import charge_daily_budget
+        from wqb.research_group import reserve_payloads, record_payload_outcome
+
+        path = self._task_lane(sibling=True)
+        lanes = [self.run, self.run.parent / 'peer']
+        evidence = {}
+        for lane in lanes:
+            payload = [dict(regular=f'rank({lane.name}_{k})', settings={}) for k in (1, 2)]
+            ids = reserve_payloads(lane, payload)
+            charge_daily_budget(lane, len(ids))
+            record_payload_outcome(lane, ids, Mock(status_code=201,
+                headers={'Location': 'https://api.worldquantbrain.com/simulations/synthetic'}))
+            parent = dict(scope=self.fixture.scope, settings={}, measurement_period=self.fixture.period)
+            evidence[lane] = (dict(comparisons=dict(root=dict(baseline=parent))),
+                dict(decision='review_tradeoff', node_id='root', lane=lane.name), set(ids))
+        # Only the completed-pair projection is stubbed in this contention test.
+        with patch('wqb.scout_review._verified_lane', side_effect=evidence.__getitem__):
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(claim_review, lanes))
+        self.assertCountEqual(results, ['claimed', 'already_claimed'])
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved['run_id'], lanes[results.index('claimed')].name)
+        self.assertEqual(saved['feedback']['lane'], saved['run_id'])
+
+    def test_review_pair_cannot_use_one_remaining_attempt(self):
+        path = self._task_lane(cap=4)
+        self.assertEqual(self._feedback_stage()['scout_review'], 'insufficient_pair_budget')
+        self.assertFalse(path.exists())
+
+    def test_review_owner_stop_unknown_and_exclusive_claim(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from wqb.scout_review import claim_review
+        from wqb.benchmark_rules import default_benchmark_rules
+        from wqb.research_tasks import canonical_runs_root
+        from wqb.runtime_control import _write
+        path = self._task_lane()
+        with patch('wqb.scout_review.claim_review', return_value='held'):
+            stage = self._feedback_stage()
+        self.assertEqual(stage['scout_review'], 'held')
+        summary = self.run / 'stages/scout_seed/scout_seed_summary.json'
+        summary.write_text('{}')
+        ledger = canonical_runs_root(self.run.parent) / 'research_groups/simulation_reservations.json'
+        claims = json.loads(ledger.read_text())
+        key = next(iter(claims))
+        with patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules()):
+            _write(ledger, {**claims, key: dict(claims[key], submission_status='unknown')})
+            self.assertEqual(claim_review(self.run), 'unsettled')
+            self.assertFalse(path.exists())
+            _write(ledger, claims)
+            with ThreadPoolExecutor(2) as pool:
+                replies = list(pool.map(claim_review, [self.run, self.run]))
+            self.assertCountEqual(replies, ['claimed', 'already_claimed'])
+            self.assertEqual(json.loads(path.read_text())['feedback'], stage['research_feedback'])
+            path.write_text('{')
+            self.assertEqual(claim_review(self.run), 'already_claimed')
+            self.assertEqual(path.read_text(), '{')
+
+    def test_stop_prevents_review_after_verified_stage(self):
+        from wqb.research_group import stop_group, read_group
+        from wqb.scout_review import claim_review
+        path = self._task_lane()
+        with patch('wqb.scout_review.claim_review', return_value='held'):
+            self._feedback_stage()
+        directory = Path(self.group['group_dir'])
+        stop_group(directory, read_group(directory)['request_revision'])
+        self.assertEqual(claim_review(self.run), 'owner_changed')
+        self.assertFalse(path.exists())
+
+    def test_task_weak_pair_leaves_claim_unused(self):
+        path = self._task_lane()
+        self.assertNotIn('scout_review', self._feedback_stage(signal=False))
+        self.assertFalse(path.exists())
+
+    def test_claim_blocks_short_clock_and_changed_scope(self):
+        from wqb.scout_review import claim_review
+        from wqb.benchmark_rules import default_benchmark_rules
+        from wqb.runtime_control import _write
+        path = self._task_lane()
+        with patch('wqb.scout_review.claim_review', return_value='held'):
+            self._feedback_stage()
+        with patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules()):
+            control = self.run / 'runtime_control.json'
+            _write(control, dict(json.loads(control.read_text()), max_runtime_seconds=180))
+            self.assertEqual(claim_review(self.run), 'insufficient_authority')
+            request = self.run.parent / 'console_start/request.json'
+            data = json.loads(request.read_text())
+            data['preplanned_config']['selected_scope']['region'] = 'changed'
+            _write(request, data)
+            self.assertEqual(claim_review(self.run), 'owner_changed')
+            self.assertFalse(path.exists())
+
     def test_finished_scout_exposes_only_a_review_question(self):
         stage = self._feedback_stage()
         self.assertEqual(stage['status'], 'completed')
         feedback = stage['research_feedback']
+        self.assertNotIn('scout_review', stage)
         self.assertEqual(feedback['decision'], 'review_tradeoff')
         self.assertEqual(feedback['node_id'], 'right')
         self.assertEqual(feedback['treatment']['failed'], ['LOW_SHARPE'])

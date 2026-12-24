@@ -222,10 +222,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
                         execution_package_version=1, live_mcp_version=1))
                 from tests.test_workflow_stage_adapters import valid_option
                 paths = SimpleNamespace(knowledge_root=knowledge, run_root=root / 'runs', project_root=root, workflow_root=root)
-                prepared = prepare_preplanned_start(paths, valid_option(option_id='live-test'),
-                    dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=3), config,
-                    model_runner=lambda _: self.fail('second model call'), retrieval_model_runner=model)
+                config.update(scout_review_version=1, task_simulation_cap=8,
+                              retrieval_owner=dict(runs_root=str(paths.run_root), request_id='synthetic'))
+                with (patch('wqb.console_start.read_start_request', return_value=dict(
+                          status='preparing', request_id='synthetic', source_intent='owned')),
+                      patch('wqb.console_start._source_intent', return_value='owned')):
+                    prepared = prepare_preplanned_start(paths, valid_option(option_id='live-test'),
+                        dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=3), config,
+                        model_runner=lambda _: self.fail('second model call'), retrieval_model_runner=model)
                 self.assertEqual(prepared['status'], 'completed', prepared)
+                self.assertEqual(prepared['group']['scout_review_version'], 1)
                 self.assertFalse((knowledge / 'machine').exists())
                 from wqb import cli
                 from wqb.research_group_driver import initialize_group_runtime, start_group_workers

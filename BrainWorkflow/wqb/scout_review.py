@@ -1,0 +1,121 @@
+"""One non-executable Scout review claim per independently owned Start task."""
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+
+from wqb.console_start import read_start_request
+from wqb.daily_simulation_budget import read_daily_budget, remaining_submission_allowance
+from wqb.research_group import (_account_submission_gate, _digest, _guard, _read,
+                                check_account_cooldown, group_for_run)
+from wqb.research_tasks import task_for_root
+from wqb.research_tree import _boundary
+from wqb.runtime_control import read_runtime_control
+from wqb.semantic_compilation import _safe
+from wqb.stage_outcomes import research_outcome
+from wqb.tree_runtime import SUCCESSOR_ACTIVATION_PATH, scout_feedback, verify_tree_results
+
+
+LIMITS = dict(model_calls=1, resource_queries=4, validations=2, returned_bytes=16384,
+              planning_seconds=120, execution_seconds=120, simulations=2)
+
+
+def _verified_lane(lane: Path) -> tuple:
+    """Rebuild from consumed plans and checked data, never a saved stage summary."""
+    if (_safe(lane, SUCCESSOR_ACTIVATION_PATH).exists()
+            or _safe(lane, 'stages/repair/repair_execution.json').exists()):
+        raise ValueError('other execution lineage')
+    tree = verify_tree_results(lane)
+    outcome = research_outcome(lane)
+    feedback = scout_feedback(tree, outcome)
+    if feedback['decision'] not in ('weak_pair', 'review_tradeoff'):
+        raise ValueError('unresolved or deterministic work')
+    return tree, feedback, {r['expression_hash'] for r in outcome['rows']}
+
+
+def claim_review(run: Path) -> str:
+    """Claim evidence once. No model, POST, budget charge, grant or retry token."""
+    run = Path(run).absolute()
+    group = group_for_run(run)
+    if not group or group.get('scout_review_version') != 1:
+        return 'disabled'
+    receipt = _safe(run.parent, 'scout_review_claim.json')
+    if receipt.exists():
+        return 'already_claimed'
+    owner = task_for_root(run.parent)
+    if not owner:
+        return 'owner_changed'
+    start = read_start_request(run.parent)
+    config = start.get('preplanned_config', {})
+    if (start.get('status') != 'completed'
+            or start.get('group_dispatch', {}).get('request_revision') != group['request_revision']
+            or start.get('group_dir') != group['group_dir'] or not start.get('request_id')
+            or start.get('group_dispatch', {}).get('status') != 'acknowledged'
+            or config.get('scout_review_version') != 1 or config.get('ai_executor') != 'codex'
+            or config.get('task_simulation_cap') != group.get('task_simulation_cap')):
+        return 'owner_changed'
+    limits = LIMITS.copy()
+    for key, setting in [('resource_queries', 'retrieval_max_queries'), ('validations', 'retrieval_max_validations'),
+                         ('returned_bytes', 'retrieval_max_returned_bytes')]:
+        cap = config.get(setting, limits[key])
+        if type(cap) is not int or cap < 1:
+            return 'insufficient_authority'
+        limits[key] = min(limits[key], cap)
+    expected = {}
+    for member in group['lanes']:
+        lane = run.parent / member['run_id']
+        tree, feedback, identities = _verified_lane(lane)
+        if expected.keys() & identities:
+            return 'unsettled'
+        expected.update(dict.fromkeys(identities, lane.name))
+        if lane == run:
+            if feedback['decision'] != 'review_tradeoff':
+                return 'not_triggered'
+            chosen = feedback
+            parent = tree['comparisons'][chosen['node_id']]['baseline']
+
+    directory = Path(group['group_dir'])
+    # Short final fence only. Never call the broker under the Stop lock.
+    with _guard(directory), _account_submission_gate(directory):
+        if receipt.exists():
+            return 'already_claimed'
+        workspace, task = task_for_root(run.parent)
+        current = group_for_run(run)
+        if (read_start_request(run.parent) != start or owner[1]['task_id'] != task['task_id']
+                or parent['scope'] != config.get('selected_scope')
+                or task['status'] != 'running' or task.get('group_dir') != str(directory)
+                or current['request_revision'] != group['request_revision']
+                or current['manifest_sha256'] != group['manifest_sha256']):
+            return 'owner_changed'
+        shared = _safe(workspace, 'research_groups/simulation_reservations.json')
+        claims = _read(shared)
+        owned = {k: v for k, v in claims.items() if v['group_id'] == group['group_id']}
+        if owned.keys() != expected.keys() or any(
+                v.get('submission_status') != 'sent' or v['run_id'] != expected[k]
+                for k, v in owned.items()):
+            return 'unsettled'
+        check_account_cooldown(shared.parent / 'account_cooldown', submission=True)
+        budget = read_daily_budget(run)
+        if (budget['task_used'] != len(expected) or min(budget['remaining'], budget['task_remaining'],
+                remaining_submission_allowance(run)) < LIMITS['simulations']):
+            return 'insufficient_pair_budget'
+        now = datetime.now(timezone.utc)
+        elapsed = current['elapsed_seconds'] + max(0, (now - datetime.fromisoformat(current['active_since'])).total_seconds())
+        control = read_runtime_control(run)
+        needed = LIMITS['planning_seconds'] + LIMITS['execution_seconds']
+        if (not control.get('enable_live_api') or current['authority']['max_runtime_seconds'] - elapsed < needed
+                or control['max_runtime_seconds'] - control['elapsed_seconds'] < needed):
+            return 'insufficient_authority'
+        record = dict(schema_version=1, status='claimed', dispatch_allowed=False,
+            task_id=task['task_id'], run_id=run.name, group_id=group['group_id'],
+            manifest_sha256=current['manifest_sha256'], group_revision=current['request_revision'],
+            scope=parent['scope'], settings=parent['settings'], period=parent['measurement_period'],
+            feedback=chosen, feedback_sha256=_digest(chosen), limits=limits,
+            request_id=start['request_id'], config_sha256=_digest(config), model_executor=config['ai_executor'],
+            budget=budget, claimed_at=now.isoformat())
+        for member in group['lanes']:
+            _boundary(run.parent / member['run_id'])
+        # Exclusive creation also burns the slot on a crash or partial write.
+        with receipt.open('x', encoding='utf-8') as stream:
+            json.dump(record, stream, sort_keys=True, allow_nan=False)
+    return 'claimed'

@@ -25,13 +25,14 @@ class ResearchTreeTests(unittest.TestCase):
         self.assertEqual(subject._platform_alternative(node, routes, [{**row, 'platform_validation': 'scope'}])['selected_node_ids'], [])
         self.assertIsNone(subject._platform_alternative(node, routes, [{**row, 'status': 'unknown'}]))
 
-    def setUp(self):
+    def setUp(self, make_lane=None):
         """Input: TestCase. Output: None; compile sourced pairs in an isolated owning Start."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.run = self.root / 'lane'
-        self.run.mkdir()
+        self.run = make_lane(self.root) if make_lane else self.root / 'lane'
+        if not make_lane:
+            self.run.mkdir()
         self.vault = self.root / 'knowledge'
         design, self.compiler_resources, self.scope = compiler_fixture(treatment=True)
         self.period = {'start': '2020-01-01', 'end': '2025-12-31'}
