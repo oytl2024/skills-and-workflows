@@ -199,12 +199,13 @@ def advance_post_schedule_stage(
     if stage_name not in POST_SCHEDULE_STAGES:
         raise ValueError(f"unsupported post-schedule stage: {stage_name}")
     root = Path(run_dir)
+    verified_tree = None
     if stage_name == 'scout_seed':
         from wqb.research_seed_stage import preplanned_research_enabled
         if preplanned_research_enabled(root):
             try:
                 from wqb.tree_runtime import verify_tree_results
-                verify_tree_results(root)
+                verified_tree = verify_tree_results(root)
             except (OSError, ValueError, KeyError, TypeError, StopIteration) as error:
                 return dict(stage=stage_name, status='paused',
                             blocker='checked research results require completed tree: ' + str(error), evidence_paths=[])
@@ -332,6 +333,9 @@ def advance_post_schedule_stage(
     next_stage = ("candidate_gate" if outcome["counts"]["hard_pass"] else "research_record_sync") if stage_name == "repair" else ""
     if stage_name == "repair":
         _write_qualified_candidates(root, outcome["rows"])
+    if verified_tree is not None:
+        from wqb.tree_runtime import scout_feedback
+        artifacts['research_feedback'] = scout_feedback(verified_tree, outcome)
     summary_path = stage_dir / f"{stage_name}_summary.json"
     summary_path.write_text(
         json.dumps(

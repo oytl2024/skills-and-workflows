@@ -261,6 +261,73 @@ class TreeRuntimeTests(unittest.TestCase):
                           for row in config['scheduled_hypotheses']},
                          set(self.fixture.identities('fallback').values()))
 
+    def _feedback_stage(self, *, signal=True, pending=False):
+        from wqb.workflow_stage_adapters import advance_post_schedule_stage
+
+        def source(config, metadata):
+            result = self.source(config, metadata)
+            rows = []
+            for candidate in config['scheduled_hypotheses']:
+                from wqb.cli import simulation_identity_hash
+                digest = simulation_identity_hash(candidate['bound_expression'], candidate['settings'])
+                node, arm = next((n, a) for n in ('root', 'right')
+                                 for a, key in self.fixture.identities(n).items() if key == digest)
+                strong = signal and node == 'root' and arm == 'treatment'
+                rows.append(self.fixture.checked(node, arm, sharpe=1.0 if strong else .2,
+                    fitness=.5 if node == 'right' else .3, failed=['LOW_SHARPE'],
+                    pending=['SELF_CORRELATION'] if pending else []))
+            Path(result['run_dir'], 'all_alphas.jsonl').write_text(
+                ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf8')
+            return result
+
+        with patch('wqb.tree_runtime._decision_for_source', return_value=None):
+            for i in range(3):
+                step = subject.continue_tree(self.run, self.config, f'2026-10-23T00:00:0{i}Z',
+                    enable_live_api=True, source_batch_runner=source)
+                if step.get('tree_complete'):
+                    break
+            self.assertTrue(step.get('tree_complete'), step.get('next_action'))
+        from wqb.benchmark_rules import default_benchmark_rules
+        with (patch('wqb.research_seed_stage.preplanned_research_enabled', return_value=True),
+              patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules())):
+            return advance_post_schedule_stage(self.run, 'scout_seed')
+
+    def test_finished_scout_exposes_only_a_review_question(self):
+        stage = self._feedback_stage()
+        self.assertEqual(stage['status'], 'completed')
+        feedback = stage['research_feedback']
+        self.assertEqual(feedback['decision'], 'review_tradeoff')
+        self.assertEqual(feedback['node_id'], 'right')
+        self.assertEqual(feedback['treatment']['failed'], ['LOW_SHARPE'])
+        self.assertEqual(feedback['baseline']['identity'], self.fixture.identities('right')['baseline'])
+        self.assertFalse(feedback['dispatch_allowed'])
+        self.assertLessEqual(len(json.dumps(feedback).encode()), 2048)
+        saved = json.loads((self.run / 'stages/scout_seed/scout_seed_summary.json').read_text())
+        self.assertEqual(saved['artifact_summary']['research_feedback'], feedback)
+
+    def test_weak_only_scout_is_evidence_not_a_retry(self):
+        feedback = self._feedback_stage(signal=False)['research_feedback']
+        self.assertEqual(feedback['decision'], 'weak_pair')
+        self.assertFalse(feedback['dispatch_allowed'])
+
+    def test_deferred_checks_do_not_prompt_review(self):
+        feedback = self._feedback_stage(pending=True)['research_feedback']
+        self.assertEqual(feedback['decision'], 'keep_workflow')
+
+    def test_review_rechecks_owner_and_source_on_restart(self):
+        from wqb.workflow_stage_adapters import advance_post_schedule_stage
+        from wqb.benchmark_rules import default_benchmark_rules
+        first = self._feedback_stage()
+        with (patch('wqb.research_seed_stage.preplanned_research_enabled', return_value=True),
+              patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules())):
+            replay = advance_post_schedule_stage(self.run, 'scout_seed')
+            self.assertEqual(first['research_feedback'], replay['research_feedback'])
+            source = next(self.run.parent.glob('source-*/all_alphas.jsonl'))
+            source.write_bytes(source.read_bytes() + b' ')
+            blocked = advance_post_schedule_stage(self.run, 'scout_seed')
+            self.assertEqual(blocked['status'], 'paused')
+            self.assertNotIn('research_feedback', blocked)
+
     def test_two_levels_publish_all_measured_rows_only_after_tree_finishes(self):
         from wqb.cli import simulation_identity_hash
         def complete_source(config, metadata):

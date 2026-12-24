@@ -149,6 +149,63 @@ def verify_tree_results(run: Path) -> dict:
     return tree
 
 
+def scout_feedback(tree: dict, outcome: dict) -> dict:
+    """Project one verified terminal comparison as data. Never authorize a model or simulation."""
+    from wqb.seed_policy import DEFAULT_SEED_POLICY, REQUIRED_METRICS, _check_names, _research_errors
+
+    base = dict(schema_version=1, tree_digest=tree['tree_digest'], decision_id=tree['decision_id'],
+                dispatch_allowed=False)
+    if tree['status'] != 'finished' or tree['waits'] or outcome['outcome'] != 'no_signal':
+        return dict(base, decision='keep_workflow')
+    rows = outcome['rows']
+    if not rows or any(_research_errors(row) for row in rows):
+        return dict(base, decision='inconclusive')
+    if any(row['pending'] or row['hard_pass'] or row['benchmark_label'] != 'weak_discard'
+           or row['metrics']['sharpe'] > DEFAULT_SEED_POLICY['sharpe_floor'] for row in rows):
+        return dict(base, decision='keep_workflow')
+    if set(tree['routes']) != set(tree['comparisons']):
+        return dict(base, decision='inconclusive')
+    by_identity = {row['expression_hash']: row for row in rows}
+    if len(by_identity) != len(rows):
+        return dict(base, decision='inconclusive')
+    weak = None
+    review = None
+    for key, route in sorted(tree['routes'].items()):
+        pair = tree['comparisons'][key]
+        if pair['outcome'] not in ('accepted', 'rejected'):
+            return dict(base, decision='inconclusive')
+        if route['status'] != 'finished':
+            continue
+        parent, child = pair['baseline'], pair['measured_child']
+        for row in (parent, child):
+            measured = by_identity.get(row['expression_hash'])
+            if not measured or any(measured.get(k) != row.get(k) for k in (
+                    'alpha_id', 'expression', 'settings', 'measurement_period', 'metrics', 'failed', 'pending')):
+                return dict(base, decision='inconclusive')
+        states = route['arm_states']
+        tradeoff = (states == dict(baseline='positive', treatment='no_signal')
+                    and pair['policy']['target_metric'] == 'fitness'
+                    and pair['metric_changes']['fitness']['delta'] > 0
+                    and pair['metric_changes']['sharpe']['delta'] < 0
+                    and child['metrics']['returns'] > 0)
+        if not tradeoff and states != dict(baseline='no_signal', treatment='no_signal'):
+            continue
+        item = dict(base, node_id=key, decision='review_tradeoff' if tradeoff else 'weak_pair',
+                    target=pair['policy']['target_metric'], reasons=pair['reasons'])
+        for arm, row in [('baseline', parent), ('treatment', child)]:
+            item[arm] = dict(identity=row['expression_hash'], signal=states[arm],
+                expression=row['expression'][:120], truncated=len(row['expression']) > 120,
+                metrics={k: row['metrics'][k] for k in REQUIRED_METRICS},
+                failed=sorted(_check_names(row['failed'], 'FAIL'))[:4])
+        if len(json.dumps(item).encode()) > 2048:
+            continue
+        if tradeoff:
+            review = item
+        else:
+            weak = item
+    return review or weak or dict(base, decision='no_review')
+
+
 def _correction_inputs(plan: dict, rejections: dict) -> list[dict]:
     """Input: verified plan/rejection map. Output: exact frozen experiments for correction."""
     from wqb.cli import simulation_identity_hash
