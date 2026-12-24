@@ -68,7 +68,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                                        'excluded_selections') if key in brief}
     objective = brief.get('objective', {})
     data['objective'] = {key: objective[key] for key in ('option_id', 'primary_incentive', 'title',
-                                                        'platform_correction') if key in objective}
+                                                        'platform_correction', 'scout_review') if key in objective}
     # Target the displayed sample, not the permitted exploration space.
     focus = task.get('identity', {}).get('config', {}).get('planning_field_focus')
     fields, cards, operators = [], [], []
@@ -87,12 +87,17 @@ def planning_context(task: dict, query) -> tuple[str, list]:
 
     # Reserve validation capacity; a small user budget never silently grows.
     available = max(0, brief['tool_limits']['max_queries'] - 1)
-    field_args = {'limit': FIELD_PAGE}
+    review = 'scout_review' in data['objective']
+    if review:
+        data['review_budget'] = 'One optional scoped MCP lookup. Reserve the final call for worker validation.'
+        # Two small preloads leave one exploration query and the final validation.
+        available = min(available, 2)
+    field_args = {'limit': 3 if review else FIELD_PAGE}
     if focus is not None and all(len(part) <= 240 for part in focus):
         # A focused pair may be absent from the default first page. Ask for the
         # dataset and search term in the same budgeted call; still match exactly.
         field_args.update(dataset_id=focus[0], search=focus[1])
-    for op, args in [('get_datafields', field_args), ('get_operators', {'limit': OPERATOR_PAGE}),
+    for op, args in [('get_datafields', field_args), ('get_operators', {'limit': 8 if review else OPERATOR_PAGE}),
                      ('skill', {'path': 'skills/brain-research/references/research-method.md', 'length': SKILL_CHARS})][:available]:
         try:
             page = query(op, args)

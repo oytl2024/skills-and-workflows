@@ -33,7 +33,7 @@ CONFIG_KEYS = ('planning_field_focus', 'instrument_type', 'region', 'delay', 'un
     'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',
     'retrieval_max_validations', 'retrieval_max_returned_bytes', 'expression_tool_version', 'independent_tasks_version',
-    'live_mcp_version', 'correction_excluded_identities', 'retrieval_correction_owner')
+    'live_mcp_version', 'correction_excluded_identities', 'retrieval_correction_owner', 'retrieval_review_owner')
 TOOL_CONTRACTS = {
     'compile': dict(arguments=dict(expression='structural AST object, not a formula string'),
         purpose='Build/type-check a scoped expression and return its receipt/diagnostics. '
@@ -140,6 +140,10 @@ def authenticated_design_task(directory: Path) -> dict:
     if task['status'] != 'running':
         raise ValueError('query requires the owning running design task')
     identity = task['identity']
+    review = identity['config'].get('retrieval_review_owner')
+    if review is not None:
+        from wqb.scout_review import verify_review_owner
+        verify_review_owner(directory, review, identity)
     correction_owner = identity['config'].get('retrieval_correction_owner')
     if correction_owner is not None:
         _check_correction_owner(directory, correction_owner)
@@ -339,8 +343,10 @@ def _check_shared_roots(task: dict, tree: dict) -> None:
     """Read-only early feedback for new task roots. Submission still reserves atomically."""
     from wqb.research_tasks import task_for_root
     from wqb.research_group import _read
-    owner = task['identity']['config'].get('retrieval_owner')
-    if not owner or task.get('status') not in ('running', 'outcome_received'):
+    config = task['identity']['config']
+    owner = config.get('retrieval_owner') or config.get('retrieval_review_owner')
+    if not owner or (not config.get('retrieval_review_owner')
+                     and task.get('status') not in ('running', 'outcome_received')):
         return
     workspace = task_for_root(Path(owner['runs_root']))
     if not workspace:
@@ -407,7 +413,7 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
                      if key not in ('selection', 'history_selection')}
     brief['output_schema']['properties'].pop('history_selection')
     brief['output_schema']['required'].remove('history_selection')
-    tree, _, receipts, _ = _compiled_graph(actual_answer, resources, identity['scope'], brief)
+    tree, tree_resources, receipts, _ = _compiled_graph(actual_answer, resources, identity['scope'], brief)
     _check_correction_identities(identity['config'], receipts)
     used = {(b['dataset_id'], b['field_id']) for item in receipts
             for b in item['compiled']['experiment']['context_bindings'].values()}
@@ -416,12 +422,21 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     if used != set(selection):
         raise ValueError('final selection must contain exactly the fields used by the tree')
     _validate_generation(task)
+    review = identity['config'].get('retrieval_review_owner')
+    if review:
+        if (len(receipts) != 1 or len(tree['nodes']) != 1 or len(tree['roots']) != 1
+                or tree['nodes'][0]['reverse'] or resources['settings'] != review['settings']):
+            raise ValueError('review requires one root pair with unchanged settings')
+        ids = set(tree['nodes'][0]['expected_simulation_identities'].values())
+        from wqb.cli import run_root_expression_hashes
+        if len(ids) != 2 or ids & run_root_expression_hashes(Path(review['runs_root'])):
+            raise ValueError('review requires two novel identities')
     _check_shared_roots(task, tree)
     if draft:
         return dict(valid=True, validated_kind='tree', expressions=[], annotation_context=base_annotation,
                     diagnostics=[], authority='offline_only')
     return dict(resources=resources, answer=actual_answer, repair_search_policy=repair,
-                selected_context=selected_context)
+                selected_context=selected_context, **(dict(review_tree=tree, review_resources=tree_resources) if review else {}))
 
 
 def _operator_names(value) -> set:

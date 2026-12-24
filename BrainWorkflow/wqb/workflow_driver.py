@@ -291,6 +291,10 @@ def run_workflow_driver(
                 reason = ('research_simulation_budget_exhausted'
                           if runtime_status == 'blocked' and str(error) == 'simulation attempt budget exhausted' else str(error))
                 break
+            from wqb.scout_review import review_unresolved
+            if review_unresolved(run):
+                runtime_status, reason = 'paused', 'scout_review_reconciliation_required'
+                break
             result = _repair_cooldown_result(run, result, now_func())
             if result.get('next_action') == 'task-simulation-budget-exhausted':
                 runtime_status, reason = 'blocked', 'task-simulation-budget-exhausted'

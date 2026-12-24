@@ -94,15 +94,15 @@ def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, 
             if isinstance(error, subprocess.TimeoutExpired):
                 raise subprocess.TimeoutExpired('Codex planning', error.timeout) from None
             raise
+        usage = _planning_usage(result.stdout)
+        if usage is not None:
+            attempt_usage.update(status='measured', usage=usage)
+            _write(usage_path, dict(schema_version=1, attempts=attempts))
         if result.returncode:
             _write(output.parent / 'planning_fault.json', dict(exception_type='WorkerExit',
                 exit_code=result.returncode, attempt=attempt + 1, deadline_seconds=CODEX_TIMEOUT_SECONDS,
                 outcome='unknown'))
             raise RuntimeError(f'Codex worker exited {result.returncode}')
-        usage = _planning_usage(result.stdout)
-        if usage is not None:
-            attempt_usage.update(status='measured', usage=usage)
-            _write(usage_path, dict(schema_version=1, attempts=attempts))
         check_cancelled()
         try:
             answer = json.loads(output.read_text(encoding='utf-8'))

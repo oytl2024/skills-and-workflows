@@ -62,3 +62,26 @@ Start resource limits win. This is a snapshot, not a quota reservation.
 new tree or automatic submission in this version. A future consumer must
 recheck all live limits, authenticate its own task phase, durably record
 unknown before any launch and freeze a new independent Scout pair.
+
+## Version 2: plan and seal only
+
+Set `scout_review_version=2` at the original Start to allow the exclusive
+claim winner to run one review design. Omission disables review and version
+1 stays claim-only. The original Start remains completed. A verified
+terminal tradeoff, exhausted deterministic work, two available simulation
+slots and the time and resource limits above are required. Version 2 skips
+planning if Start cannot support four queries and 16 KiB. Two brief reads
+leave one optional tool query and one reserved final validation.
+
+Inspect the winning lane's `scout_review/outcome.json` and nested usage
+receipts. A sealed `scout_review/package.json` binds the verified feedback
+via the claim digest, design state, tool counts and one new Scout pair.
+Missing usage remains unknown. A blocked design consumes the slot.
+An unresolved launch or damaged seal holds retirement for reconciliation.
+Never replay a claim. The seal grants no simulation authority and leaves
+the published tree and results unchanged.
+
+Platform qualification and independent confirmation start untested.
+Any improvement on the feedback window is exploratory even if all platform
+checks pass. Independent confirmation requires a separately frozen,
+previously unseen window. This version runs neither evaluation.

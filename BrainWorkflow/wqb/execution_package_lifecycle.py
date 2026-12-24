@@ -160,6 +160,9 @@ def retire_execution_package(run: Path, now: str, *, worker_owner_id: str = '') 
     from wqb.console_api import _lane
 
     run = _root(run)
+    from wqb.scout_review import review_unresolved
+    if review_unresolved(run):
+        return dict(status='deferred', reason='scout_review_reconciliation_required', run_id=run.name)
     lock_root = _safe(run, 'runtime')
     acquired = None
     if worker_owner_id:

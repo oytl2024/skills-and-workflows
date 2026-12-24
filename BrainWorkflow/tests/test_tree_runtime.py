@@ -299,7 +299,7 @@ class TreeRuntimeTests(unittest.TestCase):
               patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules())):
             return advance_post_schedule_stage(self.run, 'scout_seed')
 
-    def _task_lane(self, cap=8, sibling=False):
+    def _task_lane(self, cap=8, sibling=False, version=1):
         from wqb.research_tasks import create_task, update_task
         from wqb.research_group import create_group, resume_group
         from wqb.daily_simulation_budget import ensure_daily_policy
@@ -316,7 +316,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 plans.append(dict(run_id='peer', plan_digest='b'*64))
             self.group = create_group(runs, plans,
                 dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=1),
-                task_simulation_cap=cap, scout_review_version=1)
+                task_simulation_cap=cap, scout_review_version=version)
             update_task(root, task['task_id'], status='running', group_dir=self.group['group_dir'])
             return runs / 'lane'
 
@@ -336,9 +336,137 @@ class TreeRuntimeTests(unittest.TestCase):
         _write_request(lane.parent, dict(group_dir=group['group_dir'], request_id='synthetic',
             status='completed', group_dispatch=dict(status='acknowledged', request_revision=active['request_revision']),
             preplanned_config=dict(
-                selected_scope=self.fixture.scope, task_simulation_cap=cap, scout_review_version=1,
-                ai_executor='codex', retrieval_max_queries=2)))
+                selected_scope=self.fixture.scope, task_simulation_cap=cap, scout_review_version=version,
+                ai_executor='codex', retrieval_max_queries=4 if version == 2 else 2,
+                expression_tool_version=1, live_mcp_version=1, direct_knowledge_version=1,
+                independent_tasks_version=1, neutralization='NONE')))
         return lane.parent / 'scout_review_claim.json'
+
+    def _review(self, mode='valid'):
+        import subprocess
+        from tests.test_expression_planning import design
+        from tests.test_model_schema_transport import wire_answer
+        from wqb import codex_ai_worker, retrieval_research_planning as planning
+
+        self._task_lane(version=2)
+        directory = self.run / 'scout_review'
+        page = dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1)
+        ops = [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)')]
+        client = Mock()
+        client.get_json.side_effect = [page, ops, page]
+        calls = []
+
+        def execute(argv, *args):
+            calls.append(argv)
+            self.assertIn('review_tradeoff', argv[-1])
+            if mode == 'stop':
+                from wqb.research_group import read_group, stop_group
+                group = Path(self.group['group_dir'])
+                stop_group(group, read_group(group)['request_revision'])
+            if mode == 'tamper':
+                source = next(self.run.parent.glob('source-*/all_alphas.jsonl'))
+                source.write_bytes(source.read_bytes() + b' ')
+            if mode == 'unknown':
+                raise TimeoutError('unknown')
+            planning.query_design_task(directory, 'get_datafields', dict(search='signal', limit=1), origin='mcp')
+            answer = dict(summary='Test an alternative feature.', designs=[design()], selection=[],
+                history_selection=[], data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(
+                    node_id='r', parent_id=None, parent_arm_id=None, design_index=0,
+                    targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
+            if mode == 'duplicate':
+                from wqb.research_tasks import canonical_runs_root
+                from wqb.cli import simulation_identity_hash
+                from wqb.runtime_control import _write
+                ledger = canonical_runs_root(self.run.parent) / 'research_groups/simulation_reservations.json'
+                key = simulation_identity_hash('rank(signal)', self.fixture.checked()['settings'])
+                _write(ledger, {**json.loads(ledger.read_text()), key: dict(group_id='peer', submission_status='unknown')})
+            if mode == 'invalid':
+                answer['designs'] = []
+            schema = planning.read_design_task(directory)['brief']['output_schema']
+            output = Path(argv[argv.index('--output-last-message') + 1])
+            output.write_text(json.dumps(wire_answer(schema, answer)), encoding='utf8')
+            usage = dict(input_tokens=100, cached_input_tokens=60, output_tokens=20)
+            return subprocess.CompletedProcess(argv, 7 if mode == 'exit' else 0,
+                json.dumps(dict(type='turn.completed', usage=usage)), '')
+
+        def transport(argv, *args):
+            if '--output-last-message' in argv:
+                return execute(argv, *args)
+            self.assertTrue(argv[-2].endswith('input.json'))
+            self.assertTrue(argv[-1].endswith('output.json'))
+            codex_ai_worker.run_worker(Path(argv[-2]), Path(argv[-1]))
+            return subprocess.CompletedProcess(argv, 0, '', '')
+
+        with (patch('wqb.client.WQBClient', return_value=client),
+              patch('wqb.ai_checkpoints._run_cancellable', side_effect=transport),
+              patch.object(codex_ai_worker.shutil, 'which', return_value='codex')):
+            stage = self._feedback_stage()
+        self.assertEqual(len(calls), 1, stage.get('scout_review'))
+        self.assertEqual(len(subject.checked_research_rows(self.run)), 3)
+        if mode not in ('stop', 'tamper'):
+            subject.verify_tree_results(self.run)
+        return stage, directory
+
+    def test_review_worker_seals_separate_pair(self):
+        stage, directory = self._review()
+        self.assertEqual(stage['scout_review'], 'sealed')
+        package = json.loads((directory / 'package.json').read_text())
+        self.assertEqual(len(set(package['identities'])), 2)
+        self.assertEqual(package['independent_confirmation'], 'untested')
+        self.assertFalse(package['dispatch_allowed'])
+        self.assertEqual(package['usage']['measured_input_plus_output_tokens'], 120)
+        self.assertEqual(package['tools']['queries'], 4)
+        self.assertEqual(package['tools']['charged_queries_by_origin'], {
+            'worker_preload': {'get_datafields': 1, 'get_operators': 1},
+            'mcp': {'get_datafields': 1}, 'worker_final_validation': {'validate': 1}})
+        self.assertLessEqual(package['tools']['returned_bytes'], 16384)
+        self.assertEqual(package['tools']['validations'], 1)
+        from wqb.scout_review import claim_review
+        self.assertEqual(claim_review(self.run), 'already_claimed')
+
+        from wqb.scout_review import review_unresolved
+        self.assertFalse(review_unresolved(self.run))
+        (directory / 'package.json').write_text('{}')
+        self.assertTrue(review_unresolved(self.run))
+
+    def test_review_shared_unknown_never_seals_half_a_pair(self):
+        stage, directory = self._review('duplicate')
+        self.assertEqual(stage['scout_review'], 'blocked')
+        self.assertFalse((directory / 'package.json').exists())
+
+    def test_failed_worker_still_accounts_for_measured_turn(self):
+        stage, directory = self._review('exit')
+        self.assertEqual(stage['scout_review'], 'unknown')
+        receipt = json.loads((directory / 'outcome.json').read_text())
+        self.assertEqual(receipt['usage']['measured_input_plus_output_tokens'], 120)
+
+    def test_review_unknown_is_not_replayed_or_retired(self):
+        from wqb.scout_review import claim_review, review_unresolved
+        from wqb.execution_package_lifecycle import retire_execution_package
+        stage, directory = self._review('unknown')
+        self.assertEqual(stage['scout_review'], 'unknown')
+        self.assertTrue(review_unresolved(self.run))
+        self.assertFalse((directory / 'package.json').exists())
+        self.assertEqual(claim_review(self.run), 'already_claimed')
+        self.assertEqual(retire_execution_package(self.run, '2026-10-23T00:00:03Z')['status'], 'deferred')
+        self.assertEqual(json.loads((directory / 'outcome.json').read_text())['usage']['uncertain_attempts'], 1)
+
+    def test_invalid_review_is_counted_without_another_draft(self):
+        stage, directory = self._review('invalid')
+        self.assertEqual(stage['scout_review'], 'blocked')
+        self.assertFalse((directory / 'package.json').exists())
+        receipt = json.loads((directory / 'outcome.json').read_text())
+        self.assertEqual(receipt['usage']['measured_input_plus_output_tokens'], 120)
+
+    def test_stop_during_review_cannot_seal(self):
+        stage, directory = self._review('stop')
+        self.assertEqual(stage['scout_review'], 'unknown')
+        self.assertFalse((directory / 'package.json').exists())
+
+    def test_review_source_tamper_prevents_seal(self):
+        stage, directory = self._review('tamper')
+        self.assertEqual(stage['scout_review'], 'unknown')
+        self.assertFalse((directory / 'package.json').exists())
 
     def test_task_claim_is_once_and_never_dispatches(self):
         path = self._task_lane()

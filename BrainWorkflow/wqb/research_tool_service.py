@@ -191,6 +191,11 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
                     if not isinstance(origin, str) or origin not in ORIGINS:
                         raise ValueError('invalid local tool origin')
                     operation = request['operation'] if isinstance(request['operation'], str) else ''
+                    if (config.get('retrieval_review_owner') and origin != 'worker_final_validation'
+                            and (budget.queries >= budget.limits['max_queries'] - 1
+                                 or (operation in ('validate', 'compile')
+                                     and budget.validations >= budget.limits['max_validations'] - 1))):
+                        raise ValueError('review reserves final validation')
                     progress = dict(input_sha256=token, stage='validating' if operation in ('validate', 'compile') else 'retrieving',
                         operation=operation if operation in OPERATIONS else '',
                         activity_at=datetime.now(timezone.utc).isoformat(), **budget.snapshot(), **telemetry())

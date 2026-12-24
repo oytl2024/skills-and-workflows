@@ -93,9 +93,9 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_si
             or any(type(authority[k]) is not int or authority[k] <= 0
                    for k in ('max_runtime_seconds', 'max_recoveries'))):
         raise ValueError('explicit bounded group authority required')
-    if (type(scout_review_version) is not int or scout_review_version not in (0, 1)
+    if (type(scout_review_version) is not int or scout_review_version not in (0, 1, 2)
             or (scout_review_version and task_simulation_cap is None)):
-        raise ValueError('Scout review requires version 1 and a task cap')
+        raise ValueError('Scout review requires version 1 or 2 and a task cap')
     lanes = []
     for plan in plans:
         if (not isinstance(plan, dict) or not SAFE_ID.fullmatch(str(plan.get('run_id', '')))
