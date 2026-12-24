@@ -34,10 +34,10 @@ def _verified_lane(lane: Path) -> tuple:
 
 
 def claim_review(run: Path) -> str:
-    """Exclusively claim evidence. Only new v2 owners may enter bounded planning."""
+    """Exclusively claim evidence. Only new v2/v3 owners may enter bounded planning."""
     run = Path(run).absolute()
     group = group_for_run(run)
-    if not group or group.get('scout_review_version') not in (1, 2):
+    if not group or group.get('scout_review_version') not in (1, 2, 3):
         return 'disabled'
     receipt = _safe(run.parent, 'scout_review_claim.json')
     if receipt.exists():
@@ -61,7 +61,15 @@ def claim_review(run: Path) -> str:
         if type(cap) is not int or cap < 1:
             return 'insufficient_authority'
         limits[key] = min(limits[key], cap)
-    planning = group['scout_review_version'] == 2
+    if group['scout_review_version'] == 3:
+        import os
+        import time
+        from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV
+        if (os.environ.get(CONTROL_ENV) != str(run) or config.get('source_submit_mode', 'multi') != 'multi'
+                or not float(os.environ.get(DEADLINE_ENV, 0)) >= time.monotonic() + limits['planning_seconds']
+                + limits['execution_seconds']):
+            return 'insufficient_authority'
+    planning = group['scout_review_version'] >= 2
     if planning and (limits['resource_queries'] < 4 or limits['returned_bytes'] < 16384):
         return 'insufficient_authority'
     expected = {}
@@ -118,6 +126,8 @@ def claim_review(run: Path) -> str:
             budget=budget, claimed_at=now.isoformat())
         if planning:
             record['phase'] = 'review_design_v2'
+            if group['scout_review_version'] == 3:
+                record['execution_version'] = 3
         for member in group['lanes']:
             _boundary(run.parent / member['run_id'])
         # Exclusive creation also burns the slot on a crash or partial write.
@@ -128,7 +138,7 @@ def claim_review(run: Path) -> str:
     return 'claimed'
 
 
-def verify_review_owner(directory: Path, owner: dict, identity=None) -> None:
+def verify_review_owner(directory: Path, owner: dict, identity=None, *, sealed=False) -> None:
     """Authenticate the completed Start phase without granting a second launch."""
     run = directory.parent
     claim = _read(_safe(run.parent, 'scout_review_claim.json'))
@@ -139,12 +149,13 @@ def verify_review_owner(directory: Path, owner: dict, identity=None) -> None:
             or claim.get('phase') != 'review_design_v2' or _digest(claim) != owner['claim_sha256']
             or claim['run_id'] != run.name or claim['task_id'] != task['task_id']
             or task['status'] != 'running' or task.get('group_dir') != group['group_dir']
-            or group.get('scout_review_version') != 2 or group['manifest_sha256'] != claim['manifest_sha256']
+            or group.get('scout_review_version') not in (2, 3) or group['manifest_sha256'] != claim['manifest_sha256']
             or group['request_revision'] != claim['group_revision']
             or start.get('status') != 'completed' or start['request_id'] != claim['request_id']
             or start['group_dispatch']['status'] != 'acknowledged'
             or _digest(start['preplanned_config']) != claim['config_sha256']
-            or owner['settings'] != claim['settings'] or (_safe(directory, 'outcome.json')).exists()):
+            or owner['settings'] != claim['settings'] or (group['scout_review_version'] == 3) != (claim.get('execution_version') == 3)
+            or _safe(directory, 'outcome.json').exists() != sealed):
         raise ValueError('review owner changed')
     elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(claim['claimed_at'])).total_seconds()
     if not 0 <= elapsed < claim['limits']['planning_seconds']:
@@ -228,6 +239,9 @@ def _plan(run, claim, config):
         _write(directory / 'package.json', record)
     _write(directory / 'outcome.json', dict(status=status, record_sha256=_digest(record),
            claim_sha256=owner['claim_sha256'], usage=usage, error_type=detail.get('error_type')))
+    if status == 'sealed' and claim.get('execution_version') == 3:
+        from wqb.scout_execution import execute_review
+        return execute_review(run, owner, record, config)
     return status
 
 
@@ -238,7 +252,7 @@ def review_unresolved(run: Path) -> bool:
         return False
     try:
         group = group_for_run(run)
-        if not group or group.get('scout_review_version') != 2:
+        if not group or group.get('scout_review_version') not in (2, 3):
             return False
         claim = _read(_safe(run.parent, path.name))
         if claim['group_id'] != group['group_id'] or claim['manifest_sha256'] != group['manifest_sha256']:
@@ -257,6 +271,9 @@ def review_unresolved(run: Path) -> bool:
         if outcome['status'] != 'sealed':
             return True
         package = _read(_safe(directory, 'package.json'))
+        if group['scout_review_version'] == 3:
+            from wqb.scout_execution import verified_results
+            verified_results(directory.parent, package, claim)
         return (package['claim_sha256'] != _digest(claim) or _digest(package) != outcome['record_sha256']
                 or task['status'] != 'completed' or package['task_sha256'] != task['state_sha256'])
     except (OSError, ValueError, TypeError, KeyError):

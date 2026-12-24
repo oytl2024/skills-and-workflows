@@ -277,6 +277,17 @@ def render_report(task: dict) -> str:
                             children=[{key: child[key] for key in POINT_KEYS if key in child} for child in attempt.get('children', [])]))
             except (ValueError, TypeError, KeyError):
                 errors.append(dict(code='unreadable_runtime_record', path=str(path.relative_to(root))))
+    for lane in lanes:
+        if (lane / 'scout_review/execution.json').exists():
+            from wqb.scout_execution import review_view
+            try:
+                view = review_view(lane)
+                for row in view.pop('rows'):
+                    points.append(dict(source=dict(path=lane.name + '/scout_review/results.json'),
+                                       **{key: row[key] for key in POINT_KEYS if key in row}))
+                routing.append(dict(lane=lane.name, scout_review=view))
+            except (OSError, ValueError, TypeError, KeyError):
+                errors.append(dict(code='unverified_scout_review', lane=lane.name))
     metadata = {key: task[key] for key in ('task_id', 'selection', 'status', 'reason', 'created_at', 'ended_at')}
     checked_identities = {(point['alpha_id'], point['expression_hash']) for point in points
         if point.get('status') == 'CHECKED' and isinstance(point.get('alpha_id'), str) and point['alpha_id'].strip()

@@ -584,8 +584,8 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
             identity['task_simulation_cap'] = task_cap
         from wqb.live_research_resources import live_mode
         review = config.get('scout_review_version', 0)
-        if type(review) is not int or review not in (0, 1, 2):
-            raise ValueError('scout_review_version requires integer 0, 1 or 2')
+        if type(review) is not int or review not in (0, 1, 2, 3):
+            raise ValueError('scout_review_version requires integer 0, 1, 2 or 3')
         if review:
             if not (retrieval and generic and live_mode(config) and task_cap and config.get('retrieval_owner')):
                 raise ValueError('Scout review requires capped, owned live expression planning')

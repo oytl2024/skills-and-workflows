@@ -85,6 +85,7 @@ class WQBClient:
         self.base_backoff_seconds = base_backoff_seconds
         self.session = session or requests.Session()
         self.session.headers.update(DEFAULT_HEADERS)
+        self.before_simulation_reservation = None
         self.authenticated = False
         self.metrics_run_dir = metrics_run_dir
 
@@ -193,6 +194,8 @@ class WQBClient:
             record_account_progress)
         run = Path(os.environ[CONTROL_ENV]) if managed else None
         shared_source = account_cooldown_source(run) if run else None
+        if simulation_submit and self.before_simulation_reservation is not None and not shared_source:
+            raise ValueError('guarded simulation requires grouped accounting')
         if shared_source:
             check_submission_allowed()
             check_account_cooldown(shared_source, submission=simulation_submit)
@@ -223,6 +226,8 @@ class WQBClient:
                     if source:
                         check_source_retry_authorization(Path(source))
                     if shared_source:
+                        if self.before_simulation_reservation is not None:
+                            self.before_simulation_reservation(run, kwargs.get('json'))
                         identities = reserve_payloads(run, kwargs.get('json'))
                         try:
                             check_submission_allowed(len(identities))

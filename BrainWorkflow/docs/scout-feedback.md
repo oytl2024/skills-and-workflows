@@ -85,3 +85,30 @@ Platform qualification and independent confirmation start untested.
 Any improvement on the feedback window is exploratory even if all platform
 checks pass. Independent confirmation requires a separately frozen,
 previously unseen window. This version runs neither evaluation.
+
+## Version 3: one grouped pair
+
+Only an original capped Start with `scout_review_version=3` can execute.
+Use the managed group worker with multi submission enabled. A v2 seal
+cannot be promoted. The package alone grants no dispatch authority.
+The exclusive claim winner rechecks the sealed plan and feedback under
+the client's existing grouped POST fence. Shared identity reservation
+and charging both arms precede a single multisimulation request. There
+is no serial fallback, correction, automatic retry or Alpha submission.
+
+Execution gets at most 120 seconds from handoff, clipped to the existing
+worker deadline. Dispatch must also pass the original planning freshness
+check. The deadline bounds admission and cooperative polling, not remote
+completion. An interrupt, ambiguous submission, incomplete result or
+pending check holds retirement. Inspect the execution marker, shared
+reservations and any progress URL for read-only reconciliation. Never
+delete the marker or replay to fill a missing arm. This version does not
+resume polling after restart or automatically clear unresolved receipts.
+
+The winning lane keeps separate `scout_review/results.json` and
+`checked.json` records. The task report verifies the seal, original
+observations, shared receipts and frozen comparison before showing the
+additional observations, cumulative hard passes and a read-only Seed
+projection. These do not enqueue Repair, alter the original import or
+confer final submission eligibility. A same-window objective improvement
+is exploratory. Independent confirmation remains untested.

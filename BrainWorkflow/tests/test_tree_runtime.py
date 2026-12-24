@@ -337,18 +337,18 @@ class TreeRuntimeTests(unittest.TestCase):
             status='completed', group_dispatch=dict(status='acknowledged', request_revision=active['request_revision']),
             preplanned_config=dict(
                 selected_scope=self.fixture.scope, task_simulation_cap=cap, scout_review_version=version,
-                ai_executor='codex', retrieval_max_queries=4 if version == 2 else 2,
+                ai_executor='codex', retrieval_max_queries=4 if version >= 2 else 2,
                 expression_tool_version=1, live_mcp_version=1, direct_knowledge_version=1,
                 independent_tasks_version=1, neutralization='NONE')))
         return lane.parent / 'scout_review_claim.json'
 
-    def _review(self, mode='valid'):
+    def _review(self, mode='valid', version=2):
         import subprocess
         from tests.test_expression_planning import design
         from tests.test_model_schema_transport import wire_answer
         from wqb import codex_ai_worker, retrieval_research_planning as planning
 
-        self._task_lane(version=2)
+        self._task_lane(version=version)
         directory = self.run / 'scout_review'
         page = dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1)
         ops = [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)')]
@@ -403,9 +403,114 @@ class TreeRuntimeTests(unittest.TestCase):
             stage = self._feedback_stage()
         self.assertEqual(len(calls), 1, stage.get('scout_review'))
         self.assertEqual(len(subject.checked_research_rows(self.run)), 3)
-        if mode not in ('stop', 'tamper'):
+        if mode not in ('stop', 'tamper') and not getattr(self, 'stopped_at_post', False):
             subject.verify_tree_results(self.run)
         return stage, directory
+
+    def _live_review(self, case='ok'):
+        import os
+        import time
+        from wqb.client import WQBClient
+        from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV
+        from wqb.scout_review import review_unresolved, claim_review
+        from wqb.daily_simulation_budget import read_daily_budget
+        client = WQBClient()
+        client.authenticated = True
+        posted = []
+
+        def dispatch(method, url, **kw):
+            if method == 'POST':
+                posted.append(kw['json'])
+                if case == 'unknown':
+                    import requests
+                    raise requests.Timeout()
+                return Mock(status_code=201, headers={'Location': 'https://api.worldquantbrain.com/simulations/pair'})
+            response = Mock(status_code=200, headers={})
+            if '/simulations/' in url:
+                response.json.return_value = dict(status='COMPLETE', alpha=['a'] if case == 'partial' else ['a', 'b'])
+            else:
+                i = int(url.endswith('/b'))
+                payload = posted[0][i]
+                response.json.return_value = dict(id='ab'[i], regular=dict(code=payload['regular']),
+                    settings={} if case == 'mismatch' else payload['settings'])
+            return response
+
+        def summary(client, alpha_id, **kwargs):
+            i = int(alpha_id == 'b')
+            return Mock(hard_pass=True, pending=[], failed=[], warnings=[], metrics=dict(
+                sharpe=1.4+i, fitness=1.1+i, turnover=.2, returns=.15,
+                startDate='2020-01-01', endDate='2025-12-31'))
+
+        original = self._task_lane
+
+        def lane(**kwargs):
+            result = original(**kwargs)
+            os.environ[CONTROL_ENV] = str(self.run)
+            return result
+
+        def build(config):
+            if case == 'budget':
+                from wqb.daily_simulation_budget import charge_daily_budget
+                charge_daily_budget(self.run, 4)
+            if case == 'stop':
+                self.stopped_at_post = True
+                from wqb.research_group import stop_group, read_group
+                group = Path(self.group['group_dir'])
+                stop_group(group, read_group(group)['request_revision'])
+            return client
+
+        with (patch.dict(os.environ, {DEADLINE_ENV: str(time.monotonic() + 500)}),
+              patch.object(self, '_task_lane', side_effect=lane),
+              patch('wqb.cli.build_client', side_effect=build),
+              patch.object(client, '_dispatch', side_effect=dispatch),
+              patch('wqb.checker.fetch_check_summary', side_effect=summary)):
+            stage, directory = self._review(version=3)
+            self.assertEqual(claim_review(self.run), 'already_claimed')
+        if case in ('stop', 'budget'):
+            self.assertEqual(posted, [])
+            self.assertEqual(read_daily_budget(self.run)['task_used'], 7 if case == 'budget' else 3)
+            self.assertTrue(review_unresolved(self.run))
+            return
+        self.assertEqual([len(pair) for pair in posted], [2], stage)
+        self.assertEqual(read_daily_budget(self.run)['task_used'], 5)
+        self.assertEqual(review_unresolved(self.run), case != 'ok')
+        return stage, directory
+
+    def test_live_review_pair(self):
+        stage, directory = self._live_review()
+        self.assertEqual(stage['scout_review'], 'checked')
+        result = json.loads((directory / 'results.json').read_text())
+        self.assertEqual(result['independent_confirmation'], 'untested')
+        self.assertEqual(result['observed_uplift'], 'exploratory')
+        self.assertEqual(len(result['rows']), 2)
+
+        from wqb.scout_execution import review_view
+        from wqb.scout_review import review_unresolved
+        from wqb.benchmark_rules import default_benchmark_rules
+        from wqb.research_task_report import render_report
+        from wqb.research_tasks import task_for_root
+        with patch('wqb.benchmark_rules.load_run_benchmark_rules', return_value=default_benchmark_rules()):
+            view = review_view(self.run)
+            self.assertEqual((view['cumulative_checked'], view['cumulative_hard_pass']), (5, 2))
+            self.assertIn('exploratory', render_report(task_for_root(self.run.parent)[1]))
+        result['rows'][0]['alpha_id'] = 'changed'
+        (directory / 'results.json').write_text(json.dumps(result))
+        self.assertTrue(review_unresolved(self.run))
+
+    def test_live_review_stop_before_post(self):
+        self._live_review('stop')
+
+    def test_live_review_lost_budget(self):
+        self._live_review('budget')
+
+    def test_live_review_unknown(self):
+        self._live_review('unknown')
+
+    def test_live_review_partial(self):
+        self._live_review('partial')
+
+    def test_live_review_wrong_settings(self):
+        self._live_review('mismatch')
 
     def test_review_worker_seals_separate_pair(self):
         stage, directory = self._review()
