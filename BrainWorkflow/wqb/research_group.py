@@ -74,7 +74,8 @@ def _guard(group: Path):
     return json_lock_transition_guard(group / 'intent_guard', 5.0, 0.05, 'group intent busy')
 
 
-def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_simulation_cap: int | None = None, scout_review_version: int = 0) -> dict:
+def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_simulation_cap: int | None = None, scout_review_version: int = 0,
+                 scout_fork_limit: int | None = None) -> dict:
     """Input: runs Path, distinct lane plans list, finite authority dict. Output: paused group dict.
 
     This freezes membership only. It cannot adopt existing runs, invoke workers,
@@ -93,9 +94,12 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_si
             or any(type(authority[k]) is not int or authority[k] <= 0
                    for k in ('max_runtime_seconds', 'max_recoveries'))):
         raise ValueError('explicit bounded group authority required')
-    if (type(scout_review_version) is not int or scout_review_version not in (0, 1, 2, 3)
+    if (type(scout_review_version) is not int or scout_review_version not in (0, 1, 2, 3, 4)
             or (scout_review_version and task_simulation_cap is None)):
-        raise ValueError('Scout review requires version 1, 2 or 3 and a task cap')
+        raise ValueError('Scout review requires version 1 through 4 and a task cap')
+    if ((scout_review_version == 4 and (type(scout_fork_limit) is not int or not 1 <= scout_fork_limit <= 16
+            or task_simulation_cap < 2 * len(plans))) or (scout_review_version != 4 and scout_fork_limit is not None)):
+        raise ValueError('incremental Scout requires a bounded fork limit and initial-pair budget')
     lanes = []
     for plan in plans:
         if (not isinstance(plan, dict) or not SAFE_ID.fullmatch(str(plan.get('run_id', '')))
@@ -122,6 +126,8 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_si
             manifest['task_simulation_cap'] = task_simulation_cap
         if scout_review_version:
             manifest['scout_review_version'] = scout_review_version
+        if scout_review_version == 4:
+            manifest['scout_fork_limit'] = scout_fork_limit
         _write(group / 'group_manifest.json', manifest)
         _write(group / 'group_intent.json', dict(manifest_sha256=_digest(manifest),
             desired_state='paused', request_revision=uuid4().hex,
@@ -181,6 +187,8 @@ def resume_group(group: Path, expected_revision: str, *, request_revision: str |
     group = _root(group)
     with _guard(group):
         row = read_group(group)
+        if row.get('scout_review_version') == 4:
+            raise ValueError('incremental Scout continuation not enabled; preview remains paused')
         if row['request_revision'] != expected_revision:
             raise ValueError('stale group intent')
         revision = uuid4().hex if request_revision is None else request_revision

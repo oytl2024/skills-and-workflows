@@ -11,6 +11,87 @@ from tests.test_expression_planning import design
 
 
 class LiveResearchPlanningTests(unittest.TestCase):
+    def test_incremental_start_seals_only_first_fork_and_retains_total_depth(self):
+        from copy import deepcopy
+        from types import SimpleNamespace
+        from wqb.config import DEFAULT_CONFIG
+        from wqb.preplanned_start import prepare_preplanned_start
+        from wqb.retrieval_research_planning import query_design_task, read_design_task
+        from wqb.research_group_driver import initialize_group_runtime, start_group_workers
+        from wqb.research_group import read_group, resume_group
+        from tests.test_workflow_stage_adapters import valid_option
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            paths = SimpleNamespace(knowledge_root=root/'knowledge', run_root=root/'runs', project_root=root, workflow_root=root)
+            paths.knowledge_root.mkdir()
+            config = dict(DEFAULT_CONFIG, **SCOPE)
+            config.update(selected_scope=dict(SCOPE, as_of='2026-11-27T00:00:00+00:00'),
+                measurement_period=dict(start='2014-01-01', end='2023-12-29'),
+                live_mcp_version=1, expression_tool_version=1, direct_knowledge_version=1,
+                independent_tasks_version=1, parallel_workflows=1, plan_depth=4, initial_hypotheses=7,
+                scout_review_version=4, pause_after_seal=True, task_simulation_cap=8,
+                retrieval_owner=dict(runs_root=str(paths.run_root), request_id='synthetic'),
+                research_policy=dict(preplanned_tree_version=1, retrieval_design_version=1,
+                                     execution_package_version=1, live_mcp_version=1))
+            answer = dict(summary='One controlled experiment.', designs=[design()], selection=[], history_selection=[],
+                data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(node_id='r', parent_id=None,
+                    parent_arm_id=None, design_index=0, targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
+            client = Mock()
+            client.get_json.side_effect = [dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
+                [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)')]]
+            calls = []
+            def model(directory, brief):
+                calls.append(directory)
+                self.assertEqual((brief['plan_depth'], brief['max_width']), (1, 1))
+                self.assertEqual(brief['scout_fork_limit'], 4)
+                query_design_task(directory, 'get_datafields', {})
+                query_design_task(directory, 'get_operators', {})
+                extra = deepcopy(answer)
+                extra['tree']['nodes'][0]['targets']['treatment'] = ['future']
+                from wqb import retrieval_research_planning as planning
+                with patch.object(planning, '_resolved_context', wraps=planning._resolved_context) as resolved:
+                    check = query_design_task(directory, 'validate', dict(answer=extra))
+                    self.assertFalse(check['valid'], check)
+                    self.assertIn('current Scout fork', check['diagnostics'][0]['message'])
+                    resolved.assert_not_called()
+                return answer
+            with (patch('wqb.client.WQBClient', return_value=client),
+                  patch('wqb.console_start.read_start_request', return_value=dict(status='preparing', request_id='synthetic', source_intent='owned')),
+                  patch('wqb.console_start._source_intent', return_value='owned')):
+                kwargs = dict(model_runner=lambda _:self.fail('legacy model'), retrieval_model_runner=model)
+                authority = dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=3)
+                option = valid_option(option_id='adaptive-test')
+                for invalid in (dict(config, pause_after_seal=False), dict(config, task_simulation_cap=1),
+                                dict(config, scout_fork_limit=2)):
+                    blocked = prepare_preplanned_start(paths, option, authority, invalid, **kwargs)
+                    self.assertEqual(blocked['status'], 'blocked', blocked)
+                    self.assertFalse(calls)
+                prepared = prepare_preplanned_start(paths, option, authority, config, **kwargs)
+                self.assertEqual(prepared['status'], 'completed', prepared)
+                repeated = prepare_preplanned_start(paths, option, authority, config, **kwargs)
+                self.assertEqual(repeated['status'], 'completed', repeated)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(read_design_task(calls[0])['identity']['policy'], dict(plan_depth=1, initial_hypotheses=1))
+            group = initialize_group_runtime(paths, prepared['group'])
+            self.assertEqual(group['scout_review_version'], 4)
+            self.assertEqual(group['scout_fork_limit'], 4)
+            run = paths.run_root / group['lanes'][0]['run_id']
+            from wqb.execution_package import load_active_execution_package
+            package = load_active_execution_package(run)
+            self.assertIsNotNone(package)
+            from wqb.console_api import project_group
+            projection = project_group(Path(group['group_dir']))
+            self.assertFalse(projection['allowed_actions']['start'])
+            self.assertTrue(projection['allowed_actions']['stop'])
+            self.assertEqual(projection['group']['scout_fork_limit'], 4)
+            with self.assertRaisesRegex(ValueError, 'continuation.*not enabled'):
+                resume_group(Path(group['group_dir']), group['request_revision'])
+            spawn = Mock()
+            with self.assertRaisesRegex(ValueError, 'continuation.*not enabled'):
+                start_group_workers(paths, group, expected_revision=group['request_revision'], config={}, spawn_runner=spawn)
+            spawn.assert_not_called()
+            self.assertEqual(read_group(Path(group['group_dir']))['desired_state'], 'paused')
+
     def test_validate_reports_exact_shared_root_before_seal(self):
         from copy import deepcopy
         from wqb.cli import simulation_identity_hash

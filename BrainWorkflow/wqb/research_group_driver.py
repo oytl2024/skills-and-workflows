@@ -277,6 +277,8 @@ def start_group_workers(paths, group, *, expected_revision, config, spawn_runner
     group = _group_path(group)
     clean = sanitize_worker_config(config)
     current = read_group(group)
+    if current.get('scout_review_version') == 4:
+        raise ValueError('incremental Scout continuation not enabled; preview remains paused')
     receipt_path = _safe(group / 'worker_start.json')
     prior = _read(receipt_path) if receipt_path.exists() else {}
     replay = (prior.get('expected_revision') == expected_revision

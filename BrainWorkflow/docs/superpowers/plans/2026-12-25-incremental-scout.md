@@ -16,7 +16,7 @@
 Verified the first prerequisite with 146 targeted offline backend tests across five modules (no live model or platform calls). Frontend dependencies are absent in this isolated checkout; the status label is not build-verified. The iterative Scout feature remains unimplemented.
 
 ## Incremental Scout continuation (next slice)
-- [ ] Freeze exactly one root pair for new opt-in Start independently of the cumulative fork limit; preserve original configuration and existing version semantics.
+- [x] Freeze exactly one root pair for new opt-in Start independently of the cumulative fork limit; preserve original configuration and existing version semantics. Version 4 preview requires pause_after_seal, task budget for all initial pairs, no correction model; it cannot launch a worker yet. Verified 213 targeted backend tests across 11 modules, with a real fake-resource Start showing total depth 4 and initial depth/width 1, a single model callback, early target rejection, and no worker launch. No live model or platform requests.
 - [ ] Persist immutable round authority/evidence with exclusive per-lane claim, complete comparison payment, all model receipts and stop/recovery conditions.
 - [ ] Use genuine verified round receipt to plan the next fork through the existing retrieval broker; validate full parent identity, only charge novel evaluation, keep original data immutable and cumulative results available to Seed/Repair.
 - [ ] Test A vs B then C vs B (2 + 1 charged evaluations), depth 1/2, comparison mismatch, unknown, restart, partial, malicious receipt, Stop and legacy paths through fake model and transport. No live platform calls.

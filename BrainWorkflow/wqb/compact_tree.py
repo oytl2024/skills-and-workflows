@@ -67,6 +67,9 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     data = {key: brief[key] for key in ('scope', 'plan_depth', 'max_width', 'measurement_period',
                                        'excluded_selections') if key in brief}
     objective = brief.get('objective', {})
+    if 'scout_fork_limit' in brief:
+        data['scout_fork_limit'] = brief['scout_fork_limit']
+        data['scout_instruction'] = 'Only one initial fork; empty targets, fallback and reverse. No later forks now.'
     data['objective'] = {key: objective[key] for key in ('option_id', 'primary_incentive', 'title',
                                                         'platform_correction', 'scout_review') if key in objective}
     # Target the displayed sample, not the permitted exploration space.
@@ -189,3 +192,13 @@ and optional justified reverse (negate both arms; same arm_id); missing reverse 
 Each child baseline equals its parent's selected expression, except independent fallback. Respect supplied maximum
 depth and width. Don't pad. One input difference per experiment. Keep output concise. Task facts:
 """
+
+
+def instructions_for(task: dict) -> str:
+    """Keep legacy prompts byte-identical; new Scout plans only the current fork."""
+    if 'scout_fork_limit' not in task['brief']:
+        return INSTRUCTIONS
+    return INSTRUCTIONS.split('Use zero-based design_index.', 1)[0] + (
+        'Design only the current fork: one hypothesis and one root pair. Use design_index=0, null parents, '
+        'empty baseline/treatment targets, fallback and reverse. No future forks until measured feedback. '
+        'The total Scout fork limit is not a tree depth. Keep output concise. Task facts:\n')

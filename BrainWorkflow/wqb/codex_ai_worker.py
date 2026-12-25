@@ -414,8 +414,8 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             'that string, not prose. Use indexed content hashes for evidence, not full-file hashes.\n'
             + '\n'.join(evidence_blocks))
     if compact_fields is not None:
-        from wqb.compact_tree import INSTRUCTIONS
-        prompt = INSTRUCTIONS + compact_data
+        from wqb.compact_tree import instructions_for
+        prompt = instructions_for(retrieval_task) + compact_data
     if len(prompt.encode('utf-8')) > MAX_RENDERED_INPUT_BYTES:
         raise ValueError("oversized rendered checkpoint prompt; compile concise input")
     from wqb.codex_locator import resolve_codex_executable

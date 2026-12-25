@@ -551,6 +551,16 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
         check = check_cancelled or (lambda: None)
         check()
         scope, period, policy = _parameters(config)
+        review = config.get('scout_review_version', 0)
+        if 'scout_fork_limit' in config:
+            raise ValueError('scout_fork_limit is derived from original plan_depth, never supplied separately')
+        if type(review) is not int or review not in (0, 1, 2, 3, 4):
+            raise ValueError('scout_review_version requires integer 0 through 4')
+        fork_limit = None
+        if review == 4:
+            # The user's depth is a cumulative Scout round cap, not an upfront tree depth.
+            fork_limit = policy['plan_depth']
+            policy = dict(policy, plan_depth=1, initial_hypotheses=1)
         result['requested_lanes'] = policy['parallel_workflows']
         if type(selected_option) is not dict or not selected_option.get('option_id'):
             raise ValueError('selected_option requires an option_id')
@@ -583,9 +593,11 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                 raise ValueError('task_simulation_cap requires a positive integer')
             identity['task_simulation_cap'] = task_cap
         from wqb.live_research_resources import live_mode
-        review = config.get('scout_review_version', 0)
-        if type(review) is not int or review not in (0, 1, 2, 3):
-            raise ValueError('scout_review_version requires integer 0, 1, 2 or 3')
+        if review == 4:
+            if (config.get('pause_after_seal') is not True or correction_attempts
+                    or type(task_cap) is not int or task_cap < 2 * policy['parallel_workflows']):
+                raise ValueError('incremental Scout preview requires pause_after_seal, no extra correction model and full initial-pair budget')
+            identity['scout_fork_limit'] = fork_limit
         if review:
             if not (retrieval and generic and live_mode(config) and task_cap and config.get('retrieval_owner')):
                 raise ValueError('Scout review requires capped, owned live expression planning')
@@ -634,6 +646,8 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                         task_directory = _safe(directory, 'retrieval/lane-' + str(lane_index))
                         task_config = dict(config, **policy, retrieval_catalog_generation=generation,
                                            retrieval_excluded_selections=deepcopy(excluded))
+                        if review == 4:
+                            task_config['scout_fork_limit'] = fork_limit
 
                         def retrieve(brief, owner=task_directory):
                             """Input: saved compact brief. Output: original caller's one bounded design answer."""
@@ -660,6 +674,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                 repair_policies = [_repair_policy(resource, supplied_repair, rulebook=default_rulebook) for resource in resources]
                 prepared = prepare_group_lanes(paths, resources, scope, selected_option, authority,
                     task_simulation_cap=task_cap, scout_review_version=review,
+                    **({'scout_fork_limit': fork_limit} if review == 4 else {}),
                     plan_depth=policy['plan_depth'], initial_hypotheses=policy['initial_hypotheses'],
                     **({'execution_package_version': PACKAGE_VERSION} if use_package else {}),
                     **({'direct_knowledge_version': 1} if direct else {}),

@@ -124,3 +124,20 @@ current defaults. Stop and uncertain dispatch outcomes prevent replay. Omit the
 flag (or set it to `false`) to preserve normal automatic execution. This is an
 acceptance and measurement boundary; it does not itself implement iterative
 Scout or guarantee a valid/qualifying Alpha.
+
+## Incremental Scout preview (version 4, planning only)
+
+A new prepared Start may explicitly set `scout_review_version: 4`,
+`pause_after_seal: true`, and a bounded `task_simulation_cap`. In this preview
+`plan_depth` is the total per-lane Scout fork limit (including the initial
+fork); the first model receives depth and width of one, regardless of the
+old `initial_hypotheses` value. The planner must return exactly one root
+comparison with two distinct identities, no successor targets, fallback or
+reverse. Validation rejects such future work before resource resolution.
+The group manifest freezes the total fork limit separately; old versions
+are unaffected and no correction model may be enabled for this preview.
+
+Version 4 does **not** launch workers yet: both Start admission and group
+resume refuse it until the measured-feedback continuation is implemented
+and verified. This allows inspection of the reduced initial planning contract
+without spending real simulations or falsely claiming iterative execution.

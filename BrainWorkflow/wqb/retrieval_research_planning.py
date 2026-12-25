@@ -33,7 +33,7 @@ CONFIG_KEYS = ('planning_field_focus', 'instrument_type', 'region', 'delay', 'un
     'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',
     'retrieval_max_validations', 'retrieval_max_returned_bytes', 'expression_tool_version', 'independent_tasks_version',
-    'live_mcp_version', 'correction_excluded_identities', 'retrieval_correction_owner', 'retrieval_review_owner')
+    'live_mcp_version', 'correction_excluded_identities', 'retrieval_correction_owner', 'retrieval_review_owner', 'scout_fork_limit')
 TOOL_CONTRACTS = {
     'compile': dict(arguments=dict(expression='structural AST object, not a formula string'),
         purpose='Build/type-check a scoped expression and return its receipt/diagnostics. '
@@ -378,6 +378,14 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     _validate_generation(task)
     _check_schema(task['brief']['output_schema'], answer)
     check_plan_content(answer)
+    if identity['config'].get('scout_fork_limit') is not None:
+        graph = answer['tree']
+        nodes = graph['nodes']
+        if (len(answer['designs']) != 1 or len(nodes) != 1 or graph['roots'] != [nodes[0]['node_id']]
+                or nodes[0]['parent_id'] is not None or nodes[0]['parent_arm_id'] is not None
+                or nodes[0]['design_index'] != 0 or nodes[0]['fallback'] or nodes[0]['reverse']
+                or any(nodes[0]['targets'].values())):
+            raise ValueError('design only the current Scout fork; no future targets, fallback or reverse')
     from wqb.expression_planning import expression_mode, selected_fields
     generic=expression_mode(identity['config'])
     if generic:
@@ -415,6 +423,9 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     brief['output_schema']['required'].remove('history_selection')
     tree, tree_resources, receipts, _ = _compiled_graph(actual_answer, resources, identity['scope'], brief)
     _check_correction_identities(identity['config'], receipts)
+    if identity['config'].get('scout_fork_limit') is not None and len(set(
+            tree['nodes'][0]['expected_simulation_identities'].values())) != 2:
+        raise ValueError('current Scout fork requires two distinct identities')
     used = {(b['dataset_id'], b['field_id']) for item in receipts
             for b in item['compiled']['experiment']['context_bindings'].values()}
     used.update((b['dataset_id'], b['field_id']) for item in receipts
@@ -472,6 +483,9 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
     policy = dict(plan_depth=config.get('plan_depth', 2), initial_hypotheses=config.get('initial_hypotheses', 4))
     from wqb.initial_research_planning import _policy
     _policy(dict(schema_version=1, **policy))
+    if 'scout_fork_limit' in config and (type(config['scout_fork_limit']) is not int
+            or not 1 <= config['scout_fork_limit'] <= 16 or policy != dict(plan_depth=1, initial_hypotheses=1)):
+        raise ValueError('incremental Scout requires one current fork and bounded total depth')
     selected_config = {key: deepcopy(config[key]) for key in CONFIG_KEYS if key in config}
     from wqb.research_tool_service import tool_limits
     limits = tool_limits(selected_config)
@@ -518,6 +532,11 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
                 'Unknown traits remain unknown. Select exact fields, explicitly choose VECTOR reductions, '
                 'validate drafts locally, and return the complete bounded tree. No formulas, '
                 'simulation, capture, credentials, publication or budget changes.'))
+        if 'scout_fork_limit' in config:
+            brief['scout_fork_limit'] = config['scout_fork_limit']
+            brief['instructions'] = ('Design only the first paired Scout experiment. Do not preplan subsequent forks, '
+                'reverse or fallback. The Scout fork limit counts cumulative rounds, not current tree depth. '
+                + brief['instructions'])
         task = dict(identity=identity, input_sha256=expected, status='running', brief=brief)
         check_cancelled()
         _save(directory, task)
@@ -766,8 +785,10 @@ def create_retrieval_model_runner(directory: Path, config: dict, check_cancelled
                                         LOCK_POLL_SECONDS, 'retrieval model busy'):
             if ai_checkpoints.load_ai_checkpoints(decisions):
                 raise ValueError('retrieval checkpoint exists; no blind model replay')
+            reason = ('Design only the current Scout fork.' if 'scout_fork_limit' in brief
+                      else 'Retrieve local knowledge and design the entire experiment tree.')
             checkpoint = ai_checkpoints.append_ai_checkpoint(decisions, CHECKPOINT_TYPE,
-                'Retrieve local knowledge and design the entire experiment tree.', [TASK_PATH],
+                reason, [TASK_PATH],
                 datetime.now(timezone.utc).isoformat())
         result = ai_checkpoints.run_ai_checkpoint(decisions, checkpoint.checkpoint_id, argv,
             cancellation_check=cancelled, cancel_on_pause=False)

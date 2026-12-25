@@ -24,6 +24,17 @@ class FieldFocusTests(unittest.TestCase):
         self.assertEqual(calls, ['get_datafields', 'get_operators'])
         return json.loads(text), aliases
 
+    def test_incremental_prompt_limits_model_to_current_fork(self):
+        from wqb.compact_tree import instructions_for, INSTRUCTIONS
+        task = dict(brief=dict(plan_depth=1, max_width=1, scout_fork_limit=4, tool_limits=dict(max_queries=3)))
+        text, _ = planning_context(task, lambda *_: dict(items=[]))
+        facts = json.loads(text)
+        self.assertEqual(facts['scout_fork_limit'], 4)
+        prompt = instructions_for(task)
+        self.assertIn('only the current fork', prompt.lower())
+        self.assertNotIn('Preplan signal targets', prompt)
+        self.assertEqual(instructions_for(dict(brief={})), INSTRUCTIONS)
+
     def test_brief_omits_explicitly_non_regular_scope_but_preserves_unknown(self):
         def query(tool, args):
             if tool == 'get_datafields':

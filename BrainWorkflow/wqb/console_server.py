@@ -1461,6 +1461,8 @@ def _run_application_command(server: Any, paths: ConsolePaths, command: dict, st
                             checked = _prepared_group(paths, row)
                             if checked != group or row['group_request_revision'] != revision:
                                 raise ValueError('Prepared group revision changed')
+                            if read_group(checked).get('scout_review_version') == 4:
+                                raise ValueError('Incremental Scout continuation not enabled')
                         except (ValueError, OSError, KeyError) as error:
                             return dict(status='refused', message=str(error))
                         _write_request(paths.runs_root, {**row, 'group_dispatch': dict(status='unknown',
