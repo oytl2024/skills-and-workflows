@@ -92,8 +92,10 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     available = max(0, brief['tool_limits']['max_queries'] - 1)
     review = 'scout_review' in data['objective']
     if review:
-        data['review_budget'] = 'One optional scoped MCP lookup. Reserve the final call for worker validation.'
-        # Two small preloads leave one exploration query and the final validation.
+        incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_v4'
+        data['review_budget'] = ('Use remaining scoped lookups only if needed; reserve the final validation.' if incremental
+                                 else 'One optional scoped MCP lookup. Reserve the final call for worker validation.')
+        # Two small preloads leave room for new economic factors and final validation.
         available = min(available, 2)
     field_args = {'limit': 3 if review else FIELD_PAGE}
     if focus is not None and all(len(part) <= 240 for part in focus):
@@ -198,7 +200,10 @@ def instructions_for(task: dict) -> str:
     """Keep legacy prompts byte-identical; new Scout plans only the current fork."""
     if 'scout_fork_limit' not in task['brief']:
         return INSTRUCTIONS
+    incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_v4'
     return INSTRUCTIONS.split('Use zero-based design_index.', 1)[0] + (
         'Design only the current fork: one hypothesis and one root pair. Use design_index=0, null parents, '
         'empty baseline/treatment targets, fallback and reverse. No future forks until measured feedback. '
-        'The total Scout fork limit is not a tree depth. Keep output concise. Task facts:\n')
+        'The total Scout fork limit is not a tree depth. Keep output concise. '
+        + ('Use the measured parent as baseline. If no worthwhile new hypothesis, explicitly return empty designs, selection, history_selection, data_characteristics, tree.roots and tree.nodes; explain why in summary. ' if incremental else '')
+        + 'Task facts:\n')

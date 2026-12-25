@@ -370,6 +370,19 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
             if not rows and platform_feedback:
                 return dict(next_action='platform-validation-rejected', platform_feedback=platform_feedback, tree=tree)
             _boundary(run)
+            from wqb.research_group import group_for_run
+            group = group_for_run(run)
+            if group and group.get('scout_review_version') == 4:
+                if not enable_live_api:
+                    return dict(next_action='enable-live-api-required',tree=tree)
+                from wqb.scout_rounds import advance_incremental
+                try:
+                    adaptive = advance_incremental(run)
+                except (ValueError, OSError, KeyError, TypeError, RuntimeError) as error:
+                    adaptive = dict(status='unresolved',error_type=type(error).__name__)
+                # Cumulative publication and Seed retirement are a separate verified boundary.
+                return dict(next_action='workflow-auto-continue' if adaptive['status']=='checked' else 'maintenance-blocker',
+                            tree=tree,adaptive_scout=adaptive)
             _publish(run, tree, rows, sources, now)
             return dict(next_action='workflow-auto-continue', tree=tree, tree_complete=True)
         if tree['status'] != 'ready':

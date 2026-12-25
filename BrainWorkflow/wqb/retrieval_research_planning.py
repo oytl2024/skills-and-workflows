@@ -325,11 +325,17 @@ def _check_correction_identities(config: dict, receipts: list[dict]) -> None:
                 raise ValueError('platform_rejected_identity: corrected experiment still matches ' + identity)
 
 
-def check_plan_content(answer: dict) -> None:
-    """Reject explicit empty drafts before attempting to resolve their field selection."""
+def check_plan_content(answer: dict, *, incremental_stop=False) -> bool:
+    """Reject empty drafts, except an explicit no-new-hypothesis continuation decision."""
     tree = answer.get('tree')
     if answer.get('designs') == [] or (isinstance(tree, dict) and tree.get('nodes') == []):
+        if (incremental_stop and tree == dict(roots=[], nodes=[]) and answer.get('designs') == []
+                and all(answer.get(k) == [] for k in ('selection','history_selection','data_characteristics'))
+                and isinstance(answer.get('summary'),str) and 0 < len(answer['summary'].strip()) <= 1000
+                and not answer['summary'].lstrip().startswith('planning_incomplete:')):
+            return True
         raise ValueError('model_returned_no_plan: ' + str(answer.get('summary', ''))[:1000])
+    return False
 
 
 def _check_parallel_selection(config: dict, selection: list[tuple[str, str]]) -> None:
@@ -339,7 +345,7 @@ def _check_parallel_selection(config: dict, selection: list[tuple[str, str]]) ->
         raise ValueError('parallel retrieval designs selected duplicate data: choose a different complete field set')
 
 
-def _check_shared_roots(task: dict, tree: dict) -> None:
+def _check_shared_roots(task: dict, tree: dict, *, reusable_baseline=None) -> None:
     """Read-only early feedback for new task roots. Submission still reserves atomically."""
     from wqb.research_tasks import task_for_root
     from wqb.research_group import _read
@@ -363,6 +369,8 @@ def _check_shared_roots(task: dict, tree: dict) -> None:
             claim = claims.get(digest)
             status = claim.get('submission_status') if isinstance(claim, dict) else None
             if status in ('sent', 'unknown'):
+                if arm == 'baseline' and digest == reusable_baseline and status == 'sent':
+                    continue
                 conflicts.append(f'{arm}={status}')
         if conflicts:
             raise ValueError(f"design {node['pair_ref']} matches shared submissions ({', '.join(conflicts)}) "
@@ -377,7 +385,12 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     root = Path(identity['knowledge_root'])
     _validate_generation(task)
     _check_schema(task['brief']['output_schema'], answer)
-    check_plan_content(answer)
+    owner = identity.get('config',{}).get('retrieval_review_owner') or {}
+    if check_plan_content(answer, incremental_stop=owner.get('mode')=='incremental_v4'):
+        from wqb.scout_rounds import verify_round_owner
+        verify_round_owner(Path(identity['task_directory']),owner,identity)
+        return (dict(valid=True,validated_kind='scout_stop',authority='offline_only',diagnostics=[]) if draft
+                else dict(scout_stop_reason=answer['summary'].strip()))
     if identity['config'].get('scout_fork_limit') is not None:
         graph = answer['tree']
         nodes = graph['nodes']
@@ -434,15 +447,21 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
         raise ValueError('final selection must contain exactly the fields used by the tree')
     _validate_generation(task)
     review = identity['config'].get('retrieval_review_owner')
+    reusable_baseline = None
     if review:
         if (len(receipts) != 1 or len(tree['nodes']) != 1 or len(tree['roots']) != 1
                 or tree['nodes'][0]['reverse'] or resources['settings'] != review['settings']):
             raise ValueError('review requires one root pair with unchanged settings')
         ids = set(tree['nodes'][0]['expected_simulation_identities'].values())
         from wqb.cli import run_root_expression_hashes
-        if len(ids) != 2 or ids & run_root_expression_hashes(Path(review['runs_root'])):
+        if review.get('mode') == 'incremental_v4':
+            from wqb.scout_rounds import validate_parent_plan
+            reusable_baseline = validate_parent_plan(task, tree, tree_resources)
+            if (ids - {reusable_baseline}) & run_root_expression_hashes(Path(review['runs_root'])):
+                raise ValueError('incremental Scout treatment already measured')
+        elif len(ids) != 2 or ids & run_root_expression_hashes(Path(review['runs_root'])):
             raise ValueError('review requires two novel identities')
-    _check_shared_roots(task, tree)
+    _check_shared_roots(task, tree, reusable_baseline=reusable_baseline)
     if draft:
         return dict(valid=True, validated_kind='tree', expressions=[], annotation_context=base_annotation,
                     diagnostics=[], authority='offline_only')
@@ -696,7 +715,7 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
             if not isinstance(arguments['answer'], dict):
                 raise ValueError('draft answer must be an object')
             answer = dict(arguments['answer'], selection=arguments.get('selection', []))
-            check_plan_content(answer)
+            # Complete shape and incremental stop are checked in _resolve_answer.
             # A separate history selection must still be checked even when the tree specifies its own.
             if arguments.get('history_selection', []) != answer.get('history_selection', []):
                 _selected_history(task, arguments.get('history_selection', []))

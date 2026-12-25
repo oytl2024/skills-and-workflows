@@ -15,16 +15,16 @@ from wqb.stage_outcomes import checked_research_rows, validate_checked_rows
 from wqb.tree_runtime import measured_row
 
 
-def _node(run, package, claim):
+def _node(run, package, claim, *, directory=None, version=3):
     from wqb.retrieval_research_planning import read_design_task
-    directory = _safe(run, 'scout_review')
+    directory = directory if directory is not None else _safe(run, 'scout_review')
     task = read_design_task(directory)
     outcome = _read(_safe(directory, 'outcome.json'))
     output = task['result']
     tree = validate_tree(output['review_tree'], output['review_resources'])['tree']
     node, = tree['nodes']
     if (claim['feedback_sha256'] != _digest(claim['feedback']) or outcome['claim_sha256'] != _digest(claim)
-            or claim.get('execution_version') != 3 or claim['run_id'] != run.name
+            or claim.get('execution_version') != version or claim['run_id'] != run.name
             or package['claim_sha256'] != _digest(claim) or outcome['status'] != 'sealed'
             or outcome['record_sha256'] != _digest(package) or task['status'] != 'completed'
             or task['state_sha256'] != package['task_sha256'] or package['tree'] != output['review_tree']
@@ -114,15 +114,7 @@ def execute_review(run, owner, package, config):
         ids = simulator.resolve_multisimulation_alpha_ids(client, progress, expected_count=2)
         rows = []
         for alpha_id, arm in zip(ids, arms, strict=True):
-            detail = client.get_json('/alphas/' + alpha_id)
-            if (detail['id'] != alpha_id or detail['regular']['code'] != arm['expression']
-                    or any(detail['settings'].get(k) != v for k, v in arm['settings'].items())):
-                raise ValueError('returned Alpha differs from sealed arm')
-            summary = checker.fetch_check_summary(client, alpha_id, alpha_detail=detail)
-            rows.append(measured_row(dict(status='CHECKED', alpha_id=alpha_id, scope=claim['scope'],
-                expression=arm['expression'], expression_hash=arm['simulation_identity'], settings=arm['settings'],
-                hard_pass=summary.hard_pass, metrics=summary.metrics, failed=[c.name for c in summary.failed],
-                pending=[c.name for c in summary.pending], warnings=[c.name for c in summary.warnings]), run.name))
+            rows.append(fetch_measured_arm(client, alpha_id, arm, claim['scope'], run.name))
         result = _results(run, package, claim, rows, location)
         if _verified_lane(run)[1] != claim['feedback']:
             raise ValueError('original feedback changed')
@@ -135,6 +127,20 @@ def execute_review(run, owner, package, config):
         return 'unresolved'
     finally:
         os.environ[DEADLINE_ENV] = prior
+
+
+def fetch_measured_arm(client, alpha_id, arm, scope, lane_id):
+    """Shared exact checked Alpha measurement, never a new POST."""
+    from wqb import checker
+    detail = client.get_json('/alphas/' + alpha_id)
+    if (detail['id'] != alpha_id or detail['regular']['code'] != arm['expression']
+            or any(detail['settings'].get(k) != v for k, v in arm['settings'].items())):
+        raise ValueError('returned Alpha differs from sealed arm')
+    summary = checker.fetch_check_summary(client, alpha_id, alpha_detail=detail)
+    return measured_row(dict(status='CHECKED', alpha_id=alpha_id, scope=scope,
+        expression=arm['expression'], expression_hash=arm['simulation_identity'], settings=arm['settings'],
+        hard_pass=summary.hard_pass, metrics=summary.metrics, failed=[c.name for c in summary.failed],
+        pending=[c.name for c in summary.pending], warnings=[c.name for c in summary.warnings]), lane_id)
 
 
 def review_view(run):

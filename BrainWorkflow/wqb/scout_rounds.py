@@ -1,0 +1,393 @@
+"""Incremental Scout: one durable round and one novel evaluation at a time.
+
+The old tree owns the first measured pair; this module references that evidence,
+never replays the chosen parent, and uses the existing broker and POST fence.
+Version 4 remains an execution preview until final publication/Seed retirement
+integration is complete.
+"""
+from datetime import datetime, timezone
+from pathlib import Path
+import hashlib
+import os
+import time
+
+from wqb.console_start import read_start_request
+from wqb.daily_simulation_budget import read_daily_budget, remaining_submission_allowance
+from wqb.experiment_tree import route_pair, validate_tree
+from wqb.research_group import _digest, _read, _write, group_for_run, check_account_cooldown
+from wqb.research_tasks import task_for_root
+from wqb.research_tree import _boundary, _load, _comparison, _measurements, _verify_plan
+from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV, check_submission_allowed
+from wqb.semantic_compilation import _safe
+from wqb.stage_outcomes import validate_checked_rows
+
+
+def _directory(run, index):
+    return _safe(run, f'scout_rounds/round-{index}')
+
+
+def _ledger(run):
+    workspace, task = task_for_root(run.parent)
+    return _read(_safe(workspace, 'research_groups/simulation_reservations.json'))
+
+
+def _allowance(run):
+    budget=read_daily_budget(run)
+    return min(budget['remaining'],budget['task_remaining'],remaining_submission_allowance(run))
+
+
+def _arm_fields(node, arm):
+    binding = next(a['binding'] for a in node['pair_receipt']['experiment']['arms'] if a['arm_id'] == arm)
+    return sorted({(v['dataset_id'], v['field_id'], v['field_type']) for v in binding['bindings'].values()})
+
+
+def _measured(run, node, arm, row, ledger, location=None):
+    """Check the actual evaluation identity and its owning, terminal submitted record."""
+    expected = node['expected'][arm]
+    identity = expected['simulation_identity']
+    group = group_for_run(run)
+    entry = ledger.get(identity, {})
+    from wqb.seed_policy import _research_errors
+    if (len(validate_checked_rows([row])) != 1 or _research_errors(row)
+            or row['expression_hash'] != identity or row['expression'] != expected['expression']
+            or row['settings'] != expected['settings'] or row.get('scope') != expected['scope']
+            or row.get('measurement_period') != expected['period'] or row.get('test_period') != expected['period']
+            or entry.get('group_id') != group['group_id'] or entry.get('run_id') != run.name
+            or entry.get('submission_status') != 'sent' or not entry.get('progress_url')
+            or (location is not None and entry['progress_url'] != location)):
+        raise ValueError('incremental Scout measurement identity or owner changed')
+    return dict(row=row, fields=[list(x) for x in _arm_fields(node, arm)],
+                location=entry['progress_url'])
+
+
+def _compared(run, node, rows):
+    snapshot = _read(_safe(run, 'run_manifest.json'))['start_snapshot']
+    comparison = _comparison(node, rows, route_pair(node, _measurements(rows)), snapshot)
+    if comparison['outcome'] not in ('accepted', 'rejected'):
+        raise ValueError('incremental Scout requires a complete comparable pair')
+    return comparison
+
+
+def _initial(run):
+    """Rebuild initial evidence from the actual consumed plan and checked source files."""
+    from wqb.tree_runtime import _collect, _sources
+    attachment, snapshot = _load(run)
+    tree = attachment['tree']
+    node, = tree['nodes']
+    if node['reverse'] or node['fallback'] or any(node['targets'].values()) or tree['roots'] != [node['node_id']]:
+        raise ValueError('incremental Scout initial tree is not one fork')
+    sources = _sources(run, require_all=True)
+    evidence = []
+    for source, plan in sources:
+        _verify_plan(run, attachment, plan)
+        evidence.append(dict(plan_id=plan['plan_id'], source=source.name,
+            sha256=hashlib.sha256(_safe(source, 'all_alphas.jsonl').read_bytes()).hexdigest()))
+    rows = _collect(run, sources)
+    if len(rows) != 2 or len({r['alpha_id'] for r in rows}) != 2:
+        raise ValueError('incremental Scout requires original complete pair')
+    by_id = {r['expression_hash']: r for r in rows}
+    ledger = _ledger(run)
+    measured = [_measured(run, node, arm, by_id[node['expected'][arm]['simulation_identity']], ledger)
+                for arm in ('baseline', 'treatment')]
+    comparison = _compared(run, node, [x['row'] for x in measured])
+    parent = measured[int(comparison['outcome'] == 'accepted')]
+    return dict(initial_tree=attachment['tree_digest'], source_evidence=sorted(evidence,key=lambda x:x['plan_id']),
+        evaluator_sha256=_digest(snapshot['tree_comparison_policy']), rows=[x['row'] for x in measured],
+        parent=parent, comparison=comparison, rounds=[])
+
+
+def _parent_matches(node, parent):
+    row = parent['row']
+    baseline = node['expected']['baseline']
+    if (baseline != dict(expression=row['expression'], settings=row['settings'], scope=row['scope'],
+                         period=row['measurement_period'], simulation_identity=row['expression_hash'])
+            or [list(x) for x in _arm_fields(node, 'baseline')] != parent['fields']):
+        raise ValueError('incremental Scout baseline must reuse the verified parent evaluation')
+
+
+def _round_record(run, directory, claim, package, child, location, history):
+    from wqb.scout_execution import _node
+    node = _node(run, package, claim, directory=directory, version=4)
+    _parent_matches(node, history['parent'])
+    if child['expression_hash'] in {r['expression_hash'] for r in history['rows']} or child['alpha_id'] in {r['alpha_id'] for r in history['rows']}:
+        raise ValueError('incremental Scout child is not novel')
+    measured = _measured(run, node, 'treatment', child, _ledger(run), location)
+    comparison = _compared(run, node, [history['parent']['row'], child])
+    return dict(claim_sha256=_digest(claim), package_sha256=_digest(package),
+        previous_sha256=_digest(history), child=measured, comparison=comparison,
+        independent_confirmation='untested', observed_uplift='exploratory' if comparison['outcome']=='accepted' else None)
+
+
+def _history(run, index):
+    """Revalidate every earlier round against its source and exact previous prefix."""
+    history = _initial(run)
+    group,owner,start,config = _authority(run)
+    for number in range(2, index):
+        directory = _directory(run, number)
+        claim = _read(_safe(directory,'claim.json'))
+        package = _read(_safe(directory,'package.json'))
+        result = _read(_safe(directory,'results.json'))
+        if (claim['history_sha256'] != _digest(history) or claim['parent'] != history['parent']
+                or claim['round'] != number or claim['manifest_sha256'] != group['manifest_sha256']
+                or claim['task_id'] != owner['task_id'] or claim['group_revision'] != group['request_revision']
+                or claim['request_id'] != start['request_id'] or claim['config_sha256'] != _digest(config)
+                or claim['fork_limit'] != group['scout_fork_limit'] or claim['scope'] != history['parent']['row']['scope']
+                or claim['settings'] != history['parent']['row']['settings'] or claim['period'] != history['parent']['row']['measurement_period']
+                or claim['run_id'] != run.name or _read(_safe(directory,'execution.json')) != dict(package_sha256=_digest(package))
+                or _read(_safe(directory,'checked.json')) != dict(results_sha256=_digest(result))
+                or result != _round_record(run,directory,claim,package,result['child']['row'],result['child']['location'],history)):
+            raise ValueError('incremental Scout round evidence changed')
+        history['rows'].append(result['child']['row'])
+        if result['comparison']['outcome']=='accepted':
+            history['parent']=result['child']
+        history['comparison']=result['comparison']
+        history['rounds'].append(_digest(result))
+    return history
+
+
+def _authority(run):
+    group = group_for_run(run)
+    _, task = task_for_root(run.parent)
+    start = read_start_request(run.parent)
+    config = start.get('preplanned_config', {})
+    if (group.get('scout_review_version') != 4 or task['status'] != 'running' or task.get('group_dir') != group['group_dir']
+            or start.get('status') != 'completed' or start.get('group_dir') != group['group_dir']
+            or not start.get('request_id') or start.get('group_dispatch',{}).get('status') != 'acknowledged'
+            or start['group_dispatch']['request_revision'] != group['request_revision']
+            or config.get('scout_review_version') != 4 or config.get('task_simulation_cap') != group['task_simulation_cap']
+            or config.get('ai_executor') != 'codex' or config.get('plan_depth', config.get('research_policy',{}).get('plan_depth',2)) != group['scout_fork_limit']):
+        raise ValueError('incremental Scout original Start authority changed')
+    _boundary(run)
+    return group,task,start,config
+
+
+def verify_round_owner(directory, owner, identity=None, *, sealed=False):
+    """Typed broker and pre-reservation phase authentication. Returns verified parent."""
+    directory=Path(directory).absolute();run=directory.parent.parent
+    claim=_read(_safe(directory,'claim.json'))
+    group,task,start,config=_authority(run)
+    index=claim['round']
+    if (type(index) is not int or not 2<=index<=group['scout_fork_limit'] or directory != _directory(run,index)
+            or owner != dict(mode='incremental_v4',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
+            or claim['execution_version'] != 4 or claim['run_id'] != run.name or claim['task_id'] != task['task_id']
+            or claim['manifest_sha256'] != group['manifest_sha256'] or claim['group_revision'] != group['request_revision']
+            or claim['request_id'] != start['request_id'] or claim['config_sha256'] != _digest(config)
+            or claim['fork_limit'] != group['scout_fork_limit'] or _safe(directory,'outcome.json').exists() != sealed):
+        raise ValueError('incremental Scout owner changed')
+    history=_history(run,index)
+    if claim['history_sha256'] != _digest(history) or claim['parent'] != history['parent']:
+        raise ValueError('incremental Scout parent evidence changed')
+    parent=history['parent']['row']
+    if (claim['scope'] != parent['scope'] or claim['settings'] != parent['settings'] or claim['period'] != parent['measurement_period']
+            or claim['scope'] != config.get('selected_scope')):
+        raise ValueError('incremental Scout comparison context changed')
+    elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(claim['claimed_at'])).total_seconds()
+    bound=claim['limits']['planning_seconds'] + (claim['limits']['execution_seconds'] if sealed else 0)
+    if not 0<=elapsed<bound:
+        raise TimeoutError('incremental Scout round deadline')
+    if identity is not None and (identity['scope'] != claim['scope'] or identity['objective']['scout_review'] != claim['feedback']
+            or identity['config']['measurement_period'] != claim['period']
+            or identity['config'].get('scout_fork_limit') != group['scout_fork_limit']
+            or identity['config'].get('retrieval_owner') or identity['config'].get('retrieval_correction_owner')):
+        raise ValueError('incremental Scout broker input changed')
+    check_account_cooldown(_safe(task_for_root(run.parent)[0],'research_groups/account_cooldown'))
+    if _allowance(run)<1:
+        raise ValueError('incremental Scout requires one novel simulation budget')
+    return history
+
+
+def validate_parent_plan(task, tree, resources):
+    """Allow exactly the verified baseline to appear in an otherwise novel draft."""
+    identity=task['identity'];owner=identity['config']['retrieval_review_owner']
+    history=verify_round_owner(Path(identity['task_directory']),owner,identity)
+    validated=validate_tree(tree,resources)
+    if validated['status']!='validated':
+        raise ValueError('incremental Scout invalid fork')
+    node,=validated['tree']['nodes']
+    _parent_matches(node,history['parent'])
+    child=node['expected']['treatment']['simulation_identity']
+    if child in {r['expression_hash'] for r in history['rows']}:
+        raise ValueError('incremental Scout treatment already measured')
+    return history['parent']['row']['expression_hash']
+
+
+def _execute(run,directory,claim,owner,package,config,history):
+    from wqb import cli,simulator
+    from wqb.generator import simulation_payload
+    from wqb.scout_execution import _node,fetch_measured_arm
+    node=_node(run,package,claim,directory=directory,version=4)
+    _parent_matches(node,history['parent'])
+    arm=node['expected']['treatment'];payload=simulation_payload(arm['settings'],arm['expression'])
+    prior=os.environ.get(DEADLINE_ENV)
+    if os.environ.get(CONTROL_ENV)!=str(run) or not prior:
+        return 'unresolved'
+    deadline=min(float(prior),time.monotonic()+claim['limits']['execution_seconds'])
+    def fence(lane,actual):
+        if lane!=run or actual!=payload or time.monotonic()>=deadline or _read(_safe(directory,'package.json'))!=package:
+            raise ValueError('incremental Scout execution authority changed')
+        verify_round_owner(directory,owner,sealed=True)
+        if _node(run,package,claim,directory=directory,version=4)!=node:
+            raise ValueError('incremental Scout execution seal changed')
+    with _safe(directory,'execution.json').open('x',encoding='utf8') as stream:
+        import json
+        json.dump(dict(package_sha256=_digest(package)),stream)
+    try:
+        os.environ[DEADLINE_ENV]=str(deadline)
+        fence(run,payload)
+        client=cli.build_client(dict(request_timeout_seconds=config.get('request_timeout_seconds',30),
+            max_retries=config.get('max_retries',1),base_backoff_seconds=config.get('base_backoff_seconds',3),active_workflow_run_dir=str(run)))
+        client.measurement_window_required=True;client.before_simulation_reservation=fence
+        location=simulator.submit_simulation(client,payload)
+        progress=simulator.poll_simulation(client,location,max_retry_after_wait_seconds=120)
+        alpha_id=progress.get('alpha')
+        if not isinstance(alpha_id,str) or not alpha_id:
+            raise ValueError('incremental Scout incomplete child result')
+        child=fetch_measured_arm(client,alpha_id,arm,claim['scope'],run.name)
+        current=_history(run,claim['round'])
+        if current!=history:
+            raise ValueError('incremental Scout parent changed during execution')
+        check_submission_allowed()
+        result=_round_record(run,directory,claim,package,child,location,history)
+        _write(_safe(directory,'results.json'),result)
+        _write(_safe(directory,'checked.json'),dict(results_sha256=_digest(result)))
+        return 'checked'
+    except Exception as error:
+        _write(_safe(directory,'unresolved.json'),dict(error_type=type(error).__name__))
+        return 'unresolved'
+    finally:
+        os.environ[DEADLINE_ENV]=prior
+
+
+def _verified_stop(run,index):
+    from wqb.retrieval_research_planning import read_design_task,check_plan_content
+    directory=_directory(run,index);history=_history(run,index)
+    claim=_read(_safe(directory,'claim.json'));package=_read(_safe(directory,'package.json'))
+    outcome=_read(_safe(directory,'outcome.json'));task=read_design_task(directory)
+    group,owner,start,config=_authority(run)
+    if (claim['history_sha256']!=_digest(history) or claim['parent']!=history['parent'] or claim['round']!=index
+            or claim['manifest_sha256']!=group['manifest_sha256'] or claim['config_sha256']!=_digest(config)
+            or claim['request_id']!=start['request_id'] or claim['run_id']!=run.name or claim['task_id']!=owner['task_id']
+            or package['status']!='stopped' or outcome['status']!='stopped' or outcome['record_sha256']!=_digest(package)
+            or outcome['claim_sha256']!=_digest(claim) or package['claim_sha256']!=_digest(claim)
+            or package['task_sha256']!=task['state_sha256'] or task['status']!='completed'
+            or not check_plan_content(task['answer'],incremental_stop=True)
+            or task['result']['scout_stop_reason']!=package['stop_reason'] or _safe(directory,'execution.json').exists()):
+        raise ValueError('incremental Scout stop receipt changed')
+    return dict(status='finished',rows=history['rows'],incumbent=history['parent']['row'],
+                rounds=history['rounds'],stop_reason=package['stop_reason'])
+
+
+def _finish_path(run):
+    return _safe(run,'scout_rounds/finish.json')
+
+
+def _finished_view(run):
+    """A finished Scout cannot reopen on a new daily budget or restart."""
+    receipt=_read(_finish_path(run))
+    group,task,start,config=_authority(run)
+    unsigned={k:v for k,v in receipt.items() if k!='receipt_sha256'}
+    index=receipt['next_round'];reason=receipt['reason']
+    if (receipt['receipt_sha256']!=_digest(unsigned) or receipt['run_id']!=run.name
+            or receipt['task_id']!=task['task_id'] or receipt['manifest_sha256']!=group['manifest_sha256']
+            or receipt['request_id']!=start['request_id'] or receipt['config_sha256']!=_digest(config)
+            or type(index) is not int or not 2<=index<=group['scout_fork_limit']+1
+            or reason not in ('depth_limit','budget','qualified','resource_budget','context_bound','model_stop')):
+        raise ValueError('incremental Scout finish receipt changed')
+    history=_history(run,index)
+    if receipt['history_sha256']!=_digest(history) or receipt['incumbent_sha256']!=_digest(history['parent']):
+        raise ValueError('incremental Scout final history changed')
+    if any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index+(reason=='model_stop'))}
+           for p in _finish_path(run).parent.iterdir()):
+        raise ValueError('unexpected incremental Scout round after finish')
+    if reason=='model_stop':
+        return _verified_stop(run,index)
+    if reason=='depth_limit' and index!=group['scout_fork_limit']+1:
+        raise ValueError('incremental Scout depth finish changed')
+    if reason=='qualified' and not history['parent']['row']['hard_pass']:
+        raise ValueError('incremental Scout qualification changed')
+    return dict(status='finished',rows=history['rows'],incumbent=history['parent']['row'],rounds=history['rounds'],stop_reason=reason)
+
+
+def _finish(run,history,index,reason):
+    import json
+    group,task,start,config=_authority(run)
+    path=_finish_path(run);path.parent.mkdir(exist_ok=True)
+    receipt=dict(run_id=run.name,task_id=task['task_id'],manifest_sha256=group['manifest_sha256'],
+        request_id=start['request_id'],config_sha256=_digest(config),next_round=index,reason=reason,
+        history_sha256=_digest(history),incumbent_sha256=_digest(history['parent']))
+    try:
+        with path.open('x',encoding='utf8') as stream:
+            json.dump(dict(receipt,receipt_sha256=_digest(receipt)),stream,sort_keys=True,allow_nan=False)
+    except FileExistsError:
+        pass
+    return _finished_view(run)
+
+
+def advance_incremental(run):
+    """One completed feedback extension per call; no replay from an occupied slot."""
+    from wqb.scout_review import seal_review
+    run=Path(run).absolute()
+    group,task,start,config=_authority(run)
+    if _finish_path(run).exists():
+        return _finished_view(run)
+    limit=group['scout_fork_limit'];index=2
+    while index<=limit and _directory(run,index).exists():
+        if not _safe(_directory(run,index),'checked.json').is_file():
+            outcome = _safe(_directory(run,index),'outcome.json')
+            if outcome.is_file() and _read(outcome).get('status')=='stopped':
+                _verified_stop(run,index)
+                return _finish(run,_history(run,index),index,'model_stop')
+            return dict(status='unresolved',round=index)
+        index+=1
+    round_root=_finish_path(run).parent
+    if round_root.exists() and any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index)}
+            for p in round_root.iterdir()):
+        raise ValueError('incremental Scout round sequence changed')
+    history=_history(run,index)
+    if index>limit or _allowance(run)<1:
+        return _finish(run,history,index,'depth_limit' if index>limit else 'budget')
+    # Further refinement is unnecessary once the incumbent is already qualified.
+    if history['parent']['row']['hard_pass']:
+        return _finish(run,history,index,'qualified')
+    parent=history['parent']['row'];prior=os.environ.get(DEADLINE_ENV)
+    if os.environ.get(CONTROL_ENV)!=str(run) or not prior or float(prior)-time.monotonic()<240:
+        return dict(status='unresolved',round=index,reason='runtime deadline')
+    limits=dict(model_calls=1,resource_queries=min(12,config.get('retrieval_max_queries',12)),
+        validations=min(4,config.get('retrieval_max_validations',4)),returned_bytes=min(32768,config.get('retrieval_max_returned_bytes',32768)),
+        planning_seconds=120,execution_seconds=120,simulations=1)
+    if limits['resource_queries']<4 or limits['validations']<1:
+        return _finish(run,history,index,'resource_budget')
+    feedback=dict(round=index,fork_limit=limit,parent=dict(expression=parent['expression'],metrics=parent['metrics'],failed=parent['failed']),
+        previous_outcome=history['comparison']['outcome'],previous_reasons=history['comparison']['reasons'],
+        attempts=[dict(expression=r['expression'],metrics=r['metrics']) for r in history['rows']])
+    # An oversized measured context is a stop, not an unbounded token budget.
+    import json
+    if len(json.dumps(feedback,allow_nan=False).encode())>8192:
+        return _finish(run,history,index,'context_bound')
+    check_account_cooldown(_safe(task_for_root(run.parent)[0],'research_groups/account_cooldown'),submission=True)
+    directory=_directory(run,index);directory.parent.mkdir(exist_ok=True)
+    try:
+        directory.mkdir()
+    except FileExistsError:
+        return dict(status='unresolved',round=index)
+    claim=dict(execution_version=4,round=index,fork_limit=limit,run_id=run.name,task_id=task['task_id'],
+        manifest_sha256=group['manifest_sha256'],group_revision=group['request_revision'],request_id=start['request_id'],
+        config_sha256=_digest(config),history_sha256=_digest(history),parent=history['parent'],scope=parent['scope'],
+        settings=parent['settings'],period=parent['measurement_period'],feedback=feedback,feedback_sha256=_digest(feedback),
+        limits=limits,claimed_at=datetime.now(timezone.utc).isoformat())
+    _write(_safe(directory,'claim.json'),claim)
+    owner=dict(mode='incremental_v4',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
+    def verify_source():
+        if _history(run,index)!=history:
+            raise ValueError('incremental Scout source changed')
+    objective=dict(title='Use the measured parent as baseline and test one novel treatment.',scout_review=feedback)
+    package=seal_review(run,claim,config,directory,owner,objective,verify_source)
+    if package['status']=='stopped':
+        _verified_stop(run,index)
+        return _finish(run,history,index,'model_stop')
+    if package['status']!='sealed':
+        return dict(status='unresolved',round=index,planning_status=package['status'])
+    status=_execute(run,directory,claim,owner,package,config,history)
+    if status!='checked':
+        return dict(status='unresolved',round=index)
+    return dict(status='checked',round=index)

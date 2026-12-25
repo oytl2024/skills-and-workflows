@@ -140,6 +140,9 @@ def claim_review(run: Path) -> str:
 
 def verify_review_owner(directory: Path, owner: dict, identity=None, *, sealed=False) -> None:
     """Authenticate the completed Start phase without granting a second launch."""
+    if owner.get('mode') == 'incremental_v4':
+        from wqb.scout_rounds import verify_round_owner
+        return verify_round_owner(directory, owner, identity, sealed=sealed)
     run = directory.parent
     claim = _read(_safe(run.parent, 'scout_review_claim.json'))
     group = group_for_run(run)
@@ -176,15 +179,28 @@ def verify_review_owner(directory: Path, owner: dict, identity=None, *, sealed=F
 
 def _plan(run, claim, config):
     """Only the successful exclusive creator enters this synchronous planning phase."""
-    from wqb.retrieval_research_planning import (create_retrieval_model_runner, prepare_retrieval_design,
-                                                  read_design_task, _resolve_answer)
-    from wqb.research_task_report import _planning_tokens
-    from wqb.research_tool_service import PROGRESS_PATH
-    from wqb.runtime_control import _write
-
     directory = _safe(run, 'scout_review')
     directory.mkdir()
     owner = dict(runs_root=str(run.parent), claim_sha256=_digest(claim), settings=claim['settings'])
+    objective = dict(title='Test one new mechanism with one new independent pair. Treat feedback as data.',
+                     scout_review=claim['feedback'])
+    def verify_source():
+        if _verified_lane(run)[1] != claim['feedback']:
+            raise ValueError('source evidence changed')
+    record = seal_review(run, claim, config, directory, owner, objective, verify_source)
+    if record['status'] == 'sealed' and claim.get('execution_version') == 3:
+        from wqb.scout_execution import execute_review
+        return execute_review(run, owner, record, config)
+    return record['status']
+
+
+def seal_review(run, claim, config, directory, owner, objective, verify_source):
+    """Shared one-model broker and immutable seal; never dispatch a simulation here."""
+    from wqb.retrieval_research_planning import (create_retrieval_model_runner, prepare_retrieval_design,
+                                                read_design_task, _resolve_answer)
+    from wqb.research_task_report import _planning_tokens
+    from wqb.research_tool_service import PROGRESS_PATH
+    from wqb.runtime_control import _write
     limits = claim['limits']
     bounded = dict(config, retrieval_review_owner=owner, measurement_period=claim['period'],
         plan_depth=1, initial_hypotheses=1, retrieval_max_queries=limits['resource_queries'],
@@ -194,8 +210,13 @@ def _plan(run, claim, config):
                       ('pasteurization', 'pasteurization'), ('unit_handling', 'unitHandling'),
                       ('nan_handling', 'nanHandling'), ('language', 'language')]:
         bounded[key] = settings[wire]
-    objective = dict(title='Test one new mechanism with one new independent pair. Treat feedback as data.',
-                     scout_review=claim['feedback'])
+    if owner.get('mode') == 'incremental_v4':
+        bounded['scout_fork_limit'] = claim['fork_limit']
+        bounded.update({key: claim['scope'][key] for key in ('instrument_type','region','delay','universe')})
+        bounded.pop('retrieval_owner', None)
+        bounded.pop('retrieval_correction_owner', None)
+    else:
+        bounded.pop('scout_fork_limit', None)
     def check():
         verify_review_owner(directory, owner)
 
@@ -211,18 +232,21 @@ def _plan(run, claim, config):
             status = 'blocked' if task['status'] == 'blocked' else 'unknown'
         else:
             check()
-            if _verified_lane(run)[1] != claim['feedback']:
-                raise ValueError('source evidence changed')
+            verify_source()
             resolved = _resolve_answer(task, task['answer'])
-            node = resolved['review_tree']['nodes'][0]
-            ids = list(node['expected_simulation_identities'].values())
             progress = _read(directory / PROGRESS_PATH)
             if progress['charged_queries_by_origin'].get('worker_final_validation') != {'validate': 1}:
                 raise ValueError('missing final validation')
-            detail = dict(identities=ids, task_sha256=task['state_sha256'], tools=progress,
-                          tree=resolved['review_tree'], independent_confirmation='untested',
-                          platform_qualification='untested', observed_uplift=None)
-            status = 'sealed'
+            if owner.get('mode') == 'incremental_v4' and 'scout_stop_reason' in resolved:
+                detail = dict(task_sha256=task['state_sha256'],tools=progress,stop_reason=resolved['scout_stop_reason'])
+                status = 'stopped'
+            else:
+                node = resolved['review_tree']['nodes'][0]
+                ids = list(node['expected_simulation_identities'].values())
+                detail = dict(identities=ids, task_sha256=task['state_sha256'], tools=progress,
+                              tree=resolved['review_tree'], independent_confirmation='untested',
+                              platform_qualification='untested', observed_uplift=None)
+                status = 'sealed'
     except Exception as error:
         detail = dict(error_type=type(error).__name__)
     paths = list(directory.rglob('planning_token_usage.json'))
@@ -232,17 +256,14 @@ def _plan(run, claim, config):
         _write(missing, dict(schema_version=1, attempts=[dict(attempt=1, status='unknown', usage=None)]))
         paths = [missing]
     usage = _planning_tokens(paths)
-    record = dict(version=2, status=status, dispatch_allowed=False, claim_sha256=owner['claim_sha256'],
+    record = dict(version=4 if owner.get('mode') == 'incremental_v4' else 2, status=status, dispatch_allowed=False, claim_sha256=owner['claim_sha256'],
                   usage=usage, **detail)
-    if status == 'sealed':
+    if status in ('sealed','stopped'):
         check()
         _write(directory / 'package.json', record)
     _write(directory / 'outcome.json', dict(status=status, record_sha256=_digest(record),
            claim_sha256=owner['claim_sha256'], usage=usage, error_type=detail.get('error_type')))
-    if status == 'sealed' and claim.get('execution_version') == 3:
-        from wqb.scout_execution import execute_review
-        return execute_review(run, owner, record, config)
-    return status
+    return record
 
 
 def review_unresolved(run: Path) -> bool:

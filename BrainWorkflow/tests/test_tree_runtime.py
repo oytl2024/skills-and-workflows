@@ -299,7 +299,7 @@ class TreeRuntimeTests(unittest.TestCase):
               patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules())):
             return advance_post_schedule_stage(self.run, 'scout_seed')
 
-    def _task_lane(self, cap=8, sibling=False, version=1):
+    def _task_lane(self, cap=8, sibling=False, version=1, fork_limit=2):
         from wqb.research_tasks import create_task, update_task
         from wqb.research_group import create_group, resume_group
         from wqb.daily_simulation_budget import ensure_daily_policy
@@ -316,7 +316,8 @@ class TreeRuntimeTests(unittest.TestCase):
                 plans.append(dict(run_id='peer', plan_digest='b'*64))
             self.group = create_group(runs, plans,
                 dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=1),
-                task_simulation_cap=cap, scout_review_version=version)
+                task_simulation_cap=cap, scout_review_version=version,
+                **({'scout_fork_limit': fork_limit} if version == 4 else {}))
             update_task(root, task['task_id'], status='running', group_dir=self.group['group_dir'])
             return runs / 'lane'
 
@@ -325,13 +326,25 @@ class TreeRuntimeTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.run = lane = self.fixture.run
         group = self.group
+        if version == 4:
+            self.fixture.tree['nodes'] = [n for n in self.fixture.tree['nodes'] if n['node_id'] == 'root']
+            self.fixture.tree['nodes'][0]['targets'] = dict(baseline=[], treatment=[])
         self.fixture.freeze()
         control = json.loads((lane / 'runtime_control.json').read_text())
         _write(lane / 'runtime_control.json', dict(control, enable_live_api=True))
         if sibling:
             for name in ('runtime_control.json', 'runtime_status.json'):
                 _write(lane.parent / 'peer' / name, json.loads((lane / name).read_text()))
-        active = resume_group(Path(group['group_dir']), group['request_revision'])
+        if version == 4:
+            # Synthetic running authority, while production v4 launch remains intentionally disabled.
+            from datetime import datetime, timezone
+            from wqb.research_group import read_group
+            intent_path = Path(group['group_dir']) / 'group_intent.json'
+            intent = json.loads(intent_path.read_text())
+            _write(intent_path, dict(intent, desired_state='running', active_since=datetime.now(timezone.utc).isoformat()))
+            active = read_group(Path(group['group_dir']))
+        else:
+            active = resume_group(Path(group['group_dir']), group['request_revision'])
         from wqb.console_start import _write_request
         _write_request(lane.parent, dict(group_dir=group['group_dir'], request_id='synthetic',
             status='completed', group_dispatch=dict(status='acknowledged', request_revision=active['request_revision']),
@@ -339,8 +352,161 @@ class TreeRuntimeTests(unittest.TestCase):
                 selected_scope=self.fixture.scope, task_simulation_cap=cap, scout_review_version=version,
                 ai_executor='codex', retrieval_max_queries=4 if version >= 2 else 2,
                 expression_tool_version=1, live_mcp_version=1, direct_knowledge_version=1,
-                independent_tasks_version=1, neutralization='NONE')))
+                independent_tasks_version=1, neutralization='NONE',
+                **({'plan_depth':fork_limit, 'pause_after_seal':True} if version == 4 else {}))))
         return lane.parent / 'scout_review_claim.json'
+
+    def _incremental_case(self,case='ok'):
+        import os, time, subprocess
+        from wqb import codex_ai_worker, retrieval_research_planning as planning
+        from wqb.client import WQBClient
+        from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV
+        from wqb.daily_simulation_budget import read_daily_budget, charge_daily_budget
+        from wqb.research_group import reserve_payloads, record_payload_outcome
+        from tests.test_expression_tools import call, field, literal
+        from tests.test_model_schema_transport import wire_answer
+        self._task_lane(version=4, cap=2 if case=='budget' else 3 if case=='exact_cap' else 5, fork_limit=1 if case=='depth1' else 2)
+        from wqb.console_start import read_start_request
+        config = read_start_request(self.run.parent)['preplanned_config']
+        scope = {key:self.fixture.scope[key] for key in ('region','delay','universe')}
+        deferred=['SELF_CORRELATION'] if case=='deferred_checks' else []
+        parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=[], pending=deferred, measurement_scope=scope)
+        source_calls, model_calls, posts = [], [], []
+        def initial(config, metadata):
+            source_calls.append(metadata)
+            result = self.source(config, metadata)
+            rows = [self.fixture.checked(sharpe=.8, fitness=.5, failed=[], pending=deferred, measurement_scope=scope), parent]
+            ids = reserve_payloads(self.run, [dict(regular=r['expression'], settings=r['settings']) for r in rows])
+            charge_daily_budget(self.run, len(ids))
+            record_payload_outcome(self.run, ids, Mock(status_code=201, headers={'Location':'https://api.worldquantbrain.com/simulations/initial'}))
+            Path(result['run_dir'], 'all_alphas.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            return result
+        def model_transport(argv, *args):
+            if '--output-last-message' not in argv:
+                codex_ai_worker.run_worker(Path(argv[-2]), Path(argv[-1]))
+                return subprocess.CompletedProcess(argv, 0, '', '')
+            model_calls.append(argv)
+            self.assertIn(parent['expression'], argv[-1])
+            directory = self.run / 'scout_rounds/round-2'
+            node = field('pulse_field','other' if case=='wrong_dataset' else 'fictional')
+            proposed = dict(summary='Evaluate longer signal horizon.', selection=[], history_selection=[], data_characteristics=[],
+                designs=[dict(design_version=4,hypothesis='Test persistence of the impulse.',
+                    baseline=call('ts_delta',node,literal(5)), treatment=call('ts_delta',node,literal(22)),repair_recipe={})],
+                tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
+                    targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
+            if case=='bad_parent':
+                proposed['designs'][0]['baseline']=node
+            if case=='stop_plan':
+                proposed=dict(summary='No additional economic hypothesis is supported.',designs=[],selection=[],history_selection=[],data_characteristics=[],tree=dict(roots=[],nodes=[]))
+            if case=='stop_during_model':
+                from wqb.research_group import read_group,stop_group
+                group=Path(self.group['group_dir'])
+                stop_group(group,read_group(group)['request_revision'])
+            if case=='tamper':
+                source=next(self.run.parent.glob('source-*/all_alphas.jsonl'))
+                source.write_bytes(source.read_bytes()+b' ')
+            schema = planning.read_design_task(directory)['brief']['output_schema']
+            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire_answer(schema,proposed)))
+            return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
+        resources = Mock()
+        def resource(path):
+            if path.startswith('/data-fields?'):
+                return dict(results=[dict(id='pulse_field',dataset=dict(id='other' if case=='wrong_dataset' else 'fictional'),type='MATRIX')],count=1)
+            if path == '/operators':
+                return [dict(name='ts_delta',definition='ts_delta(x,d)')]
+            self.fail('unexpected resource '+path)
+        resources.get_json.side_effect=resource
+        client=WQBClient();client.authenticated=True
+        def dispatch(method,url,**kw):
+            if method=='POST':
+                posts.append(kw['json'])
+                if case=='unknown':
+                    import requests
+                    raise requests.Timeout()
+                return Mock(status_code=201,headers={'Location':'https://api.worldquantbrain.com/simulations/child'})
+            response=Mock(status_code=200,headers={})
+            if '/simulations/' in url:
+                response.json.return_value=dict(status='COMPLETE',alpha=None if case=='partial' else 'child-alpha')
+            else:
+                response.json.return_value=dict(id='child-alpha',regular=dict(code=posts[0]['regular']),settings=posts[0]['settings'])
+            return response
+        from types import SimpleNamespace
+        summary=Mock(hard_pass=not deferred,pending=[SimpleNamespace(name=x) for x in deferred],failed=[],warnings=[],metrics=dict(sharpe=1.5,fitness=1.2,turnover=.2,returns=.15,startDate=self.fixture.period['start'],endDate=self.fixture.period['end']))
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.tree_runtime._decision_for_source',return_value=None),
+              patch('wqb.client.WQBClient',return_value=resources),
+              patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
+              patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
+              patch('wqb.cli.build_client',return_value=client),patch.object(client,'_dispatch',side_effect=dispatch),
+              patch('wqb.checker.fetch_check_summary',return_value=summary)):
+            for i in range(4):
+                result=subject.continue_tree(self.run,config,f'2026-10-23T00:00:0{i}Z',enable_live_api=True,source_batch_runner=initial)
+            if case=='budget':
+                # A later allowance change must not silently reopen a finished Scout.
+                with patch('wqb.scout_rounds._allowance',return_value=5):
+                    result=subject.continue_tree(self.run,config,'2026-10-24T00:00:00Z',enable_live_api=True,source_batch_runner=initial)
+        self.assertEqual(len(source_calls),1)
+        self.assertEqual(len(model_calls),0 if case in ('budget','depth1') else 1,result)
+        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks') else 0,result)
+        if case not in ('ok','exact_cap','deferred_checks'):
+            self.assertEqual(read_daily_budget(self.run)['task_used'],3 if case in ('unknown','partial') else 2)
+            if case=='stop_during_model':
+                self.assertEqual(result['next_action'],'runtime-paused')
+                return
+            self.assertEqual(result['adaptive_scout']['status'],'finished' if case in ('budget','depth1','stop_plan') else 'unresolved')
+            self.assertFalse((self.run/'scout_rounds/round-3').exists())
+            if case=='stop_plan':
+                self.assertIn('No additional',result['adaptive_scout']['stop_reason'])
+            return
+        self.assertIsInstance(posts[0],dict)
+        self.assertEqual(posts[0]['regular'],'ts_delta(pulse_field, 22)')
+        self.assertEqual(read_daily_budget(self.run)['task_used'],3)
+        self.assertEqual(result['adaptive_scout']['status'],'finished')
+        self.assertEqual(len(result['adaptive_scout']['rows']),3)
+        self.assertEqual(result['adaptive_scout']['incumbent']['alpha_id'],'child-alpha')
+        if case=='deferred_checks':
+            self.assertFalse(result['adaptive_scout']['incumbent']['hard_pass'])
+            self.assertEqual(result['adaptive_scout']['incumbent']['pending'],deferred)
+        package=json.loads((self.run/'scout_rounds/round-2/package.json').read_text())
+        self.assertEqual(package['usage']['measured_input_plus_output_tokens'],120)
+        self.assertEqual(package['usage']['measured_attempts'],1)
+        self.assertFalse((self.run/'scout_rounds/round-3').exists())
+
+    def test_incremental_two_forks_reuse_measured_parent(self):
+        self._incremental_case()
+
+    def test_incremental_unknown_child_never_replays(self):
+        self._incremental_case('unknown')
+
+    def test_incremental_parent_mismatch_blocks_novel_post(self):
+        self._incremental_case('bad_parent')
+
+    def test_incremental_tampered_source_blocks_post(self):
+        self._incremental_case('tamper')
+
+    def test_incremental_model_can_stop_and_receipt_is_not_replayed(self):
+        self._incremental_case('stop_plan')
+
+    def test_incremental_depth_one_only_initial_fork(self):
+        self._incremental_case('depth1')
+
+    def test_incremental_task_budget_exhausted_before_model(self):
+        self._incremental_case('budget')
+
+    def test_incremental_dataset_identity_mismatch_blocks_post(self):
+        self._incremental_case('wrong_dataset')
+
+    def test_incremental_stop_during_model_blocks_post(self):
+        self._incremental_case('stop_during_model')
+
+    def test_incremental_partial_child_never_replays(self):
+        self._incremental_case('partial')
+
+    def test_incremental_exact_cap_measured_child_is_retained(self):
+        self._incremental_case('exact_cap')
+
+    def test_incremental_deferred_submission_checks_do_not_block_research(self):
+        self._incremental_case('deferred_checks')
 
     def _review(self, mode='valid', version=2):
         import subprocess

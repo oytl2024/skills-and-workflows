@@ -141,3 +141,34 @@ Version 4 does **not** launch workers yet: both Start admission and group
 resume refuse it until the measured-feedback continuation is implemented
 and verified. This allows inspection of the reduced initial planning contract
 without spending real simulations or falsely claiming iterative execution.
+
+### Verified continuation engine (still preview)
+
+The tree runtime now hands off a finished initial pair before publishing its
+canonical results. Each lane claims an exclusive `scout_rounds/round-N`
+slot, binds the original Start, group revision, complete earlier source hashes,
+selected measured parent and cumulative round limit, and invokes the existing
+retrieval broker once. The model sees measured metrics, prior expressions and
+comparison reasons; it can explicitly stop with an empty plan and a reason.
+An invalid/unknown plan is not a valid stop and cannot be replayed.
+
+The new baseline must exactly match the prior measured expression, simulation
+identity, settings, scope, dates and field dataset/ID/type bindings. The original
+compiler/evaluator context and shared sent ledger are rechecked. Only a novel
+treatment enters the existing single-simulation POST fence; the baseline is
+not charged again. This is equality of the observable evaluation contract,
+not proof that an external vendor never revises historical data. The two-round
+synthetic test charges 2 + 1 evaluations, retains the incumbent chosen by the
+frozen comparison policy, and records all planning receipts. Same-window
+improvements remain exploratory, independent confirmation is untested.
+
+The new round receipts are not yet integrated into final canonical result
+publication, Seed/Repair or retirement. As before, the version 4 production
+worker admission guard stays disabled until those boundaries are verified.
+
+A terminal Scout decision now also creates a write-once `scout_rounds/finish.json`
+receipt, binding the measured prefix and chosen incumbent to the original Start.
+Depth, budget, qualification, bounded context or an explicit model stop cannot
+silently reopen the Scout on a later allowance change. Submission-only pending
+checks remain pending: they do not block comparable research measurements and
+are never interpreted as platform qualification.
