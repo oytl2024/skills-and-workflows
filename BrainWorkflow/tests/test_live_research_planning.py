@@ -92,6 +92,74 @@ class LiveResearchPlanningTests(unittest.TestCase):
             spawn.assert_not_called()
             self.assertEqual(read_group(Path(group['group_dir']))['desired_state'], 'paused')
 
+    def test_incremental_independent_console_start_prepares_but_cannot_launch_preview(self):
+        """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
+        from tests.test_console_start import PreplannedConsoleStartTests
+        from wqb import console_start, console_server
+        from wqb.console_jobs import create_job, finish_job
+        from wqb.research_task_console import start_task, stop_task
+        from wqb.research_tasks import read_task, task_paths
+        from wqb.research_group import read_group
+        from wqb.retrieval_research_planning import query_design_task
+        host = PreplannedConsoleStartTests()
+        host.setUp()
+        self.addCleanup(host.doCleanups)
+        config = dict(host.config, independent_tasks_version=1, scout_review_version=4,
+            pause_after_seal=True, task_simulation_cap=8, parallel_workflows=1, plan_depth=4,
+            initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=True)
+        config['research_policy'] = dict(preplanned_tree_version=1, execution_package_version=1,
+            retrieval_design_version=1, direct_knowledge_version=1, live_mcp_version=1)
+        (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config), encoding='utf8')
+        answer = dict(summary='One controlled experiment.', designs=[design()], selection=[], history_selection=[],
+            data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(node_id='r', parent_id=None,
+                parent_arm_id=None, design_index=0, targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
+        client = Mock()
+        client.get_json.side_effect = [dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
+            [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)')]]
+        models, jobs = [], []
+        def factory(directory, _config, check):
+            def model(brief):
+                check()
+                models.append(directory)
+                self.assertEqual((brief['plan_depth'],brief['max_width'],brief['scout_fork_limit']),(1,1,4))
+                query_design_task(directory,'get_datafields',{})
+                query_design_task(directory,'get_operators',{})
+                return answer
+            return model
+        def background(scoped, form, action):
+            job=create_job(scoped.job_root,action,['fictional-preparation'],scoped.workflow_root)
+            request=console_start.register_start(scoped,form,job.job_id)
+            jobs.append((scoped,form,job,request))
+            return job
+        with (patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
+              patch('wqb.client.WQBClient',return_value=client),
+              patch('wqb.retrieval_research_planning.create_retrieval_model_runner',side_effect=factory),
+              patch('wqb.initial_model_worker.create_initial_model_runner',side_effect=AssertionError('legacy model')),
+              patch('wqb.research_group_driver.start_group_workers',side_effect=AssertionError('preview worker launch')) as launch,
+              patch.object(console_server,'_record_async_console_job_context')):
+            accepted=start_task(host.paths,dict(action='start',command_id='incremental-preview',
+                selected_option_id=host.case.option['option_id']))
+            self.assertEqual(accepted['status'],'accepted')
+            scoped,form,job,request=jobs[0]
+            result=console_start.execute_start(scoped,form,request['request_id'])
+            self.assertTrue(result['passed'],result)
+            Path(job.stdout_path).write_text(json.dumps(result),encoding='utf8')
+            completed=finish_job(job,'completed',exit_code=0)
+            console_server._complete_start_job(scoped,completed)
+            console_server._complete_start_job(scoped,completed)
+            task=read_task(host.paths.runs_root,accepted['task_id'])
+            self.assertEqual(task['status'],'prepared')
+            self.assertEqual(len(models),1)
+            group=read_group(Path(task['group_dir']))
+            self.assertEqual(group['desired_state'],'paused')
+            self.assertEqual(console_start.read_start_request(scoped.runs_root)['group_dispatch']['status'],'prepared')
+            self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
+            self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
+            self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
+            launch.assert_not_called()
+        self.assertEqual(len(models),1)
+        self.assertFalse((Path(task['group_dir'])/'worker_start.json').exists())
+
     def test_validate_reports_exact_shared_root_before_seal(self):
         from copy import deepcopy
         from wqb.cli import simulation_identity_hash

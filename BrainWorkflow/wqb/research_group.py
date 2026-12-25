@@ -237,6 +237,20 @@ def require_group_running(run: Path) -> None:
     from wqb.runtime_control import RuntimePaused, RuntimeBudgetExhausted
     if row['desired_state'] != 'running':
         raise RuntimePaused('research group is paused')
+    if row.get('scout_review_version') == 4:
+        # The first pair must have the same explicit Start authority as all
+        # continuation rounds. A running group alone can precede the durable
+        # Console dispatch acknowledgment (or survive its loss).
+        from wqb.console_start import read_start_request
+        start = read_start_request(Path(run).parent)
+        dispatch = start.get('group_dispatch', {})
+        if (not owner or owner[1]['status'] != 'running'
+                or owner[1].get('group_dir') != row['group_dir']
+                or start.get('status') != 'completed' or start.get('group_dir') != row['group_dir']
+                or not start.get('request_id') or start.get('preplanned_config', {}).get('scout_review_version') != 4
+                or dispatch.get('status') != 'acknowledged'
+                or dispatch.get('request_revision') != row['request_revision']):
+            raise RuntimePaused('incremental Scout Start dispatch not acknowledged')
     if not row['authority']['enable_live_api']:
         raise RuntimePaused('group live API permission required')
     elapsed = row['elapsed_seconds']

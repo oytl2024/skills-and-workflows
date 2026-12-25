@@ -377,7 +377,17 @@ def cancel_start(runs_root: Path) -> dict:
             from wqb.console_api import _safe
             from wqb.research_group import read_group, stop_group
             group = _safe(Path(runs_root), Path(row['group_dir']))
-            stop_group(group, read_group(group)['request_revision'])
+            stopped = stop_group(group, read_group(group)['request_revision'])
+            # Independent task Stop is terminal. Its completed adaptive Start
+            # is also historical evidence for every measured round; cancelling
+            # the task must not rewrite the existing acknowledged receipt.
+            if (stopped.get('scout_review_version') == 4
+                    and row.get('status') == 'completed'
+                    and row.get('group_dispatch', {}).get('status') == 'acknowledged'):
+                from wqb.research_tasks import task_for_root, TERMINAL
+                owner = task_for_root(runs_root)
+                if owner and owner[1]['status'] in TERMINAL and owner[1].get('group_dir') == str(group):
+                    return row
         return _write_request(runs_root, {**row, "status": "cancelled", "passed": False,
                                          "error": "Stop requested; local Start preparation cancelled"})
 

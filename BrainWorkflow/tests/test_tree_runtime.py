@@ -803,10 +803,23 @@ class TreeRuntimeTests(unittest.TestCase):
                 self.assertEqual(attempt['max_simulations'],0)
                 self.assertEqual(read_daily_budget(self.run)['task_used'],3)
             return
-        # A Stop changes current authority, not the already verified evidence.
-        from wqb.research_group import stop_group,read_group
+        # The public task Stop is terminal, but must not destroy the original
+        # acknowledged Start that certifies historical round evidence.
+        from types import SimpleNamespace
+        from wqb.research_group import read_group
+        from wqb.research_task_console import stop_task
+        from wqb.research_tasks import task_for_root,read_task
+        workspace,owner=task_for_root(self.run.parent)
+        paths=SimpleNamespace(runs_root=workspace,knowledge_root=self.fixture.vault)
         group=Path(self.group['group_dir'])
-        stop_group(group,read_group(group)['request_revision'])
+        start_path=self.run.parent/'console_start/request.json'
+        original_start=start_path.read_bytes()
+        self.assertEqual(stop_task(paths,owner['task_id'])['message'],'stopped')
+        self.assertEqual(read_group(group)['desired_state'],'paused')
+        self.assertEqual(start_path.read_bytes(),original_start)
+        stopped=read_task(workspace,owner['task_id'])
+        self.assertEqual(stopped['status'],'stopped')
+        self.assertNotIn('unverified_incremental_scout',Path(stopped['report_path']).read_text())
         self.assertEqual(subject.verify_tree_results(self.run)['adaptive_scout'],verified['adaptive_scout'])
         from wqb.research_task_report import render_report
         from wqb.research_tasks import task_for_root
@@ -829,6 +842,81 @@ class TreeRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             subject.verify_tree_results(self.run)
         self.assertIn('unverified_incremental_scout',render_report(task))
+
+    def test_incremental_initial_post_requires_acknowledged_task_dispatch(self):
+        from wqb.research_tasks import task_for_root,update_task
+        from wqb.console_start import read_start_request,_write_request
+        from wqb.research_group import require_group_running
+        from wqb.runtime_control import RuntimePaused
+        self._task_lane(version=4)
+        workspace,task=task_for_root(self.run.parent)
+        receipt=read_start_request(self.run.parent)
+        require_group_running(self.run)
+        update_task(workspace,task['task_id'],status='prepared')
+        _write_request(self.run.parent,dict(receipt,group_dispatch=dict(status='unknown')))
+        with self.assertRaises(RuntimePaused):
+            require_group_running(self.run)
+        # The real SDK must refuse before authentication, identity reservation
+        # or accounting, not merely refuse in the adaptive planner.
+        import os
+        from wqb.client import WQBClient
+        from wqb.runtime_control import CONTROL_ENV
+        from wqb.daily_simulation_budget import read_daily_budget
+        client=WQBClient(session=Mock())
+        before=read_daily_budget(self.run)['task_used']
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run)}),
+              patch.object(client,'authenticate') as auth,
+              patch.object(client,'_dispatch') as dispatch):
+            with self.assertRaises(RuntimePaused):
+                client.post_json('/simulations',dict(regular='rank(fictional)',settings={}))
+            auth.assert_not_called()
+            dispatch.assert_not_called()
+        self.assertEqual(read_daily_budget(self.run)['task_used'],before)
+        self.assertFalse((workspace/'research_groups/simulation_reservations.json').exists())
+        _write_request(self.run.parent,receipt)
+        with self.assertRaises(RuntimePaused):
+            require_group_running(self.run)
+        update_task(workspace,task['task_id'],status='running')
+        _write_request(self.run.parent,dict(receipt,group_dispatch=dict(status='acknowledged',request_revision='stale')))
+        with self.assertRaises(RuntimePaused):
+            require_group_running(self.run)
+        _write_request(self.run.parent,receipt)
+        require_group_running(self.run)
+
+    def test_incremental_worker_waits_for_console_ack_and_fails_closed_on_stop(self):
+        from wqb.research_tasks import task_for_root,update_task
+        from wqb.console_start import read_start_request,_write_request
+        from wqb.research_group_driver import _await_incremental_dispatch
+        from wqb.runtime_control import RuntimePaused
+        self._task_lane(version=4)
+        workspace,task=task_for_root(self.run.parent)
+        receipt=read_start_request(self.run.parent)
+        revision=receipt['group_dispatch']['request_revision']
+        group=Path(self.group['group_dir'])
+        update_task(workspace,task['task_id'],status='prepared')
+        _write_request(self.run.parent,dict(receipt,group_dispatch=dict(status='unknown')))
+        def acknowledge(_):
+            _write_request(self.run.parent,receipt)
+            update_task(workspace,task['task_id'],status='running')
+        with patch('wqb.research_group_driver.time.sleep',side_effect=acknowledge) as wait:
+            _await_incremental_dispatch(self.run,group,revision)
+            wait.assert_called_once()
+        update_task(workspace,task['task_id'],status='prepared')
+        _write_request(self.run.parent,dict(receipt,group_dispatch=dict(status='unknown')))
+        from types import SimpleNamespace
+        clock=SimpleNamespace(monotonic=Mock(side_effect=[0,31]),sleep=Mock())
+        with patch('wqb.research_group_driver.time',clock):
+            with self.assertRaisesRegex(RuntimePaused,'timed out'):
+                _await_incremental_dispatch(self.run,group,revision)
+            clock.sleep.assert_not_called()
+        with self.assertRaisesRegex(RuntimePaused,'superseded'):
+            _await_incremental_dispatch(self.run,group,'stale')
+        def stop(_):
+            update_task(workspace,task['task_id'],status='stopped')
+        with patch('wqb.research_group_driver.time.sleep',side_effect=stop) as wait:
+            with self.assertRaises(RuntimePaused):
+                _await_incremental_dispatch(self.run,group,revision)
+            wait.assert_called_once()
 
     def test_incremental_two_forks_reuse_measured_parent(self):
         self._incremental_case()

@@ -413,6 +413,33 @@ def _lane_correction_planner(paths, run: Path, manifest: dict, config: dict):
     return plan
 
 
+def _await_incremental_dispatch(run, group, revision):
+    """Wait only for the original explicit dispatch acknowledgment, never replay it."""
+    from wqb.console_start import read_start_request
+    from wqb.research_tasks import task_for_root
+    from wqb.research_group import require_group_running
+    from wqb.runtime_control import RuntimePaused
+    deadline = time.monotonic() + 30
+    while True:
+        current = read_group(group)
+        owner = task_for_root(run.parent)
+        start = read_start_request(run.parent)
+        dispatch = start.get('group_dispatch', {})
+        if (current['desired_state'] != 'running' or current['request_revision'] != revision
+                or not owner or owner[1].get('group_dir') != str(group)
+                or start.get('group_dir') != str(group) or start.get('status') != 'completed'):
+            raise RuntimePaused('incremental Scout dispatch superseded or stopped')
+        if owner[1]['status'] == 'running':
+            require_group_running(run)
+            return
+        if (owner[1]['status'] != 'prepared' or dispatch.get('status') not in ('unknown', 'acknowledged')
+                or (dispatch.get('status') == 'acknowledged' and dispatch.get('request_revision') != revision)):
+            raise RuntimePaused('incremental Scout dispatch not acknowledged')
+        if time.monotonic() >= deadline:
+            raise RuntimePaused('incremental Scout dispatch acknowledgment timed out')
+        time.sleep(0.05)
+
+
 def run_group_lane(paths, group, run_dir, *, config, step=None) -> dict:
     """Input: paths/group/run, sanitized config dict and optional offline step callable.
 
@@ -423,6 +450,8 @@ def run_group_lane(paths, group, run_dir, *, config, step=None) -> dict:
     row, lanes = _prepared(paths, group)
     if run not in [item[0] for item in lanes]:
         raise ValueError('lane is not a prepared member of this group')
+    if row.get('scout_review_version') == 4:
+        _await_incremental_dispatch(run, group, row['request_revision'])
     control = _validate_control(run, row)
     bound = {**sanitize_worker_config(config), 'bound_group_lane': str(run),
         'active_workflow_run_dir': str(run), 'knowledge_root': str(paths.knowledge_root),
