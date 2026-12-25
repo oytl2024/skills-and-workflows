@@ -21,18 +21,38 @@ class DiscoveryRuntimeExecutor:
     def recover_checks(self, root: Path) -> dict:
         """Input: authorized active run Path. Output: receipt dict. Recover existing checks, never simulate or discover data."""
         from wqb import cli
-        from wqb.pending_check_recovery import recover_pending_checks, CHECK_RECOVERY_RECEIPT
+        from wqb.pending_check_recovery import recover_pending_checks, CHECK_RECOVERY_RECEIPT, _adaptive_original
         from wqb.runtime_control import _write
         source = root / 'stages/backtest/checks'
         source.mkdir(parents=True, exist_ok=True)
         check_submission_allowed()
+        originals=_adaptive_original(root)
+        if originals is not None:
+            import os
+            from wqb.runtime_control import CONTROL_ENV,RuntimePaused
+            from wqb.scout_rounds import _authority
+            if os.environ.get(CONTROL_ENV)!=str(root.resolve()):
+                raise RuntimePaused('adaptive check recovery requires the owning running lane')
+            _authority(root)
         try:
             client = cli.build_client({**self.config, 'max_retries': 0, 'request_timeout_seconds': 20})
+            if originals is not None:
+                client.measurement_window_required=True
             def fetch(identity):
                 """Input: existing Alpha ID str. Output: CheckSummary. Observe Pause before each bounded check."""
                 check_submission_allowed()
                 check_source_retry_authorization(source)
-                summary = cli.fetch_check_summary(client, identity)
+                if originals is not None:
+                    _authority(root)
+                    row, = [row for row in originals if row['alpha_id']==identity]
+                    matched=cli._match_frozen_inflight(client,[row],[identity])
+                    if not matched:
+                        raise ValueError('adaptive check recovery returned a foreign Alpha identity')
+                    summary=cli.fetch_check_summary(client,identity,alpha_detail=matched[0][2])
+                    check_submission_allowed()
+                    _authority(root)
+                else:
+                    summary = cli.fetch_check_summary(client, identity)
                 from wqb.rate_limit_state import reset_rate_limit
                 reset_rate_limit(source, 'existing_alpha_check_completed', utc_now())
                 return summary
@@ -44,13 +64,30 @@ class DiscoveryRuntimeExecutor:
                 from wqb.rate_limit_state import record_rate_limit
                 state = record_rate_limit(source, 'check_recovery', exc, {}, utc_now())
                 retry_at = str(state['retry_at'])
+            elif originals is not None:
+                from datetime import datetime,timezone,timedelta
+                from wqb.pending_check_recovery import CHECK_PENDING_RETRY_SECONDS
+                retry_at=(datetime.now(timezone.utc)+timedelta(seconds=CHECK_PENDING_RETRY_SECONDS)).isoformat()
             else:
                 raise RepairRecoveryPending('existing Alpha checks need network recovery; no simulation resubmitted') from exc
             path = root / CHECK_RECOVERY_RECEIPT
             saved = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-            _write(path, {**saved, 'status': 'paused', 'recovery_eligible': True,
-                          'rate_limit_retry_at': retry_at, 'rate_limit_source_run_dir': str(source)})
-            raise RepairRateLimited(retry_at, str(source)) from exc
+            error=RepairRateLimited(retry_at,str(source))
+            eligible=True
+            if originals is not None:
+                from wqb.pending_check_recovery import MAX_CHECK_ATTEMPTS
+                from wqb.stage_outcomes import research_benchmark_label
+                if not saved:
+                    raise RepairRecoveryPending('adaptive check recovery could not open its bounded receipt') from exc
+                eligible=any(saved['attempts'].get(identity,0)<MAX_CHECK_ATTEMPTS and
+                    (identity not in saved['results'] or research_benchmark_label(saved['results'][identity],root)=='pending_review')
+                    for identity in saved['target_ids'])
+                if not eligible:
+                    error=RepairRecoveryPending('adaptive check recovery attempts exhausted; no simulation resubmitted')
+            _write(path, {**saved, 'status': 'paused', 'recovery_eligible': eligible, 'blocker':str(error),
+                          'rate_limit_retry_at': retry_at if eligible else '',
+                          'rate_limit_source_run_dir': str(source) if eligible else ''})
+            raise error from exc
 
     def __call__(self, root: Path, parent: dict) -> list[dict]:
         """Input: active run Path and immutable seed row. Output: checked Discovery children with lineage."""

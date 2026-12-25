@@ -214,3 +214,28 @@ measurement remains unresolved without a second POST.
 This does not yet release the production guard: legal deferred-check recovery
 must be connected to the immutable Scout import and Seed, and terminal
 retirement must preserve the complete adaptive and Repair evidence.
+
+### Deferred check recovery (still preview)
+
+A finished adaptive Scout can now recover already measured Alpha checks
+at the Scout/Seed stage, rather than get stuck before the later backtest
+stage. Recovery uses the existing check executor, not a model or a new
+simulation. The v4 driver adopts the bounded existing-check cooldown and
+recovery path; Stop is checked before and after each read, and the lookup
+attempt is counted before the request (including a lost response).
+
+The immutable Scout publication still owns the original comparison and
+finish. Recovery produces a separate, verifiable checked view: exact
+original rows and pending target identities, at most three attempts per
+identity, fresh matching expression/settings/Alpha identity, unchanged
+economic metrics and actual measurement window, and monotonic result
+generations. Only check flags, warnings and fresh candidate check metadata
+may change. The receipt contains the previous and prepared publications
+so a power loss can finish the exact write without another lookup.
+A changed metric/window or foreign Alpha is paused, not qualified; timeout
+retries are paced and finite. Seed uses the authenticated recovered
+incumbent, preserving initial and round source evidence.
+
+The terminal retirement proof must still account for both the original
+canonical Scout bytes and the recovered checked prefix (and any subsequent
+Repair). The production v4 admission guard stays disabled.

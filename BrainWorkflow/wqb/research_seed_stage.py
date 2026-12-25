@@ -73,7 +73,10 @@ def prepare_seed_selection(run: Path, rows: list[dict]) -> dict:
     if group and group.get('scout_review_version') == 4:
         from wqb.tree_runtime import verify_adaptive_import
         tree, view = verify_adaptive_import(run, require_publication=False)
-        incumbent = normalize_measured_row(view['incumbent'], run.name)
+        from wqb.pending_check_recovery import verify_adaptive_check_recovery
+        checked=verify_adaptive_check_recovery(run,view['rows'],require_publication=False)
+        incumbent, = [normalize_measured_row(row,run.name) for row in checked
+                      if row['expression_hash']==view['incumbent']['expression_hash']]
         retained = [incumbent['expression_hash']]
         # Seed receives classified rows; classification is re-derived from the
         # benchmark rules. Never accept a changed measured incumbent.

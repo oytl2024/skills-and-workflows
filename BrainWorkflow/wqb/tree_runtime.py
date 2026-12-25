@@ -161,8 +161,9 @@ def verify_adaptive_import(run: Path, *, require_publication=True):
     saved = json.loads(_safe(run, 'stages/scout_seed/scout_seed_import.json').read_text(encoding='utf-8'))
     if {k:v for k,v in saved.items() if k != 'imported_at'} != receipt:
         raise ValueError('incremental Scout import receipt changed')
-    if require_publication and _safe(run, 'all_alphas.jsonl').read_bytes() != data.encode('utf-8'):
-        raise ValueError('incremental Scout cumulative publication changed')
+    if require_publication:
+        from wqb.pending_check_recovery import verify_adaptive_check_recovery
+        verify_adaptive_check_recovery(run,view['rows'])
     return tree, view
 
 
@@ -172,7 +173,7 @@ def _publish(run: Path, tree: dict, rows: list[dict], sources: list[tuple[Path, 
     if tree['status'] != 'finished' or not rows or not validate_checked_rows(rows):
         raise ValueError('only finished trees with checked evidence can enter Seed')
     if adaptive:
-        receipt, data, _ = _adaptive_import(run, tree, sources, rows)
+        receipt, data, view = _adaptive_import(run, tree, sources, rows)
         receipt['imported_at'] = now
     else:
         data = _canonical_rows(rows)
@@ -186,10 +187,13 @@ def _publish(run: Path, tree: dict, rows: list[dict], sources: list[tuple[Path, 
         if (any(saved.get(key) != receipt[key] for key in receipt if key != 'imported_at')
                 or (adaptive and set(saved) != set(receipt))):
             raise ValueError('tree result publication conflicts with existing import')
-        if adaptive and target.exists():
-            if target.read_bytes() != data.encode('utf-8'):
-                raise ValueError('published tree measurements changed')
-            return
+        if adaptive:
+            from wqb.pending_check_recovery import CHECK_RECOVERY_RECEIPT, verify_adaptive_check_recovery
+            if target.exists():
+                verify_adaptive_check_recovery(run,view['rows'])
+                return
+            if _safe(run,CHECK_RECOVERY_RECEIPT).exists():
+                raise ValueError('adaptive recovered publication missing; cannot overwrite with original')
     elif target.exists():
         raise ValueError('tree cannot overwrite pre-existing research')
     if not adaptive or not path.exists():

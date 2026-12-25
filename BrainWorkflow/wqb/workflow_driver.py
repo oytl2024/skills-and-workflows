@@ -82,15 +82,20 @@ def _repair_cooldown_result(run: Path, result: dict[str, Any], now: str) -> dict
     """Input: active run and step result. Output: result. Surface durable Repair cooldown to the driver."""
     if result.get('next_action') == 'daily-budget-wait':
         return result
-    if result.get("current_stage") not in {"repair", "batch_generation", "backtest"} or result.get("status") != "paused":
+    stage = str(result.get('current_stage',''))
+    if stage=='scout_seed':
+        from wqb.research_group import group_for_run
+        group=group_for_run(run)
+        if not group or group.get('scout_review_version')!=4:
+            return result
+    if stage not in {"repair", "batch_generation", "backtest", "scout_seed"} or result.get("status") != "paused":
         return result
     if result.get('pause_reason') in {'checked research differs from its import receipt',
             'research import receipt belongs to another run', 'checked research import evidence is missing'}:
         return {**result, 'next_action': 'maintenance-blocker'}
-    stage = str(result['current_stage'])
     receipt_name = {'repair': 'repair_execution.json', 'batch_generation': 'discovery_execution.json',
-                    'backtest': 'check_recovery.json'}[stage]
-    receipt_path = run / "stages" / stage / receipt_name
+                    'backtest': 'check_recovery.json', 'scout_seed':'check_recovery.json'}[stage]
+    receipt_path = run / "stages" / ('backtest' if stage=='scout_seed' else stage) / receipt_name
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -165,6 +170,13 @@ def _daily_reconciliation_due(run: Path, stage: str, now: str) -> bool:
         wake = receipt.get('progress_retry_at') or receipt.get('rate_limit_retry_at')
         return bool(receipt.get('recovery_eligible') is True and wake and _seconds_until(wake, now) == 0)
     if stage == 'scout_seed':
+        from wqb.research_group import group_for_run
+        group=group_for_run(run)
+        if group and group.get('scout_review_version')==4:
+            receipt=_read(run/'stages/backtest/check_recovery.json')
+            wake=receipt.get('rate_limit_retry_at')
+            if receipt.get('recovery_eligible') is True and wake and _seconds_until(wake,now)==0:
+                return True
         from wqb.source_bridge import inspect_scout_seed_source_bridge
         decision = inspect_scout_seed_source_bridge(run.parent, str(run), now)
         return decision.action in {'complete_in_flight', 'import_existing', 'import_research_outcome'}

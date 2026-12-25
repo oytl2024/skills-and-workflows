@@ -371,14 +371,16 @@ class TreeRuntimeTests(unittest.TestCase):
         from wqb.console_start import read_start_request
         config = read_start_request(self.run.parent)['preplanned_config']
         scope = {key:self.fixture.scope[key] for key in ('region','delay','universe')}
-        deferred=['SELF_CORRELATION'] if case=='deferred_checks' else []
+        recover_case=case in ('deferred_recovery','deferred_changed_metrics','deferred_stop','deferred_interruption','deferred_missing_window','deferred_foreign','deferred_timeout','deferred_mid_stop')
+        deferred=['SELF_CORRELATION'] if case=='deferred_checks' or recover_case else []
+        initial_deferred=[] if recover_case else deferred
         repairable=['CONCENTRATED_WEIGHT'] if case=='repairable' or new_field else []
-        parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=repairable, pending=deferred, measurement_scope=scope)
+        parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=repairable, pending=initial_deferred, measurement_scope=scope)
         source_calls, model_calls, posts = [], [], []
         def initial(config, metadata):
             source_calls.append(metadata)
             result = self.source(config, metadata)
-            rows = [self.fixture.checked(sharpe=.8, fitness=.5, failed=repairable, pending=deferred, measurement_scope=scope), parent]
+            rows = [self.fixture.checked(sharpe=.8, fitness=.5, failed=repairable, pending=initial_deferred, measurement_scope=scope), parent]
             ids = reserve_payloads(self.run, [dict(regular=r['expression'], settings=r['settings']) for r in rows])
             charge_daily_budget(self.run, len(ids))
             record_payload_outcome(self.run, ids, Mock(status_code=201, headers={'Location':'https://api.worldquantbrain.com/simulations/initial'}))
@@ -458,8 +460,8 @@ class TreeRuntimeTests(unittest.TestCase):
                     result=subject.continue_tree(self.run,config,'2026-10-24T00:00:00Z',enable_live_api=True,source_batch_runner=initial)
         self.assertEqual(len(source_calls),1)
         self.assertEqual(len(model_calls),0 if case in ('budget','depth1') else 1,result)
-        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks','repairable') or new_field else 0,result)
-        if case not in ('ok','exact_cap','deferred_checks','repairable') and not new_field:
+        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks','repairable') or new_field or recover_case else 0,result)
+        if case not in ('ok','exact_cap','deferred_checks','repairable') and not new_field and not recover_case:
             self.assertEqual(read_daily_budget(self.run)['task_used'],3 if case in ('unknown','partial') else 2)
             if case=='stop_during_model':
                 self.assertEqual(result['next_action'],'runtime-paused')
@@ -509,6 +511,140 @@ class TreeRuntimeTests(unittest.TestCase):
             selected=prepare_seed_selection(self.run,research_outcome(self.run)['rows'])
             self.assertEqual([r['alpha_id'] for r in selected['seed_rows']],[] if deferred else ['child-alpha'])
         self.assertEqual(tree_path.read_bytes(),tree_before)
+        if recover_case:
+            from wqb.discovery_runtime import DiscoveryRuntimeExecutor
+            from wqb.models import CheckSummary,CheckItem
+            from wqb.pending_check_recovery import CHECK_RECOVERY_RECEIPT
+            from wqb.workflow_driver import _repair_cooldown_result
+            from wqb.research_group import read_group,stop_group
+            original_rows=subject.checked_research_rows(self.run)
+            original_bytes=(self.run/'all_alphas.jsonl').read_bytes()
+            child=next(row for row in original_rows if row['alpha_id']=='child-alpha')
+            detail=dict(id='child-alpha',regular=dict(code=child['expression']),settings=child['settings'],
+                        **{'is':child['metrics']})
+            read_client=Mock();read_client.get_json.return_value=detail
+            metrics=dict(child['metrics'])
+            if case=='deferred_changed_metrics':
+                metrics['sharpe']+=.3
+            if case=='deferred_missing_window':
+                metrics.pop('endDate')
+            if case=='deferred_foreign':
+                detail['regular']['code']='foreign_field'
+            audit=dict(checked_at=100,expires_at=200,persistence_status='persisted',evidence_source='fresh')
+            metrics['candidate_evidence']=audit
+            summary=CheckSummary('child-alpha',True,[],[],[],metrics)
+            import requests
+            pending_summary=CheckSummary('child-alpha',False,[],[],[CheckItem('PROD_CORRELATION','PENDING')],metrics)
+            with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+                  patch('wqb.research_seed_stage.preplanned_research_enabled',return_value=True),
+                  patch('wqb.research_seed_stage.load_run_benchmark_rules',return_value=default_benchmark_rules()),
+                  patch('wqb.benchmark.load_run_benchmark_rules',return_value=default_benchmark_rules()),
+                  patch('wqb.cli.build_client',return_value=read_client),
+                  patch('wqb.cli.fetch_check_summary',side_effect=[requests.Timeout('synthetic timeout')]*3 if case=='deferred_timeout' else [pending_summary,summary]) as fetch,
+                  patch('wqb.pending_check_recovery.CHECK_PENDING_RETRY_SECONDS',0)):
+                executor=DiscoveryRuntimeExecutor(config)
+                if case=='deferred_mid_stop':
+                    def stopped_during_get(*args,**kwargs):
+                        group=Path(self.group['group_dir'])
+                        stop_group(group,read_group(group)['request_revision'])
+                        return summary
+                    fetch.side_effect=stopped_during_get
+                    from wqb.runtime_control import RuntimePaused
+                    with self.assertRaises(RuntimePaused):
+                        advance_post_schedule_stage(self.run,'scout_seed',discovery_executor=executor)
+                    self.assertEqual(fetch.call_count,1)
+                    self.assertEqual((self.run/'all_alphas.jsonl').read_bytes(),original_bytes)
+                    self.assertEqual(read_daily_budget(self.run)['task_used'],3)
+                    return
+                first=advance_post_schedule_stage(self.run,'scout_seed',discovery_executor=executor)
+                self.assertEqual(first['status'],'paused',first)
+                if case=='deferred_timeout':
+                    receipt_path=self.run/CHECK_RECOVERY_RECEIPT
+                    for i in range(1,4):
+                        if i>1:
+                            first=advance_post_schedule_stage(self.run,'scout_seed',discovery_executor=executor)
+                        self.assertEqual(first['status'],'paused')
+                        receipt=json.loads(receipt_path.read_text())
+                        self.assertEqual(receipt['attempts'],{'child-alpha':i})
+                        mapped=_repair_cooldown_result(self.run,dict(status='paused',current_stage='scout_seed',pause_reason=first['blocker']),
+                            '2026-10-23T00:00:00Z')
+                        self.assertEqual(mapped['next_action'],'rate-limit-wait' if i<3 else 'maintenance-blocker')
+                    again=advance_post_schedule_stage(self.run,'scout_seed',discovery_executor=executor)
+                    self.assertEqual(again['status'],'paused')
+                    self.assertEqual(fetch.call_count,3)
+                    self.assertEqual((self.run/'all_alphas.jsonl').read_bytes(),original_bytes)
+                    self.assertEqual(read_daily_budget(self.run)['task_used'],3)
+                    return
+                if case=='deferred_foreign':
+                    self.assertEqual(fetch.call_count,0)
+                    self.assertEqual((self.run/'all_alphas.jsonl').read_bytes(),original_bytes)
+                    self.assertIn('foreign Alpha',first['blocker'])
+                    return
+                self.assertEqual(fetch.call_count,1,first)
+                if case in ('deferred_changed_metrics','deferred_missing_window'):
+                    self.assertEqual((self.run/'all_alphas.jsonl').read_bytes(),original_bytes)
+                    self.assertIn('measurement',first['blocker'])
+                    return
+                receipt_path=self.run/CHECK_RECOVERY_RECEIPT
+                self.assertTrue(receipt_path.exists())
+                retry=_repair_cooldown_result(self.run,dict(status='paused',current_stage='scout_seed',pause_reason=first['blocker']),
+                    '2026-10-23T00:00:00Z')
+                self.assertEqual(retry['next_action'],'rate-limit-wait')
+                # Restart the tree path before the recheck, without a new source/model/POST.
+                with patch('wqb.tree_runtime._decision_for_source',return_value=None):
+                    resumed=subject.continue_tree(self.run,config,'2026-10-23T00:02:00Z',enable_live_api=True)
+                self.assertTrue(resumed.get('tree_complete'),resumed)
+                if case=='deferred_stop':
+                    group=Path(self.group['group_dir'])
+                    stop_group(group,read_group(group)['request_revision'])
+                    from wqb.runtime_control import RuntimePaused
+                    with self.assertRaises(RuntimePaused):
+                        advance_post_schedule_stage(self.run,'scout_seed',discovery_executor=executor)
+                    self.assertEqual(fetch.call_count,1)
+                    return
+                if case=='deferred_interruption':
+                    prior=(self.run/'all_alphas.jsonl').read_bytes()
+                    self.assertNotEqual(prior,original_bytes)
+                    with patch.object(Path,'replace',side_effect=RuntimeError('synthetic power loss')):
+                        with self.assertRaisesRegex(RuntimeError,'power loss'):
+                            advance_post_schedule_stage(self.run,'scout_seed',discovery_executor=executor)
+                    self.assertEqual((self.run/'all_alphas.jsonl').read_bytes(),prior)
+                    self.assertEqual(json.loads(receipt_path.read_text())['status'],'prepared')
+                    subject.verify_tree_results(self.run)
+                second=advance_post_schedule_stage(self.run,'scout_seed',discovery_executor=executor)
+                self.assertEqual(second['status'],'completed',second)
+                self.assertEqual(fetch.call_count,2)
+                self.assertEqual(advance_post_schedule_stage(self.run,'scout_seed',discovery_executor=executor)['status'],'completed')
+                self.assertEqual(fetch.call_count,2)
+                selected=prepare_seed_selection(self.run,research_outcome(self.run)['rows'])
+                self.assertEqual([r['alpha_id'] for r in selected['seed_rows']],['child-alpha'])
+                self.assertTrue(selected['seed_rows'][0]['hard_pass'])
+                self.assertEqual(selected['seed_rows'][0]['metrics']['candidate_evidence'],audit)
+                self.assertEqual(read_daily_budget(self.run)['task_used'],3)
+                self.assertEqual(len(subject.checked_research_rows(self.run)),3)
+                self.assertEqual(subject.verify_tree_results(self.run)['adaptive_scout'],verified['adaptive_scout'])
+                self.assertEqual(tree_path.read_bytes(),tree_before)
+                receipt=json.loads(receipt_path.read_text())
+                raw=receipt_path.read_bytes()
+                receipt['previous_published']['attempts']['child-alpha']=3
+                receipt_path.write_text(json.dumps(receipt))
+                with self.assertRaises(ValueError):
+                    subject.verify_tree_results(self.run)
+                receipt_path.write_bytes(raw)
+                receipt=json.loads(raw)
+                receipt['target_ids'].append('foreign-alpha')
+                receipt_path.write_text(json.dumps(receipt))
+                with self.assertRaises(ValueError):
+                    subject.verify_tree_results(self.run)
+                receipt_path.write_bytes(raw)
+                receipt=json.loads(raw)
+                receipt['results']['child-alpha']['metrics']['sharpe']=99
+                receipt_path.write_text(json.dumps(receipt))
+                with self.assertRaises(ValueError):
+                    subject.verify_tree_results(self.run)
+                with self.assertRaises(ValueError):
+                    prepare_seed_selection(self.run,research_outcome(self.run)['rows'])
+            return
         if new_field:
             from wqb.repair_search import prepare_persisted_search,verify_persisted_search
             from wqb.retrieval_research_planning import TASK_PATH
@@ -666,6 +802,30 @@ class TreeRuntimeTests(unittest.TestCase):
 
     def test_incremental_repairable_incumbent_reaches_seed(self):
         self._incremental_case('repairable')
+
+    def test_incremental_deferred_check_recovery_reaches_seed_without_new_post(self):
+        self._incremental_case('deferred_recovery')
+
+    def test_incremental_deferred_check_changed_metrics_not_published(self):
+        self._incremental_case('deferred_changed_metrics')
+
+    def test_incremental_deferred_check_publication_recovers_without_repeat_lookup(self):
+        self._incremental_case('deferred_interruption')
+
+    def test_incremental_deferred_check_missing_window_not_published(self):
+        self._incremental_case('deferred_missing_window')
+
+    def test_incremental_deferred_check_foreign_alpha_not_published(self):
+        self._incremental_case('deferred_foreign')
+
+    def test_incremental_deferred_check_timeout_is_paced_and_bounded(self):
+        self._incremental_case('deferred_timeout')
+
+    def test_incremental_deferred_check_stop_during_lookup_does_not_publish(self):
+        self._incremental_case('deferred_mid_stop')
+
+    def test_incremental_deferred_check_stop_prevents_next_lookup(self):
+        self._incremental_case('deferred_stop')
 
     def test_incremental_new_field_repair_uses_sealed_child_context(self):
         self._incremental_case('new_field_repair')

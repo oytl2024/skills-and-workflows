@@ -277,15 +277,25 @@ def advance_post_schedule_stage(
                     and repair.get("input_sha256") == source.get("sha256")
                     and (repair.get("last_sha256") == _sha256_file(root / "all_alphas.jsonl") or append_only)):
                 blocker = ""
-    if not blocker and stage_name == 'backtest' and outcome['outcome'] == 'pending_review':
+    adaptive_scout = verified_tree is not None and 'adaptive_scout' in verified_tree
+    if not blocker and (stage_name == 'backtest' or adaptive_scout) and outcome['outcome'] == 'pending_review':
         recover_checks = getattr(discovery_executor, 'recover_checks', None)
         if callable(recover_checks):
             try:
-                recover_checks(root)
+                recovery = recover_checks(root)
+                if adaptive_scout:
+                    from wqb.tree_runtime import verify_tree_results
+                    verified_tree = verify_tree_results(root)
+                    if isinstance(recovery,dict) and recovery.get('status')=='paused':
+                        blocker=str(recovery.get('blocker',''))
                 outcome = research_outcome(root)
                 artifacts = {key: value for key, value in outcome.items() if key != 'rows'}
             except RepairRecoveryPending as exc:
                 blocker = str(exc)
+            except ValueError as exc:
+                if not adaptive_scout:
+                    raise
+                blocker=str(exc)
     if outcome["outcome"] == "missing_results":
         blocker = "checked research results required: all_alphas.jsonl (candidates.csv alone is insufficient)"
     elif outcome['outcome'] == 'pending_review' and not blocker:
@@ -391,6 +401,23 @@ def research_evidence_blocker(root: Path) -> str:
     if not provenance_path.exists():
         return ""
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    if 'adaptive_scout' in provenance:
+        from wqb.tree_runtime import verify_adaptive_import
+        from wqb.pending_check_recovery import verify_adaptive_check_recovery
+        try:
+            _, view=verify_adaptive_import(root,require_publication=False)
+            verify_adaptive_check_recovery(root,view['rows'],require_publication=False)
+        except (ValueError,OSError,KeyError,TypeError,StopIteration):
+            return 'adaptive Scout or check recovery evidence changed'
+        try:
+            # A prepared check publication can still have the exact previous
+            # bytes. The verified recovery path may finish that local write.
+            verify_adaptive_check_recovery(root,view['rows'])
+            return ''
+        except (ValueError,OSError):
+            # Repair can append to a verified checked prefix; existing Repair
+            # receipts below still have to prove that later publication.
+            pass
     if provenance.get("target_run_id") != root.name:
         return "research import receipt belongs to another run"
     imported = next((item for item in provenance.get("imported_artifacts", [])
