@@ -69,7 +69,7 @@ def _compared(run, node, rows):
     return comparison
 
 
-def _initial(run):
+def _initial(run, *, hypothesis_forks=None):
     """Rebuild initial evidence from the actual consumed plan and checked source files."""
     from wqb.tree_runtime import _collect, _sources
     attachment, snapshot = _load(run)
@@ -92,6 +92,8 @@ def _initial(run):
                 for arm in ('baseline', 'treatment')]
     comparison = _compared(run, node, [x['row'] for x in measured])
     parent = measured[int(comparison['outcome'] == 'accepted')]
+    if hypothesis_forks is not None:
+        hypothesis_forks.append(_hypothesis_fork(node, comparison, 1))
     return dict(initial_tree=attachment['tree_digest'], source_evidence=sorted(evidence,key=lambda x:x['plan_id']),
         evaluator_sha256=_digest(snapshot['tree_comparison_policy']), rows=[x['row'] for x in measured],
         parent=parent, comparison=comparison, rounds=[])
@@ -176,13 +178,85 @@ def _feedback(history, index, limit):
     return result
 
 
-def _verify_feedback(claim, history, index, limit):
+HYPOTHESIS_TEXT_BYTES = 512
+
+
+def _hypothesis_fork(node, comparison, number):
+    """Read the proposed contrast from the verified compiled pair, never from metrics."""
+    arms = {arm['arm_id']: arm for arm in node['pair_receipt']['experiment']['arms']}
+    rationale = arms['baseline'].get('rationale')
+    item = dict(round=number, baseline_identity=node['expected']['baseline']['simulation_identity'],
+        treatment_identity=node['expected']['treatment']['simulation_identity'],
+        outcome=comparison['outcome'], hypothesis_status='not_available')
+    if isinstance(rationale, str) and rationale.strip() and rationale == arms['treatment'].get('rationale'):
+        item.update(hypothesis_status='proposed_unverified', hypothesis=rationale)
+    return item
+
+
+def _bounded_hypothesis(fork, limit=HYPOTHESIS_TEXT_BYTES):
+    """Cap serialized text, including escaped unicode; never label a prefix as complete."""
+    result = dict(fork)
+    text = result.pop('hypothesis', None)
+    if text is not None:
+        if _feedback_bytes(text) <= limit:
+            result['hypothesis'] = text
+        elif limit > 2:
+            low, high = 0, min(len(text), limit)
+            while low < high:
+                mid = (low+high+1)//2
+                if _feedback_bytes(text[:mid]) <= limit:
+                    low = mid
+                else:
+                    high = mid-1
+            result['hypothesis_prefix'] = text[:low]
+        else:
+            result['hypothesis_text_omitted'] = True
+    return result
+
+
+def _current_feedback(history, index, limit, forks):
+    """Version 2 adds two source-bound contrasts without changing historical hashes."""
+    compact = _feedback(history, index, limit)
+    if len(forks) != index-1:
+        raise ValueError('incremental Scout hypothesis prefix differs from verified rounds')
+    parent = history['parent']['row']['expression_hash']
+    origin = next((row for row in forks if row['treatment_identity'] == parent
+                   or (row['round'] == 1 and row['baseline_identity'] == parent)), None)
+    if origin is None:
+        raise ValueError('incremental Scout parent hypothesis origin missing')
+    latest = forks[-1]
+    for budget in (HYPOTHESIS_TEXT_BYTES, 128, 0):
+        # Do not duplicate the same hypothesis in the first/accepted latest fork.
+        parent_origin = _bounded_hypothesis(origin, budget)
+        parent_origin['parent_arm'] = 'baseline' if origin['baseline_identity'] == parent else 'treatment'
+        if origin['round'] == latest['round']:
+            for key in ('hypothesis', 'hypothesis_prefix', 'hypothesis_text_omitted'):
+                parent_origin.pop(key, None)
+            parent_origin['hypothesis_ref'] = 'latest_fork'
+        result = dict(compact, version=2, hypothesis_context=dict(
+            latest_fork=_bounded_hypothesis(latest, budget), parent_origin=parent_origin))
+        if _feedback_bytes(result) <= FEEDBACK_MAX_BYTES:
+            return result
+        # Prefer hypothesis context over optional historical expression previews.
+        result['attempts'] = [{key:value for key,value in row.items()
+            if key not in ('expression','expression_prefix')} for row in compact['attempts']]
+        result['history_expression_text_omitted'] = True
+        if _feedback_bytes(result) <= FEEDBACK_MAX_BYTES:
+            return result
+    # Near the essential measurement bound, continuation may still use the
+    # previous wire rather than fail just because optional hypothesis text was added.
+    return compact
+
+
+def _verify_feedback(claim, history, index, limit, forks=None):
     feedback = claim['feedback']
     version = feedback.get('version')
     if 'version' not in feedback:
         expected = _legacy_feedback(history, index, limit)
     elif type(version) is int and version == 1:
         expected = _feedback(history, index, limit)
+    elif type(version) is int and version == 2 and forks is not None:
+        expected = _current_feedback(history, index, limit, forks)
     else:
         raise ValueError('unknown incremental Scout feedback version')
     if (claim['feedback_sha256'] != _digest(feedback) or _digest(feedback) != _digest(expected)
@@ -190,7 +264,7 @@ def _verify_feedback(claim, history, index, limit):
         raise ValueError('incremental Scout feedback differs from verified history')
 
 
-def _round_record(run, directory, claim, package, child, location, history):
+def _round_record(run, directory, claim, package, child, location, history, *, hypothesis_forks=None):
     from wqb.scout_execution import _node
     _verify_usage(directory, package)
     node = _node(run, package, claim, directory=directory, version=4)
@@ -199,21 +273,24 @@ def _round_record(run, directory, claim, package, child, location, history):
         raise ValueError('incremental Scout child is not novel')
     measured = _measured(run, node, 'treatment', child, _ledger(run), location)
     comparison = _compared(run, node, [history['parent']['row'], child])
+    if hypothesis_forks is not None:
+        hypothesis_forks.append(_hypothesis_fork(node, comparison, claim['round']))
     return dict(claim_sha256=_digest(claim), package_sha256=_digest(package),
         previous_sha256=_digest(history), child=measured, comparison=comparison,
         independent_confirmation='untested', observed_uplift='exploratory' if comparison['outcome']=='accepted' else None)
 
 
-def _history(run, index, *, readonly=False):
-    """Revalidate every earlier round against its source and exact previous prefix."""
-    history = _initial(run)
+def _history(run, index, *, readonly=False, hypothesis_forks=None):
+    """Revalidate earlier rounds; optional hypotheses stay outside the historical hash."""
+    forks = [] if hypothesis_forks is None else hypothesis_forks
+    history = _initial(run, hypothesis_forks=forks)
     group,owner,start,config = _authority(run, readonly=readonly)
     for number in range(2, index):
         directory = _directory(run, number)
         claim = _read(_safe(directory,'claim.json'))
         package = _read(_safe(directory,'package.json'))
         result = _read(_safe(directory,'results.json'))
-        _verify_feedback(claim, history, number, group['scout_fork_limit'])
+        _verify_feedback(claim, history, number, group['scout_fork_limit'], forks)
         if (claim['history_sha256'] != _digest(history) or claim['parent'] != history['parent']
                 or claim['round'] != number or claim['manifest_sha256'] != group['manifest_sha256']
                 or claim['task_id'] != owner['task_id'] or claim['group_revision'] != start['group_dispatch']['request_revision']
@@ -222,7 +299,7 @@ def _history(run, index, *, readonly=False):
                 or claim['settings'] != history['parent']['row']['settings'] or claim['period'] != history['parent']['row']['measurement_period']
                 or claim['run_id'] != run.name or _read(_safe(directory,'execution.json')) != dict(package_sha256=_digest(package))
                 or _read(_safe(directory,'checked.json')) != dict(results_sha256=_digest(result))
-                or result != _round_record(run,directory,claim,package,result['child']['row'],result['child']['location'],history)):
+                or result != _round_record(run,directory,claim,package,result['child']['row'],result['child']['location'],history,hypothesis_forks=forks)):
             raise ValueError('incremental Scout round evidence changed')
         history['rows'].append(result['child']['row'])
         if result['comparison']['outcome']=='accepted':
@@ -265,8 +342,9 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False):
             or claim['request_id'] != start['request_id'] or claim['config_sha256'] != _digest(config)
             or claim['fork_limit'] != group['scout_fork_limit'] or _safe(directory,'outcome.json').exists() != sealed):
         raise ValueError('incremental Scout owner changed')
-    history=_history(run,index)
-    _verify_feedback(claim, history, index, group['scout_fork_limit'])
+    forks=[]
+    history=_history(run,index,hypothesis_forks=forks)
+    _verify_feedback(claim, history, index, group['scout_fork_limit'], forks)
     if claim['history_sha256'] != _digest(history) or claim['parent'] != history['parent']:
         raise ValueError('incremental Scout parent evidence changed')
     parent=history['parent']['row']
@@ -352,12 +430,13 @@ def _execute(run,directory,claim,owner,package,config,history):
 
 def _verified_stop(run,index, *, readonly=False):
     from wqb.retrieval_research_planning import read_design_task,check_plan_content
-    directory=_directory(run,index);history=_history(run,index,readonly=readonly)
+    forks=[]
+    directory=_directory(run,index);history=_history(run,index,readonly=readonly,hypothesis_forks=forks)
     claim=_read(_safe(directory,'claim.json'));package=_read(_safe(directory,'package.json'))
     outcome=_read(_safe(directory,'outcome.json'));task=read_design_task(directory)
     group,owner,start,config=_authority(run,readonly=readonly)
     _verify_usage(directory,package)
-    _verify_feedback(claim, history, index, group['scout_fork_limit'])
+    _verify_feedback(claim, history, index, group['scout_fork_limit'], forks)
     if (claim['history_sha256']!=_digest(history) or claim['parent']!=history['parent'] or claim['round']!=index
             or claim['manifest_sha256']!=group['manifest_sha256'] or claim['config_sha256']!=_digest(config)
             or claim['group_revision']!=start['group_dispatch']['request_revision']
@@ -451,7 +530,8 @@ def advance_incremental(run):
     if round_root.exists() and any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index)}
             for p in round_root.iterdir()):
         raise ValueError('incremental Scout round sequence changed')
-    history=_history(run,index)
+    forks=[]
+    history=_history(run,index,hypothesis_forks=forks)
     if index>limit or _allowance(run)<1:
         return _finish(run,history,index,'depth_limit' if index>limit else 'budget')
     # Further refinement is unnecessary once the incumbent is already qualified.
@@ -465,7 +545,7 @@ def advance_incremental(run):
         planning_seconds=120,execution_seconds=120,simulations=1)
     if limits['resource_queries']<4 or limits['validations']<1:
         return _finish(run,history,index,'resource_budget')
-    feedback = _feedback(history, index, limit)
+    feedback = _current_feedback(history, index, limit, forks)
     # If essential evidence itself is oversized, stop rather than truncate it.
     if _feedback_bytes(feedback) > FEEDBACK_MAX_BYTES:
         return _finish(run,history,index,'context_bound')
@@ -483,7 +563,8 @@ def advance_incremental(run):
     _write(_safe(directory,'claim.json'),claim)
     owner=dict(mode='incremental_v4',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
     def verify_source():
-        if _history(run,index)!=history:
+        current_forks=[]
+        if _history(run,index,hypothesis_forks=current_forks)!=history or current_forks!=forks:
             raise ValueError('incremental Scout source changed')
     objective=dict(title='Use the measured parent as baseline and test one novel treatment.',scout_review=feedback)
     package=seal_review(run,claim,config,directory,owner,objective,verify_source)

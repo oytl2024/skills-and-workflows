@@ -316,7 +316,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, policy=None, large_feedback=False, measure_feedback=False, parent_case=None):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, policy=None, large_feedback=False, measure_feedback=False, parent_case=None, economic_feedback=False, legacy_first=False):
         import os, subprocess, time
         started=time.monotonic()
         static=policy=='static'
@@ -349,6 +349,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=1.0 if policy else .3,fitness=.2,turnover=.2,returns=.02),
                 cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=1.1 if policy else .4,fitness=.3,turnover=.2,returns=.03)})
+        if economic_feedback:
+            self.assertEqual((lanes,cap,depth),(1,4,3))
+            baseline,treatment,name,dataset=expected[runs[0]]
+            # First extension fails; retain actual incumbent, not the failed branch.
+            metrics[cli.simulation_identity_hash(f'rank(ts_delta({name}, 44))',baseline['settings'])].update(
+                sharpe=.05,fitness=.01,returns=.001)
+            metrics[cli.simulation_identity_hash(f'rank(add(ts_delta({name}, 22), novel))',baseline['settings'])]=dict(
+                sharpe=.5,fitness=.4,turnover=.2,returns=.04)
         if large_feedback:
             self.assertEqual(lanes,1)
             self.assertEqual(cap,4)
@@ -374,11 +382,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 if path=='/data-fields' and method=='GET':
                     response=requests.Response();response.status_code=200
                     field_paths.append(url)
-                    response._content=json.dumps(_fictional_field_page(url,parent_case,lanes,continuation=True)).encode()
+                    response._content=json.dumps(_fictional_field_page(url,parent_case or ('hidden' if economic_feedback else None),lanes,continuation=True)).encode()
                     return response
                 if path=='/operators' and method=='GET':
                     response=requests.Response();response.status_code=200
-                    response._content=json.dumps([dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]+([dict(name='add',definition='add(x,y)')] if parent_case else [])).encode()
+                    response._content=json.dumps([dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]+([dict(name='add',definition='add(x,y)')] if parent_case or economic_feedback else [])).encode()
                     return response
                 if path.startswith('/alphas/') and method=='GET' and not path.endswith('/check'):
                     details=transport.details[path.split('/')[2]]
@@ -424,7 +432,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(parent,f'rank(ts_delta({name}, {expected_horizon}))')
                 base=call('rank',call('ts_delta',field(name,dataset),literal(expected_horizon)))
                 feedback=claim['feedback']
-                self.assertEqual(feedback['version'],1)
+                self.assertEqual(feedback['version'],2)
                 self.assertEqual(feedback['parent']['fields'],[[dataset,name,'MATRIX']])
                 self.assertEqual(feedback['parent']['expression'],parent)
                 self.assertEqual(feedback['parent']['metrics']['drawdown'],.03)
@@ -442,6 +450,59 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     compact=len(json.dumps(feedback,allow_nan=False).encode()),
                     full_parent=len(json.dumps(claim['parent']['row']['metrics'],allow_nan=False).encode()),
                     prompt=len(argv[-1].encode())))
+            if economic_feedback and legacy_first and round_index==2:
+                self.assertEqual(claim['feedback']['version'],1)
+                self.assertNotIn('hypothesis_context',claim['feedback'])
+            if economic_feedback and not (legacy_first and round_index==2):
+                feedback=claim['feedback']
+                self.assertEqual(feedback['version'],2)
+                facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
+                self.assertEqual(facts['objective']['scout_review'],feedback)
+                self.assertIn('not proof of economic causation',argv[-1])
+                self.assertEqual(parent,treatment['expression'])
+                origin=feedback['hypothesis_context']['parent_origin']
+                self.assertEqual(origin['round'],1)
+                self.assertEqual(origin['parent_arm'],'treatment')
+                self.assertEqual(origin['treatment_identity'],treatment['simulation_identity'])
+                latest=feedback['hypothesis_context']['latest_fork']
+                self.assertEqual(latest['hypothesis_status'],'proposed_unverified')
+                if round_index==2:
+                    self.assertEqual(latest['hypothesis'],design()['hypothesis'])
+                    self.assertEqual(latest['baseline_identity'],baseline['simulation_identity'])
+                    self.assertEqual(latest['outcome'],'accepted')
+                else:
+                    self.assertEqual(origin['hypothesis'],design()['hypothesis'])
+                    self.assertEqual(latest['hypothesis'],'Does extending horizon help?')
+                    self.assertEqual(latest['round'],2)
+                    self.assertEqual(latest['outcome'],'rejected')
+                    self.assertEqual(latest['baseline_identity'],treatment['simulation_identity'])
+                    self.assertEqual(latest['treatment_identity'],transport.posted[-1])
+                    self.assertLess(feedback['metric_changes']['fitness']['delta'],0)
+                    from wqb.scout_rounds import _history, _verify_feedback
+                    from wqb.research_group import _digest
+                    from copy import deepcopy
+                    forks=[]
+                    actual=_history(run,round_index,hypothesis_forks=forks)
+                    changed=deepcopy(claim)
+                    changed['feedback']['hypothesis_context']['parent_origin']['hypothesis']='invented'
+                    changed['feedback_sha256']=_digest(changed['feedback'])
+                    with self.assertRaisesRegex(ValueError,'differs from verified history'):
+                        _verify_feedback(changed,actual,round_index,depth,forks)
+                    # The independently validated prior task seal also binds the actual pair rationale.
+                    previous=run/'scout_rounds/round-2/runtime/retrieval_research_planning/task.json'
+                    original_task=previous.read_bytes()
+                    altered=json.loads(original_task)
+                    pairs=altered['result']['review_resources']['compiled_pairs']
+                    for pair in pairs.values():
+                        for arm in pair['experiment']['arms']:
+                            arm['rationale']='changed historical contrast'
+                    altered['state_sha256']=_digest({k:v for k,v in altered.items() if k!='state_sha256'})
+                    try:
+                        previous.write_text(json.dumps(altered))
+                        with self.assertRaises(ValueError):
+                            _history(run,round_index)
+                    finally:
+                        previous.write_bytes(original_task)
             if measure_feedback:
                 from wqb.scout_rounds import _feedback_bytes
                 feedback_sizes.append(dict(feedback=_feedback_bytes(claim['feedback']),prompt=len(argv[-1].encode()),
@@ -450,10 +511,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(parent,treatment['expression'])
             proposed=dict(summary='Test distinct horizon after measured result.',selection=[],history_selection=[],data_characteristics=[],
                 designs=[dict(design_version=4,hypothesis='Does extending horizon help?',baseline=base,
-                    treatment=call('rank',call('ts_delta',field(name,dataset),literal(66 if large_feedback and round_index==3 else 44))),repair_recipe={})],
+                    treatment=call('rank',call('ts_delta',field(name,dataset),literal(66 if (large_feedback or economic_feedback) and round_index==3 else 44))),repair_recipe={})],
                 tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
             schema=read_design_task(directory)['brief']['output_schema']
+            if economic_feedback and round_index==3:
+                from wqb.retrieval_research_planning import query_design_task
+                page=query_design_task(directory,'get_datafields',dict(dataset_id='new',search='novel',limit=1),origin='mcp')
+                self.assertEqual([(r['dataset']['id'],r['id']) for r in page['items']],[('new','novel')])
+                proposed['designs'][0].update(
+                    hypothesis='A distinct factor may offset a transitory effect; competing explanation is noise. Test positive increment; reject on lower fitness.',
+                    treatment=call('rank',call('add',call('ts_delta',field(name,dataset),literal(22)),field('novel','new'))))
             if parent_case:
                 self.assertIn(parent_case,('hidden','legacy_hidden'),'Missing or changed parent must not start a model')
                 facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
@@ -694,12 +762,21 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 report_receipt=load_task_report(ended['report_path']))
 
 
+    def test_measured_rejection_preserves_parent_economic_hypothesis_in_next_model(self):
+        self._incremental_normal_driver(cap=4,depth=3,economic_feedback=True)
+
+    def test_existing_v1_round_is_revalidated_before_new_v2_round(self):
+        from wqb.scout_rounds import _current_feedback, _feedback
+        with patch('wqb.scout_rounds._current_feedback',
+                   side_effect=lambda h,i,l,f:_feedback(h,i,l) if i==2 else _current_feedback(h,i,l,f)):
+            self._incremental_normal_driver(cap=4,depth=3,economic_feedback=True,legacy_first=True)
+
     def test_late_parent_outside_sample_is_fetched_and_new_factor_remains_searchable(self):
         self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden')
 
     def test_legacy_hidden_parent_actually_fails_compiler_after_model_call(self):
         from wqb.scout_rounds import _legacy_feedback
-        with patch('wqb.scout_rounds._feedback',side_effect=_legacy_feedback):
+        with patch('wqb.scout_rounds._current_feedback',side_effect=lambda h,i,l,f:_legacy_feedback(h,i,l)):
             self._incremental_normal_driver(cap=3,depth=2,parent_case='legacy_hidden')
 
     def test_late_parent_missing_or_changed_stops_before_model(self):
@@ -711,15 +788,19 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self._incremental_normal_driver(cap=4,depth=3,large_feedback=True)
 
     def test_normal_compact_and_legacy_v4_round_receipts_both_retire(self):
-        from wqb.scout_rounds import _legacy_feedback
-        compact=self._incremental_normal_driver(cap=3,depth=2,measure_feedback=True)
-        with patch('wqb.scout_rounds._feedback',side_effect=_legacy_feedback):
+        from wqb.scout_rounds import _legacy_feedback, _feedback
+        current=self._incremental_normal_driver(cap=3,depth=2,measure_feedback=True)
+        with patch('wqb.scout_rounds._current_feedback',side_effect=lambda h,i,l,f:_feedback(h,i,l)):
+            compact=self._incremental_normal_driver(cap=3,depth=2,measure_feedback=True)
+        with patch('wqb.scout_rounds._current_feedback',side_effect=lambda h,i,l,f:_legacy_feedback(h,i,l)):
             legacy=self._incremental_normal_driver(cap=3,depth=2,measure_feedback=True)
+        self.assertEqual(len(current),1)
         self.assertEqual(len(compact),1)
         self.assertEqual(len(legacy),1)
+        self.assertEqual(current[0]['version'],2)
         self.assertEqual(compact[0]['version'],1)
         self.assertIsNone(legacy[0]['version'])
-        print('Small fictional measurement wire bytes:',json.dumps(dict(compact=compact,legacy=legacy)))
+        print('Small fictional measurement wire bytes:',json.dumps(dict(current=current,compact=compact,legacy=legacy)))
 
     def test_matched_static_visible_and_mock_masked_production_driver_cost(self):
         """Same fictional initial pair, evaluator, cap and child; compare actual execution receipts."""

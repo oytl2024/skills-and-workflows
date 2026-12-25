@@ -207,7 +207,7 @@ were made, and no authority or budget was added.
 
 ## Exact parent resources before continuation planning
 
-A v4 continuation with version-one feedback identifies the already measured
+A v4 continuation with version-one or version-two feedback identifies the already measured
 baseline's exact dataset/field/type bindings before creating a new expression.
 The model must not spend its single late planning call trying to rediscover
 the parent from a three-field sample. The worker now checks the current
@@ -253,3 +253,59 @@ usage receipt remains unknown rather than a fabricated zero-token result.
 All source, compilation, owner, ledger, and real budget constraints remain
 unchanged. These fixtures exercise code, not real platform catalogue
 availability, live model costs, or market returns.
+
+## Hypothesis-aware continuation feedback (version 2)
+
+Incremental Scout should test a new economic explanation after observing the
+previous controlled comparison, rather than search larger windows solely
+because the latest Sharpe or Fitness improved. Version 2 extends the compact
+measurement wire with `hypothesis_context`:
+
+- `latest_fork` identifies the actual last measured baseline and treatment,
+  its observed comparison outcome, and their shared proposed rationale.
+- `parent_origin` identifies the fork that introduced the still-selected
+  incumbent and whether it was that fork's baseline or treatment. If it is
+  also the latest fork, it refers to the same text rather than duplicating it.
+  A rejected extension never replaces the incumbent's origin.
+- The rationale is taken directly from the two arms of the verified sealed
+  compiler receipt. Shared nonblank rationale is `proposed_unverified`,
+  not evidence that the mechanism is true. A missing or conflicting
+  rationale is `not_available`; the program does not invent meaning from
+  field names, expressions or measured returns.
+- Both texts are deterministically capped at 512 **serialized** bytes each
+  (including Unicode escaping). Partial text uses an explicit
+  `hypothesis_prefix`. At the 8 KiB envelope bound the projection first
+  omits optional historical expression previews, then reduces hypothesis
+  text to 128 bytes or omits it explicitly; when even the new context
+  envelope cannot fit, the earlier compact wire is used. Essential
+  measurements and the exact parent binding are not truncated.
+- The prior checked history and its hashes are unchanged. Each v2 claim is
+  reconstructed from the same original verified pair and sealed predecessor
+  rounds. Old unversioned and v1 claims retain exact verification, including
+  a v1-to-v2 continuation. No separate model call, resource budget increase
+  or execution permission is introduced.
+
+The actual normal-Start offline fixture begins with a measured pair, rejects
+a longer-horizon child, and then sends a second continuation with the original
+incumbent hypothesis distinguished from the rejected contrast. The fake
+planner queries a distinct new field and compiles an expanded treatment
+using the same incumbent. Four unique evaluations, three simulation POST
+payloads and three fictional model receipts (480 fixture tokens) reach the
+verified archive; tampered hypothesis feedback or the prior pair rationale
+is rejected. This verifies the information flow and reuse mechanism, not
+the ability of a real model to improve alpha quality. All comparison
+outcomes are same-window and exploratory. The earlier compact feedback
+byte measurements above refer to v1; the new context adds bounded text
+and should be evaluated empirically for net token efficiency. In the small
+matched fixture v1 → v2 increases feedback from 1,131 to 1,870 bytes and
+whole prompt from 3,717 to 4,896 bytes; in the bulky fixture v2 feedback
+remains 1,975 and 2,189 bytes against raw historical projections above 12 KiB.
+These are actual serialized bytes, not a measured token saving.
+
+Reproduce the key cases:
+
+```sh
+python -m unittest tests.test_live_research_planning.LiveResearchPlanningTests.test_measured_rejection_preserves_parent_economic_hypothesis_in_next_model
+python -m unittest tests.test_live_research_planning.LiveResearchPlanningTests.test_existing_v1_round_is_revalidated_before_new_v2_round
+python -m unittest tests.test_scout_feedback_projection
+```

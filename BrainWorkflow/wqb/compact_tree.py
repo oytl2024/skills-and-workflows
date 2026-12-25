@@ -79,7 +79,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     feedback = data['objective'].get('scout_review', {})
     incremental = (config.get('retrieval_review_owner') or {}).get('mode') == 'incremental_v4'
     parents = {}
-    if incremental and feedback.get('version') == 1:
+    if incremental and feedback.get('version') in (1, 2):
         for binding in feedback['parent']['fields']:
             if (not isinstance(binding, list) or len(binding) != 3
                     or not all(isinstance(value, str) and value for value in binding)):
@@ -265,7 +265,8 @@ def instructions_for(task: dict) -> str:
     if 'scout_fork_limit' not in task['brief']:
         return INSTRUCTIONS
     incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_v4'
-    compact_feedback = incremental and task['brief'].get('objective',{}).get('scout_review',{}).get('version') == 1
+    feedback_version = task['brief'].get('objective',{}).get('scout_review',{}).get('version')
+    compact_feedback = incremental and feedback_version in (1, 2)
     return INSTRUCTIONS.split('Use zero-based design_index.', 1)[0] + (
         'Design only the current fork: one hypothesis and one root pair. Use design_index=0, null parents, '
         'empty baseline/treatment targets, fallback and reverse. No future forks until measured feedback. '
@@ -273,4 +274,9 @@ def instructions_for(task: dict) -> str:
         + ('Use the measured parent as baseline. If no worthwhile new hypothesis, explicitly return empty designs, selection, history_selection, data_characteristics, tree.roots and tree.nodes; explain why in summary. ' if incremental else '')
         + ('Feedback metrics not present are unknown. Prior expression_prefix is partial text, never executable; '
            'use identity for history, and the exact parent expression and field bindings for the baseline. ' if compact_feedback else '')
+        + ('Prior hypotheses in hypothesis_context are proposed contrasts, not proof of economic causation. '
+           'Use the latest measured outcome and metric changes to assess the previous mechanism; distinguish a rejected '
+           'contrast from the parent origin. Propose a distinct economic factor or competing explanation with a '
+           'direction, condition and falsifier, not blind parameter search. Prefixes are incomplete; missing text '
+           'or semantics are unknown. Same-window metrics are exploratory. ' if incremental and feedback_version == 2 else '')
         + 'Task facts:\n')
