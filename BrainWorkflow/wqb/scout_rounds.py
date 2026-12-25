@@ -105,8 +105,19 @@ def _parent_matches(node, parent):
         raise ValueError('incremental Scout baseline must reuse the verified parent evaluation')
 
 
+def _verify_usage(directory, package):
+    from wqb.research_task_report import _planning_tokens
+    paths = list(directory.rglob('planning_token_usage.json'))
+    outcome = _read(_safe(directory, 'outcome.json'))
+    if (not paths or any(path.is_symlink() for path in paths)
+            or package['usage'] != _planning_tokens(paths)
+            or outcome['usage'] != package['usage']):
+        raise ValueError('incremental Scout planning usage changed')
+
+
 def _round_record(run, directory, claim, package, child, location, history):
     from wqb.scout_execution import _node
+    _verify_usage(directory, package)
     node = _node(run, package, claim, directory=directory, version=4)
     _parent_matches(node, history['parent'])
     if child['expression_hash'] in {r['expression_hash'] for r in history['rows']} or child['alpha_id'] in {r['alpha_id'] for r in history['rows']}:
@@ -118,10 +129,10 @@ def _round_record(run, directory, claim, package, child, location, history):
         independent_confirmation='untested', observed_uplift='exploratory' if comparison['outcome']=='accepted' else None)
 
 
-def _history(run, index):
+def _history(run, index, *, readonly=False):
     """Revalidate every earlier round against its source and exact previous prefix."""
     history = _initial(run)
-    group,owner,start,config = _authority(run)
+    group,owner,start,config = _authority(run, readonly=readonly)
     for number in range(2, index):
         directory = _directory(run, number)
         claim = _read(_safe(directory,'claim.json'))
@@ -129,7 +140,7 @@ def _history(run, index):
         result = _read(_safe(directory,'results.json'))
         if (claim['history_sha256'] != _digest(history) or claim['parent'] != history['parent']
                 or claim['round'] != number or claim['manifest_sha256'] != group['manifest_sha256']
-                or claim['task_id'] != owner['task_id'] or claim['group_revision'] != group['request_revision']
+                or claim['task_id'] != owner['task_id'] or claim['group_revision'] != start['group_dispatch']['request_revision']
                 or claim['request_id'] != start['request_id'] or claim['config_sha256'] != _digest(config)
                 or claim['fork_limit'] != group['scout_fork_limit'] or claim['scope'] != history['parent']['row']['scope']
                 or claim['settings'] != history['parent']['row']['settings'] or claim['period'] != history['parent']['row']['measurement_period']
@@ -145,19 +156,22 @@ def _history(run, index):
     return history
 
 
-def _authority(run):
+def _authority(run, *, readonly=False):
     group = group_for_run(run)
     _, task = task_for_root(run.parent)
     start = read_start_request(run.parent)
     config = start.get('preplanned_config', {})
-    if (group.get('scout_review_version') != 4 or task['status'] != 'running' or task.get('group_dir') != group['group_dir']
+    if (group.get('scout_review_version') != 4 or task.get('group_dir') != group['group_dir']
             or start.get('status') != 'completed' or start.get('group_dir') != group['group_dir']
             or not start.get('request_id') or start.get('group_dispatch',{}).get('status') != 'acknowledged'
-            or start['group_dispatch']['request_revision'] != group['request_revision']
+            or not start['group_dispatch'].get('request_revision')
             or config.get('scout_review_version') != 4 or config.get('task_simulation_cap') != group['task_simulation_cap']
             or config.get('ai_executor') != 'codex' or config.get('plan_depth', config.get('research_policy',{}).get('plan_depth',2)) != group['scout_fork_limit']):
         raise ValueError('incremental Scout original Start authority changed')
-    _boundary(run)
+    if not readonly:
+        if task['status'] != 'running' or start['group_dispatch']['request_revision'] != group['request_revision']:
+            raise ValueError('incremental Scout is not authorized to continue')
+        _boundary(run)
     return group,task,start,config
 
 
@@ -258,14 +272,16 @@ def _execute(run,directory,claim,owner,package,config,history):
         os.environ[DEADLINE_ENV]=prior
 
 
-def _verified_stop(run,index):
+def _verified_stop(run,index, *, readonly=False):
     from wqb.retrieval_research_planning import read_design_task,check_plan_content
-    directory=_directory(run,index);history=_history(run,index)
+    directory=_directory(run,index);history=_history(run,index,readonly=readonly)
     claim=_read(_safe(directory,'claim.json'));package=_read(_safe(directory,'package.json'))
     outcome=_read(_safe(directory,'outcome.json'));task=read_design_task(directory)
-    group,owner,start,config=_authority(run)
+    group,owner,start,config=_authority(run,readonly=readonly)
+    _verify_usage(directory,package)
     if (claim['history_sha256']!=_digest(history) or claim['parent']!=history['parent'] or claim['round']!=index
             or claim['manifest_sha256']!=group['manifest_sha256'] or claim['config_sha256']!=_digest(config)
+            or claim['group_revision']!=start['group_dispatch']['request_revision']
             or claim['request_id']!=start['request_id'] or claim['run_id']!=run.name or claim['task_id']!=owner['task_id']
             or package['status']!='stopped' or outcome['status']!='stopped' or outcome['record_sha256']!=_digest(package)
             or outcome['claim_sha256']!=_digest(claim) or package['claim_sha256']!=_digest(claim)
@@ -281,26 +297,27 @@ def _finish_path(run):
     return _safe(run,'scout_rounds/finish.json')
 
 
-def _finished_view(run):
+def _finished_view(run, *, readonly=False):
     """A finished Scout cannot reopen on a new daily budget or restart."""
     receipt=_read(_finish_path(run))
-    group,task,start,config=_authority(run)
+    group,task,start,config=_authority(run,readonly=readonly)
     unsigned={k:v for k,v in receipt.items() if k!='receipt_sha256'}
     index=receipt['next_round'];reason=receipt['reason']
     if (receipt['receipt_sha256']!=_digest(unsigned) or receipt['run_id']!=run.name
             or receipt['task_id']!=task['task_id'] or receipt['manifest_sha256']!=group['manifest_sha256']
             or receipt['request_id']!=start['request_id'] or receipt['config_sha256']!=_digest(config)
+            or receipt['group_revision']!=start['group_dispatch']['request_revision']
             or type(index) is not int or not 2<=index<=group['scout_fork_limit']+1
             or reason not in ('depth_limit','budget','qualified','resource_budget','context_bound','model_stop')):
         raise ValueError('incremental Scout finish receipt changed')
-    history=_history(run,index)
+    history=_history(run,index,readonly=readonly)
     if receipt['history_sha256']!=_digest(history) or receipt['incumbent_sha256']!=_digest(history['parent']):
         raise ValueError('incremental Scout final history changed')
     if any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index+(reason=='model_stop'))}
            for p in _finish_path(run).parent.iterdir()):
         raise ValueError('unexpected incremental Scout round after finish')
     if reason=='model_stop':
-        return _verified_stop(run,index)
+        return _verified_stop(run,index,readonly=readonly)
     if reason=='depth_limit' and index!=group['scout_fork_limit']+1:
         raise ValueError('incremental Scout depth finish changed')
     if reason=='qualified' and not history['parent']['row']['hard_pass']:
@@ -313,7 +330,8 @@ def _finish(run,history,index,reason):
     group,task,start,config=_authority(run)
     path=_finish_path(run);path.parent.mkdir(exist_ok=True)
     receipt=dict(run_id=run.name,task_id=task['task_id'],manifest_sha256=group['manifest_sha256'],
-        request_id=start['request_id'],config_sha256=_digest(config),next_round=index,reason=reason,
+        request_id=start['request_id'],config_sha256=_digest(config),group_revision=start['group_dispatch']['request_revision'],
+        next_round=index,reason=reason,
         history_sha256=_digest(history),incumbent_sha256=_digest(history['parent']))
     try:
         with path.open('x',encoding='utf8') as stream:

@@ -162,9 +162,6 @@ synthetic test charges 2 + 1 evaluations, retains the incumbent chosen by the
 frozen comparison policy, and records all planning receipts. Same-window
 improvements remain exploratory, independent confirmation is untested.
 
-The new round receipts are not yet integrated into final canonical result
-publication, Seed/Repair or retirement. As before, the version 4 production
-worker admission guard stays disabled until those boundaries are verified.
 
 A terminal Scout decision now also creates a write-once `scout_rounds/finish.json`
 receipt, binding the measured prefix and chosen incumbent to the original Start.
@@ -172,3 +169,23 @@ Depth, budget, qualification, bounded context or an explicit model stop cannot
 silently reopen the Scout on a later allowance change. Submission-only pending
 checks remain pending: they do not block comparable research measurements and
 are never interpreted as platform qualification.
+
+### Canonical publication and Seed (still preview)
+
+Once the iterative Scout is finished, the runtime publishes a single canonical
+`all_alphas.jsonl` containing all verified unique measured arms. The import
+receipt binds the initial measured bytes, the exact immutable initial tree
+decision and source records, the finish receipt, cumulative digest and final
+incumbent. Replaying a completed publication is read-only; interruption between
+the import receipt and result file can recover exactly the same bytes. Changed
+results, initial projection, round measurements or planning-usage subtotals
+block verification. Read-only evidence verification remains possible after Stop,
+but live planning and simulation retain the original authorization checks.
+
+Seed uses only the final verified incumbent, not the original tree projection
+or whichever historical arm happens to have the highest raw score. The existing
+benchmark and quality gates remain enforced. Stage and task reports record the
+number of measured forks, stop reason, and independent confirmation as untested.
+Cumulative results and Seed are now wired; adaptive Repair context and terminal
+retirement proof are not yet complete, so the production v4 worker admission
+guard remains disabled.

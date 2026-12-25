@@ -68,7 +68,21 @@ def prepare_seed_selection(run: Path, rows: list[dict]) -> dict:
     if rules is None:
         raise ValueError('Seed ranking requires frozen benchmark authority')
     normalized = [normalize_measured_row(row, run.name) for row in rows]
-    retained = tree.get('retained_expression_hashes')
+    from wqb.research_group import group_for_run
+    group = group_for_run(run)
+    if group and group.get('scout_review_version') == 4:
+        from wqb.tree_runtime import verify_adaptive_import
+        tree, view = verify_adaptive_import(run, require_publication=False)
+        incumbent = normalize_measured_row(view['incumbent'], run.name)
+        retained = [incumbent['expression_hash']]
+        # Seed receives classified rows; classification is re-derived from the
+        # benchmark rules. Never accept a changed measured incumbent.
+        def measured(row):
+            return {k:v for k,v in row.items() if k != 'benchmark_label'}
+        if [measured(row) for row in normalized if row.get('expression_hash') in retained] != [measured(incumbent)]:
+            raise ValueError('incremental Scout Seed differs from verified incumbent')
+    else:
+        retained = tree.get('retained_expression_hashes')
     if not isinstance(retained, list) or not all(isinstance(value, str) for value in retained):
         raise ValueError('completed tree must identify retained expressions')
     eligible = [row for row in normalized if row.get('expression_hash') in retained]

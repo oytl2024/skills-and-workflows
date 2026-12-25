@@ -370,12 +370,13 @@ class TreeRuntimeTests(unittest.TestCase):
         config = read_start_request(self.run.parent)['preplanned_config']
         scope = {key:self.fixture.scope[key] for key in ('region','delay','universe')}
         deferred=['SELF_CORRELATION'] if case=='deferred_checks' else []
-        parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=[], pending=deferred, measurement_scope=scope)
+        repairable=['CONCENTRATED_WEIGHT'] if case=='repairable' else []
+        parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=repairable, pending=deferred, measurement_scope=scope)
         source_calls, model_calls, posts = [], [], []
         def initial(config, metadata):
             source_calls.append(metadata)
             result = self.source(config, metadata)
-            rows = [self.fixture.checked(sharpe=.8, fitness=.5, failed=[], pending=deferred, measurement_scope=scope), parent]
+            rows = [self.fixture.checked(sharpe=.8, fitness=.5, failed=repairable, pending=deferred, measurement_scope=scope), parent]
             ids = reserve_payloads(self.run, [dict(regular=r['expression'], settings=r['settings']) for r in rows])
             charge_daily_budget(self.run, len(ids))
             record_payload_outcome(self.run, ids, Mock(status_code=201, headers={'Location':'https://api.worldquantbrain.com/simulations/initial'}))
@@ -431,7 +432,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 response.json.return_value=dict(id='child-alpha',regular=dict(code=posts[0]['regular']),settings=posts[0]['settings'])
             return response
         from types import SimpleNamespace
-        summary=Mock(hard_pass=not deferred,pending=[SimpleNamespace(name=x) for x in deferred],failed=[],warnings=[],metrics=dict(sharpe=1.5,fitness=1.2,turnover=.2,returns=.15,startDate=self.fixture.period['start'],endDate=self.fixture.period['end']))
+        summary=Mock(hard_pass=not (deferred or repairable),pending=[SimpleNamespace(name=x) for x in deferred],failed=[SimpleNamespace(name=x) for x in repairable],warnings=[],metrics=dict(sharpe=1.5,fitness=1.2,turnover=.2,returns=.15,startDate=self.fixture.period['start'],endDate=self.fixture.period['end']))
         with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
               patch('wqb.tree_runtime._decision_for_source',return_value=None),
               patch('wqb.client.WQBClient',return_value=resources),
@@ -447,8 +448,8 @@ class TreeRuntimeTests(unittest.TestCase):
                     result=subject.continue_tree(self.run,config,'2026-10-24T00:00:00Z',enable_live_api=True,source_batch_runner=initial)
         self.assertEqual(len(source_calls),1)
         self.assertEqual(len(model_calls),0 if case in ('budget','depth1') else 1,result)
-        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks') else 0,result)
-        if case not in ('ok','exact_cap','deferred_checks'):
+        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks','repairable') else 0,result)
+        if case not in ('ok','exact_cap','deferred_checks','repairable'):
             self.assertEqual(read_daily_budget(self.run)['task_used'],3 if case in ('unknown','partial') else 2)
             if case=='stop_during_model':
                 self.assertEqual(result['next_action'],'runtime-paused')
@@ -457,6 +458,12 @@ class TreeRuntimeTests(unittest.TestCase):
             self.assertFalse((self.run/'scout_rounds/round-3').exists())
             if case=='stop_plan':
                 self.assertIn('No additional',result['adaptive_scout']['stop_reason'])
+            if case in ('budget','depth1','stop_plan'):
+                self.assertTrue(result.get('tree_complete'))
+                self.assertEqual(len(subject.checked_research_rows(self.run)),2)
+                subject.verify_tree_results(self.run)
+            else:
+                self.assertFalse((self.run/'all_alphas.jsonl').exists())
             return
         self.assertIsInstance(posts[0],dict)
         self.assertEqual(posts[0]['regular'],'ts_delta(pulse_field, 22)')
@@ -464,6 +471,9 @@ class TreeRuntimeTests(unittest.TestCase):
         self.assertEqual(result['adaptive_scout']['status'],'finished')
         self.assertEqual(len(result['adaptive_scout']['rows']),3)
         self.assertEqual(result['adaptive_scout']['incumbent']['alpha_id'],'child-alpha')
+        if repairable:
+            self.assertFalse(result['adaptive_scout']['incumbent']['hard_pass'])
+            self.assertEqual(result['adaptive_scout']['incumbent']['failed'],repairable)
         if case=='deferred_checks':
             self.assertFalse(result['adaptive_scout']['incumbent']['hard_pass'])
             self.assertEqual(result['adaptive_scout']['incumbent']['pending'],deferred)
@@ -471,9 +481,93 @@ class TreeRuntimeTests(unittest.TestCase):
         self.assertEqual(package['usage']['measured_input_plus_output_tokens'],120)
         self.assertEqual(package['usage']['measured_attempts'],1)
         self.assertFalse((self.run/'scout_rounds/round-3').exists())
+        self.assertTrue(result.get('tree_complete'),result['next_action'])
+        self.assertEqual(len(subject.checked_research_rows(self.run)),3)
+        tree_path=self.run/'runtime/tree_execution.json'
+        tree_before=tree_path.read_bytes()
+        self.assertNotIn(result['adaptive_scout']['incumbent']['expression_hash'],
+                         json.loads(tree_before)['retained_expression_hashes'])
+        verified=subject.verify_tree_results(self.run)
+        self.assertEqual(verified['adaptive_scout']['incumbent']['alpha_id'],'child-alpha')
+        from wqb.research_seed_stage import prepare_seed_selection
+        from wqb.benchmark_rules import default_benchmark_rules
+        from wqb.stage_outcomes import research_outcome
+        from wqb.workflow_stage_adapters import advance_post_schedule_stage
+        with (patch('wqb.research_seed_stage.preplanned_research_enabled',return_value=True),
+              patch('wqb.research_seed_stage.load_run_benchmark_rules',return_value=default_benchmark_rules()),
+              patch('wqb.benchmark.load_run_benchmark_rules',return_value=default_benchmark_rules())):
+            selected=prepare_seed_selection(self.run,research_outcome(self.run)['rows'])
+            self.assertEqual([r['alpha_id'] for r in selected['seed_rows']],[] if deferred else ['child-alpha'])
+        self.assertEqual(tree_path.read_bytes(),tree_before)
+        if not deferred:
+            with (patch('wqb.research_seed_stage.preplanned_research_enabled',return_value=True),
+                  patch('wqb.research_seed_stage.load_run_benchmark_rules',return_value=default_benchmark_rules()),
+                  patch('wqb.benchmark.load_run_benchmark_rules',return_value=default_benchmark_rules())):
+                result_stage=advance_post_schedule_stage(self.run,'scout_seed')
+                self.assertEqual(result_stage['status'],'completed',result_stage)
+                self.assertEqual(result_stage['adaptive_scout']['forks_completed'],2)
+                self.assertEqual(result_stage['adaptive_scout']['independent_confirmation'],'untested')
+                self.assertNotIn('scout_review',result_stage)
+                result_stage=advance_post_schedule_stage(self.run,'batch_generation',discovery_executor=Mock())
+                self.assertEqual(result_stage['status'],'completed',result_stage)
+                self.assertEqual(result_stage['execution'],'executed')
+        # A partial canonical publication can be reconstructed without another POST.
+        target=self.run/'all_alphas.jsonl'
+        original=target.read_bytes()
+        import_receipt=self.run/'stages/scout_seed/scout_seed_import.json'
+        receipt_before=import_receipt.read_bytes()
+        target.unlink()
+        with patch('wqb.tree_runtime._decision_for_source',return_value=None):
+            resumed=subject.continue_tree(self.run,config,'2026-10-23T00:02:00Z',enable_live_api=True)
+        self.assertTrue(resumed.get('tree_complete'))
+        self.assertEqual(target.read_bytes(),original)
+        self.assertEqual(import_receipt.read_bytes(),receipt_before)
+        self.assertEqual(read_daily_budget(self.run)['task_used'],3)
+        target.write_bytes(original+b' ')
+        with self.assertRaises(ValueError):
+            subject.verify_tree_results(self.run)
+        target.write_bytes(original)
+        # Usage is part of the sealed round evidence, not an editable subtotal.
+        usage_path,=list((self.run/'scout_rounds/round-2').rglob('planning_token_usage.json'))
+        usage_original=usage_path.read_bytes()
+        usage_record=json.loads(usage_original)
+        usage_record['attempts'][0]['usage']['input_tokens']+=1
+        usage_path.write_text(json.dumps(usage_record))
+        with self.assertRaises(ValueError):
+            subject.verify_tree_results(self.run)
+        usage_path.write_bytes(usage_original)
+        # A Stop changes current authority, not the already verified evidence.
+        from wqb.research_group import stop_group,read_group
+        group=Path(self.group['group_dir'])
+        stop_group(group,read_group(group)['request_revision'])
+        self.assertEqual(subject.verify_tree_results(self.run)['adaptive_scout'],verified['adaptive_scout'])
+        from wqb.research_task_report import render_report
+        from wqb.research_tasks import task_for_root
+        task=task_for_root(self.run.parent)[1]
+        report=render_report(task)
+        self.assertIn('"adaptive_scout"',report)
+        self.assertIn('"independent_confirmation": "untested"',report)
+        self.assertIn('"measured_input_plus_output_tokens": 120',report)
+        self.assertEqual(tree_path.read_bytes(),tree_before)
+        projection=json.loads(tree_before)
+        projection['retained_expression_hashes']=[result['adaptive_scout']['incumbent']['expression_hash']]
+        tree_path.write_text(json.dumps(projection))
+        with self.assertRaises(ValueError):
+            subject.verify_tree_results(self.run)
+        tree_path.write_bytes(tree_before)
+        receipt=self.run/'scout_rounds/round-2/results.json'
+        result_record=json.loads(receipt.read_text())
+        result_record['child']['row']['metrics']['sharpe']=99
+        receipt.write_text(json.dumps(result_record))
+        with self.assertRaises(ValueError):
+            subject.verify_tree_results(self.run)
+        self.assertIn('unverified_incremental_scout',render_report(task))
 
     def test_incremental_two_forks_reuse_measured_parent(self):
         self._incremental_case()
+
+    def test_incremental_repairable_incumbent_reaches_seed(self):
+        self._incremental_case('repairable')
 
     def test_incremental_unknown_child_never_replays(self):
         self._incremental_case('unknown')

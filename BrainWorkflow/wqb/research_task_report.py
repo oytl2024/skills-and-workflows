@@ -278,6 +278,20 @@ def render_report(task: dict) -> str:
             except (ValueError, TypeError, KeyError):
                 errors.append(dict(code='unreadable_runtime_record', path=str(path.relative_to(root))))
     for lane in lanes:
+        if (lane / 'scout_rounds').exists():
+            from wqb.tree_runtime import verify_adaptive_import
+            from wqb.workflow_stage_adapters import research_evidence_blocker
+            try:
+                _, view = verify_adaptive_import(lane, require_publication=False)
+                if research_evidence_blocker(lane):
+                    raise ValueError('incremental Scout publication is unresolved')
+                routing.append(dict(lane=lane.name, adaptive_scout=dict(
+                    forks_completed=len(view['rows'])-1, stop_reason=view['stop_reason'],
+                    incumbent_identity=view['incumbent']['expression_hash'],
+                    round_record_sha256=view['rounds'], cumulative_checked=len(view['rows']),
+                    independent_confirmation='untested', same_window_selection=True)))
+            except (OSError, ValueError, TypeError, KeyError, StopIteration, RuntimeError):
+                errors.append(dict(code='unverified_incremental_scout', lane=lane.name))
         if (lane / 'scout_review/execution.json').exists():
             from wqb.scout_execution import review_view
             try:

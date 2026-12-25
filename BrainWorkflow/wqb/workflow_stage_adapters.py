@@ -333,7 +333,12 @@ def advance_post_schedule_stage(
     next_stage = ("candidate_gate" if outcome["counts"]["hard_pass"] else "research_record_sync") if stage_name == "repair" else ""
     if stage_name == "repair":
         _write_qualified_candidates(root, outcome["rows"])
-    if verified_tree is not None:
+    if verified_tree is not None and 'adaptive_scout' in verified_tree:
+        view = verified_tree['adaptive_scout']
+        artifacts['adaptive_scout'] = dict(forks_completed=len(view['rows']) - 1,
+            stop_reason=view['stop_reason'], incumbent_identity=view['incumbent']['expression_hash'],
+            independent_confirmation='untested', same_window_selection=True)
+    elif verified_tree is not None:
         from wqb.tree_runtime import scout_feedback
         artifacts['research_feedback'] = scout_feedback(verified_tree, outcome)
         if artifacts['research_feedback']['decision'] == 'review_tradeoff':
