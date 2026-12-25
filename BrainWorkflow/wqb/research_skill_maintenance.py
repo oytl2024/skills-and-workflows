@@ -40,7 +40,11 @@ def _model(brief: dict, directory: Path) -> dict:
     output=directory/'answer.json'
     command=[executable,'exec','--sandbox','read-only','--skip-git-repo-check','-c','model_reasoning_effort=medium',
         '--output-schema',str(directory/'schema.json'),'--output-last-message',str(output),'-C',str(directory),prompt]
-    result=_run_cancellable(command,MODEL_TIMEOUT_SECONDS,cancel_on_pause=False)
+    from wqb.codex_ai_worker import _run_metered_once
+    binding=dict(input_sha256=hashlib.sha256((directory/'brief.json').read_bytes()).hexdigest(),
+                 checkpoint_type='research_skill_maintenance', requested_model=None, requested_reasoning='medium')
+    result=_run_metered_once(command,output,lambda argv: _run_cancellable(argv,MODEL_TIMEOUT_SECONDS,cancel_on_pause=False),
+                             usage_binding=binding)
     if result.returncode or not output.is_file():
         raise RuntimeError('research-Skill model did not return a confirmed answer')
     return json.loads(output.read_text(encoding='utf-8'))

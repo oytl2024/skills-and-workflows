@@ -26,6 +26,8 @@ PLANNING_TOKEN_FIELDS = ('input_tokens', 'cached_input_tokens', 'output_tokens')
 
 def _planning_usage(stdout: str) -> dict[str, int] | None:
     """Input: Codex stdout JSONL. Output: allowlisted completed-turn counts or None."""
+    if not isinstance(stdout, str):
+        return None
     usage = None
     for line in stdout.splitlines():
         if not line.strip():
@@ -51,7 +53,19 @@ def _planning_usage(stdout: str) -> dict[str, int] | None:
 
 
 def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, *,
-                           max_drafts: int = MAX_PLANNING_DRAFTS) -> dict:
+                           max_drafts: int = MAX_PLANNING_DRAFTS, usage_binding: dict | None = None) -> dict:
+    """Hold the attempt-local usage writer while dispatching bounded drafts."""
+    from wqb.lockfile import json_lock_transition_guard
+    from wqb.research_tasks import _safe
+    guard = _safe(output.parent / 'model_usage')
+    _safe(Path(str(guard) + '.guard'))
+    with json_lock_transition_guard(guard, 0, 0, 'model usage receipt busy'):
+        return _run_planning_feedback_locked(argv, output, validate, check_cancelled,
+                                             max_drafts=max_drafts, usage_binding=usage_binding)
+
+
+def _run_planning_feedback_locked(argv: list, output: Path, validate, check_cancelled, *,
+                                   max_drafts: int, usage_binding: dict | None) -> dict:
     """Input: owned CLI args/output Path/validation and Stop callbacks. Output: valid or explicitly incomplete plan.
 
     Only returned drafts can be corrected. All rounds share the original 600-second
@@ -63,7 +77,11 @@ def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, 
     feedback = []
     attempts = []
     from wqb.runtime_control import _write
-    usage_path = output.parent / 'planning_token_usage.json'
+    from wqb.research_tasks import _safe
+    usage_path = _safe(output.parent / 'planning_token_usage.json')
+    if usage_path.exists() or _safe(output.parent / 'model_token_usage.json').exists():
+        raise ValueError('existing planning usage receipt; do not replay an attempt')
+    binding = usage_binding or {}
     for attempt in range(max_drafts):
         check_cancelled()
         remaining = deadline - time.monotonic()
@@ -85,7 +103,7 @@ def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, 
 
         attempt_usage = dict(attempt=attempt + 1, status='unknown', usage=None)
         attempts.append(attempt_usage)
-        _write(usage_path, dict(schema_version=1, attempts=attempts))
+        _write(usage_path, dict(schema_version=1, attempts=attempts, **binding))
         try:
             result = _run_cancellable(command, remaining, cancelled, False)
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
@@ -94,10 +112,10 @@ def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, 
             if isinstance(error, subprocess.TimeoutExpired):
                 raise subprocess.TimeoutExpired('Codex planning', error.timeout) from None
             raise
-        usage = _planning_usage(result.stdout)
+        usage = _planning_usage(getattr(result, 'stdout', None))
         if usage is not None:
             attempt_usage.update(status='measured', usage=usage)
-            _write(usage_path, dict(schema_version=1, attempts=attempts))
+            _write(usage_path, dict(schema_version=1, attempts=attempts, **binding))
         if result.returncode:
             _write(output.parent / 'planning_fault.json', dict(exception_type='WorkerExit',
                 exit_code=result.returncode, attempt=attempt + 1, deadline_seconds=CODEX_TIMEOUT_SECONDS,
@@ -120,6 +138,32 @@ def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, 
     reason = json.dumps(feedback[-1] if feedback else dict(reason='planning time budget exhausted'), ensure_ascii=False)[:1000]
     return dict(summary='planning_incomplete: ' + reason, selection=[], history_selection=[], designs=[],
         tree=dict(roots=[], nodes=[]), data_characteristics=[])
+
+
+def _run_metered_once(argv: list, output: Path, dispatch, *, usage_binding: dict,
+                      planning: bool = False):
+    """Record one actual Codex CLI dispatch before I/O, including failed returned answers."""
+    from wqb.runtime_control import _write
+    from wqb.lockfile import json_lock_transition_guard
+    from wqb.research_tasks import _safe
+    path = _safe(output.parent / ('planning_token_usage.json' if planning else 'model_token_usage.json'))
+    guard = _safe(output.parent / 'model_usage')
+    _safe(Path(str(guard) + '.guard'))
+    with json_lock_transition_guard(guard, 0, 0, 'model usage receipt busy'):
+        if any(_safe(output.parent / name).exists() for name in
+                ('planning_token_usage.json', 'model_token_usage.json')):
+            raise ValueError('existing model usage receipt; do not replay an attempt')
+        command = list(argv)
+        command.insert(-1, '--json')
+        attempt = dict(attempt=1, status='unknown', usage=None)
+        receipt = dict(schema_version=1, attempts=[attempt], **usage_binding)
+        _write(path, receipt)
+        result = dispatch(command)
+        usage = _planning_usage(getattr(result, 'stdout', None))
+        if usage is not None:
+            attempt.update(status='measured', usage=usage)
+            _write(path, receipt)
+        return result
 
 
 def _read_object(path: Path) -> dict:
@@ -192,7 +236,10 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
     if source.parent.parent.parent.name != "ai_checkpoint_runs" or source.parents[3].name != "ai" or source.parents[4].name != "stages":
         raise ValueError("checkpoint input is not inside a bound run")
     run = source.parents[5]
-    payload = _read_object(source)
+    source_bytes = source.read_bytes()
+    payload = json.loads(source_bytes)
+    if not isinstance(payload, dict):
+        raise ValueError('checkpoint input must be an object')
     if payload.get('checkpoint_type') in {'repair_decision', 'near_miss_interpretation'}:
         raise ValueError('legacy AI Repair checkpoint retired')
     bound_explanation = _authenticated_explanation_route(run, payload.get('checkpoint_type'))
@@ -473,6 +520,12 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
         for key, value in codex_config(run).items():
             overrides.extend(['-c', 'mcp_servers.brain_research.' + key + '=' + json.dumps(value)])
         argv[2:2] = overrides
+    usage_binding = dict(input_sha256=hashlib.sha256(source_bytes).hexdigest(),
+                         checkpoint_type=payload['checkpoint_type'],
+                         requested_model=EXPERIMENT_TREE_MODEL if planning else None,
+                         requested_reasoning=effort)
+    if source.read_bytes() != source_bytes:
+        raise ValueError('checkpoint input changed before model dispatch')
     if retrieval:
         from wqb.retrieval_research_planning import check_plan_content, query_design_task
         from wqb.full_semantic_model_worker import normalize_worker_answer
@@ -504,17 +557,20 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             return dict(receipt, answer=normalized) if receipt.get('valid') else receipt
 
         answer = _run_planning_feedback(argv, model_output, validate_plan, check_task,
-                                        max_drafts=EXPERIMENT_TREE_DRAFTS)
+                                        max_drafts=EXPERIMENT_TREE_DRAFTS, usage_binding=usage_binding)
         result = None
     elif explanation:
         from wqb.ai_checkpoints import _run_cancellable
         from wqb.full_semantic_execution import claim_full_semantic_dispatch, full_semantic_transport_controls
         claim_full_semantic_dispatch(explanation_job, source, worker=True)
         timeout, cancelled = full_semantic_transport_controls(explanation_job, CODEX_TIMEOUT_SECONDS)
-        result = _run_cancellable(argv, timeout, cancelled, False)
+        result = _run_metered_once(argv, model_output, lambda command: _run_cancellable(command, timeout, cancelled, False),
+                                   usage_binding=usage_binding)
     else:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=CODEX_TIMEOUT_SECONDS, check=False, shell=False,
-            **background_process_options(text=True))
+        result = _run_metered_once(argv, model_output, lambda command: subprocess.run(command,
+            capture_output=True, text=True, timeout=CODEX_TIMEOUT_SECONDS, check=False, shell=False,
+            **background_process_options(text=True)), usage_binding=usage_binding,
+            planning=initial or hypothesis or payload.get('checkpoint_type') == 'research_batch_plan')
     if result is not None and result.returncode != 0:
         raise RuntimeError(f"Codex worker exited {result.returncode}: {result.stderr[-500:]}")
     if not retrieval:

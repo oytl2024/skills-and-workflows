@@ -417,6 +417,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertIn('adaptive_scout',report)
         self.assertNotIn('unverified_incremental_scout',report)
         self.assertIn(f'"measured_input_plus_output_tokens": {lanes*240+(cap-2*lanes)*120}',report)
+        metadata=json.loads(report.split('```json\n',1)[1].split('\n```',1)[0])
+        costs=metadata['model_cost_evidence']
+        self.assertEqual(costs['measured_input_plus_output_tokens'],lanes*240+(cap-2*lanes)*120)
+        self.assertEqual(costs['measured_attempts'], lanes+cap-2*lanes)
+        self.assertEqual(costs['missing_or_unbound_checkpoint_receipts'],0)
+        self.assertIsNone(costs['full_workflow_tokens'])
+        self.assertIsNone(metadata['http_cost_evidence']['all_http_attempts'])
         self.assertIn('"independent_confirmation": "untested"',report)
         from wqb.execution_package_lifecycle import load_retired_summary
         for run in runs:

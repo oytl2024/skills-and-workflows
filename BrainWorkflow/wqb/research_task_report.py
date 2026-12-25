@@ -1,5 +1,6 @@
 """Script-owned terminal Markdown report; no model calls or parallel research ledger."""
 from datetime import datetime
+import hashlib
 import json
 import math
 import os
@@ -96,6 +97,86 @@ def _planning_tokens(paths: list[Path]) -> dict:
                 measured_subtotal=subtotal if measured else None,
                 measured_input_plus_output_tokens=(subtotal['input_tokens'] + subtotal['output_tokens']
                                                   if measured else None))
+
+
+def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
+    """Count only input-bound model receipts once; unknown executor work is not zero."""
+    by_attempt = {}
+    for path in inputs:
+        by_attempt.setdefault((path.parent.parent.name, path.parent.name), []).append(path)
+    by_parent = {}
+    for path in receipts:
+        by_parent.setdefault(path.parent, []).append(path)
+    bound, stages, missing, ambiguous, legacy = [], {}, 0, 0, 0
+    for owners in by_attempt.values():
+        if len(owners) != 1:
+            missing += len(owners)
+            ambiguous += len(owners)
+            continue
+        source = owners[0]
+        candidates = by_parent.get(source.parent, [])
+        if len(candidates) != 1:
+            missing += 1
+            continue
+        path = candidates[0]
+        try:
+            if max(source.stat().st_size, path.stat().st_size) > PLANNING_USAGE_MAX_BYTES:
+                raise ValueError('oversized checkpoint receipt')
+            raw = source.read_bytes()
+            kind = json.loads(raw)['checkpoint_type']
+            receipt = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(receipt, dict) or not isinstance(kind, str) or not re.fullmatch('[a-z_]{1,64}', kind):
+                raise ValueError('invalid checkpoint kind')
+            if 'input_sha256' not in receipt and 'checkpoint_type' not in receipt:
+                legacy += 1
+                raise ValueError('legacy receipt lacks input binding')
+            if receipt.get('checkpoint_type') != kind or receipt.get('input_sha256') != hashlib.sha256(raw).hexdigest():
+                raise ValueError('checkpoint receipt binding mismatch')
+            if not isinstance(receipt.get('attempts'), list) or not receipt['attempts']:
+                raise ValueError('empty checkpoint usage')
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            missing += 1
+            continue
+        bound.append(path)
+        stages.setdefault(kind, []).append(path)
+    totals = _planning_tokens(bound)
+    parents = {source.parent for source in inputs}
+    return dict(**totals, checkpoint_attempt_directories=len(inputs),
+                missing_or_unbound_checkpoint_receipts=missing,
+                ambiguous_duplicate_attempt_directories=ambiguous,
+                legacy_unbound_receipts=legacy,
+                detached_receipts=sum(path.parent not in parents for path in receipts),
+                by_checkpoint_type={key: _planning_tokens(paths) for key, paths in sorted(stages.items())},
+                full_workflow_tokens=None,
+                coverage='checkpoint_bound_reported_cli_usage_only')
+
+
+def _http_costs(paths: list[Path]) -> dict:
+    """Observed diagnostic records, not exhaustive dispatch accounting."""
+    from wqb.request_metrics import summarize_requests
+    count = payloads = rate_limited = transport_errors = malformed = unreadable = 0
+    by_endpoint = {}
+    truncated = 0
+    for path in paths:
+        try:
+            result = summarize_requests(path.parent.parent)
+        except (OSError, ValueError, TypeError):
+            unreadable += 1
+            continue
+        count += result['request_count']
+        payloads += result['submitted_payload_count']
+        rate_limited += result['rate_limited']
+        transport_errors += result['transport_errors']
+        malformed += result['malformed_records']
+        truncated += int(result['truncated'])
+        for endpoint, n in result['by_endpoint'].items():
+            by_endpoint[endpoint] = by_endpoint.get(endpoint, 0) + n
+    return dict(logs_found=len(paths), unreadable_logs=unreadable, truncated_logs=truncated,
+                malformed_records=malformed, recorded_http_attempts=count if paths and len(paths)>unreadable else None,
+                recorded_simulation_submit_payload_count=payloads if paths and len(paths)>unreadable else None,
+                rate_limited=rate_limited if paths and len(paths)>unreadable else None,
+                transport_errors=transport_errors if paths and len(paths)>unreadable else None,
+                by_endpoint=by_endpoint, all_http_attempts=None, coverage='best_effort_diagnostic_records')
 
 
 def _planning_tool_usage(path: Path, identity, root: Path) -> dict:
@@ -203,6 +284,7 @@ def render_report(task: dict) -> str:
     root = _safe(Path(task['runs_root']))
     points, errors, trees, repairs, finals, routing, usage_paths = [], [], [], [], [], [], []
     lanes, tool_usage = [], []
+    checkpoint_inputs, model_usage_paths, http_paths = [], [], []
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or path.is_junction():
             raise ValueError('linked report evidence')
@@ -212,6 +294,12 @@ def render_report(task: dict) -> str:
             lanes.append(path.parent)
         if path.name == 'planning_token_usage.json':
             usage_paths.append(path)
+        if path.name in ('planning_token_usage.json', 'model_token_usage.json'):
+            model_usage_paths.append(path)
+        if path.name == 'input.json' and path.parts[-6:-3] == ('stages', 'ai', 'ai_checkpoint_runs'):
+            checkpoint_inputs.append(path)
+        if path.name == 'request_metrics.jsonl' and path.parent.name == 'runtime':
+            http_paths.append(path)
         if path.name in POINT_FILES | ERROR_FILES:
             with path.open(encoding='utf-8') as stream:
                 for number, line in enumerate(stream, 1):
@@ -318,9 +406,20 @@ def render_report(task: dict) -> str:
     checked_identities = {(point['alpha_id'], point['expression_hash']) for point in points
         if point.get('status') == 'CHECKED' and isinstance(point.get('alpha_id'), str) and point['alpha_id'].strip()
         and isinstance(point.get('expression_hash'), str) and re.fullmatch('[0-9a-f]{64}', point['expression_hash'])}
+    unique_identities = len({digest for _, digest in checked_identities})
+    cost_evidence = _checkpoint_model_costs(checkpoint_inputs, model_usage_paths)
+    # A ratio for bound checkpoint work only; unknown/partial receipts never become zero cost.
+    measured = cost_evidence['measured_input_plus_output_tokens']
+    complete_local = (measured is not None and all(cost_evidence[key] == 0 for key in
+        ('missing_or_unbound_checkpoint_receipts', 'unreadable_receipts', 'uncertain_attempts', 'detached_receipts')))
+    cost_evidence['checkpoint_tokens_per_checked_identity'] = (
+        measured / unique_identities if complete_local and unique_identities else None)
     metadata.update(report_version=1, point_count=len(points), error_count=len(errors),
                     unique_checked_observation_count=len(checked_identities),
+                    unique_checked_simulation_identity_count=unique_identities,
                     planning_tokens=_planning_tokens(usage_paths), planning_tool_usage=tool_usage,
+                    model_cost_evidence=cost_evidence,
+                    http_cost_evidence=_http_costs(http_paths),
                     observed_efficiency=_observed_efficiency(task, finals, lanes))
     lines = ['<!-- research-task-report:v1 -->', '# ' + task['task_id'], _json_block(metadata),
         '## Initial Hypotheses And Planned Tree', _json_block(trees) if trees else 'No sealed tree was recorded.',
@@ -336,7 +435,9 @@ def render_report(task: dict) -> str:
         _json_block(errors), '## Final Outcome And Limitations',
         'Terminal status: ' + task['status'] + '. Qualification is only established by complete valid check evidence. '
         'Recorded simulation attempts are local budget charges, not platform-confirmed completions. '
-        'Measured planning tokens are a subtotal; cached input is already included in input tokens. '
+        'Measured planning tokens are a legacy receipt subtotal; cached input is already included in input tokens. '
+        'Input-bound model cost evidence separately accounts for checkpoint workers; missing or unbound receipts '
+        'and external model/maintenance costs prevent full workflow token attribution. HTTP cost evidence is diagnostic only. '
         'Planning tool usage is a recorded per-plan snapshot; missing attribution is unknown, and resource '
         'client dispatches are not physical HTTP attempts. '
         'Historical gate-pass throughput is not current submission eligibility. Realized USD per full-workflow token is '

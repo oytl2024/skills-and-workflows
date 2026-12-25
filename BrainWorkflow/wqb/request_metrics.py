@@ -11,6 +11,8 @@ from wqb.lockfile import json_lock_transition_guard
 DEFAULT_MAX_EVENTS = 10000
 MAX_LINE_BYTES = 2048
 METRICS_LOCK_SECONDS = 0.1
+ENDPOINT_CLASSES = frozenset({"authentication", "simulation_submit", "simulation_progress",
+    "alpha_check", "alpha_correlation", "alpha_result", "catalog", "other"})
 
 
 def endpoint_class(method: str, path: str) -> str:
@@ -67,7 +69,7 @@ def summarize_requests(run_dir: Path, max_events: int = DEFAULT_MAX_EVENTS) -> d
     if max_events <= 0:
         raise ValueError("max_events must be positive")
     result = {"request_count": 0, "rate_limited": 0, "transport_errors": 0,
-              "submitted_payload_count": 0, "by_endpoint": {}, "truncated": False}
+              "submitted_payload_count": 0, "by_endpoint": {}, "truncated": False, "malformed_records": 0}
     path = Path(run_dir) / "runtime" / "request_metrics.jsonl"
     if not path.exists():
         return result
@@ -82,9 +84,10 @@ def summarize_requests(run_dir: Path, max_events: int = DEFAULT_MAX_EVENTS) -> d
             try:
                 row = json.loads(line)
                 endpoint = row["endpoint"]
-                if not isinstance(endpoint, str):
-                    continue
+                if not isinstance(endpoint, str) or endpoint not in ENDPOINT_CLASSES:
+                    raise ValueError("invalid endpoint")
             except (ValueError, KeyError, TypeError):
+                result["malformed_records"] += 1
                 continue
             result["request_count"] += 1
             counts = result["by_endpoint"]
