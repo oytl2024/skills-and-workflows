@@ -108,7 +108,59 @@ coverage. Full-flow tokens, all physical HTTP attempts, and realized USD per
 full-flow token remain unknown. No report or manifest grants live backtest or
 submission authority.
 
-The normal Start → fake transport → terminal/retirement acceptance tests
-exercise report ingestion with the real production report writer. They check
-only the accounting/observation path; the three-arm policy fixture is separate
-from the production workflow and doesn't simulate its entire behavior.
+## Matched-budget production driver acceptance (fictional transport)
+
+Run the actual independent Start, retrieval/compile, pause and second Start,
+worker, Scout, Seed, retirement and reporting stack:
+
+```sh
+python -m unittest tests.test_live_research_planning.LiveResearchPlanningTests.test_matched_static_visible_and_mock_masked_production_driver_cost
+```
+
+Each arm starts from a fresh isolated task with the same fictional resource
+catalog (one MATRIX field, rank and ts_delta), scope, settings, measured
+window, and initial pair. The static tree seals its second fork before any
+simulation; v4 seals one initial fork and plans the next only after the two
+initial measured results. All three arms follow the same measured path:
+rank(signal), rank(ts_delta(signal, 22)), rank(ts_delta(signal, 44)).
+The initial treatment and second child have improving fictional Fitness
+and Sharpe, but none qualifies. The third arm is only a **mock policy** that
+precommits its child and ignores metrics; the real production v4 prompt
+still receives feedback. It does not test actual prompt masking or model
+intelligence. The native worker spawn is a fixture receipt followed by the actual driver
+in-process; only fictional model subprocess output and HTTP transport are
+used. The compiler, validation, ledger, routing and retirement run production code.
+
+| Fixture evidence | Static | v4 visible | v4 mock ignored-feedback |
+|---|---:|---:|---:|
+| Unique charged / checked simulations | 3/3 | 3/3 | 3/3 |
+| Simulation payload POST requests | 2 | 2 | 2 |
+| Bound model attempts | 1 | 2 | 2 |
+| Fixed fake input + output tokens | 240 | 360 | 360 |
+| Fake checkpoint tokens per checked identity | 80 | 120 | 120 |
+| Historical gate passes | 0 | 0 | 0 |
+
+The test verifies exact identity reuse, same reported measurements, actual
+final comparison and retirement, no replay or formal submission, as well
+as all three reports through the cohort importer. The 240/360 token values
+are injected fixture receipts, **not actual LLM cost estimates**. Wall
+time and fake worker transport counts are printed for diagnostics (initial
+resource fixture calls are separate); no actual API or model is contacted.
+All arms use the same simulation cap, not the same number of model calls.
+The importer deliberately returns only observational subtotals (no matched
+market performance or independent confirmation). This case isolates execution
+mechanics and incremental planning overhead, not policy effectiveness.
+
+The acceptance exposed two older static-tree retirement faults: the terminal
+reconstruction omitted the paired source scope's frozen as-of field, then
+expected a global raw/machine research record for an independent task that
+correctly syncs its record locally. Retirement now uses the same checked
+source normalization as publication, retaining scope/date/source integrity
+and binding raw-backed window evidence if present; the existing strict
+static source-final and checked checks stay in force. It also verifies the
+independent task's actual local record sync/completion events for both
+Scout policies. Legacy global sync remains required for non-task runs.
+
+The earlier fixed-seed policy/holdout experiment is separate from the
+production driver fixture. No actual held-out data is tested here, and
+neither experiment establishes financial performance or market superiority.

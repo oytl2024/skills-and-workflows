@@ -248,7 +248,16 @@ class IntegratedFourRootAcceptanceTests(unittest.TestCase):
             self.assertNotIn(rejected_child, [row['expression_hash'] for row in selection['seed_rows']])
         self.assertEqual(len(self.transport.posted), 30, '15 distinct measured identities per lane; reused parents cost zero')
         self.assertEqual(len(self.transport.posted), len(set(self.transport.posted)))
-        self.assertEqual(read_daily_budget(self.runs[0])['used'], len(self.transport.posted))
+        # A test may span Shanghai midnight; daily 'used' legitimately rolls over.
+        # The shared ledger's per-lane lifetime counts must still equal all POST identities.
+        self.assertEqual(sum(read_daily_budget(run)['lifetime_attempts'] for run in self.runs),
+                         len(self.transport.posted))
+        from wqb.daily_simulation_budget import _load, _store
+        store = _store(self.runs[0].parent)
+        _, ledger = _load(store)
+        archived_used = sum(json.loads((store/'archive'/f'{day}.json').read_text())['used']
+                            for day in ledger['archives'])
+        self.assertEqual(ledger['used'] + archived_used, len(self.transport.posted))
         self.assertEqual(self.fixture.runner.call_count, 2)
         calls = self.transport.calls
         checks = [(i, path) for i, (method, path) in enumerate(calls) if path.endswith('/check')]

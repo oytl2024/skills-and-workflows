@@ -396,7 +396,7 @@ def _adaptive_prefix(run, projection, refs):
 def _tree(run: Path, package: dict, refs: dict, *, successor: bool = False) -> tuple[dict, dict, list[dict]]:
     """Input: owner/package/refs. Output: final tree projection, verified final decision, original Scout rows."""
     from wqb import research_tree as tree
-    from wqb.tree_runtime import measured_row
+    from wqb.tree_runtime import _collect
     namespace = tree.SUCCESSOR_PLANS if successor else tree.ORIGINAL_PLANS
     from wqb.research_group import group_for_run
     group=group_for_run(run)
@@ -478,11 +478,16 @@ def _tree(run: Path, package: dict, refs: dict, *, successor: bool = False) -> t
         if {row['expression_hash'] for row in source_rows} != set(plans[plan_id]['reserved_simulation_identities']):
             raise ValueError('source_reserved_batch_incomplete_or_unreserved')
         _source_final(source, refs)
-        if adaptive:
-            from wqb.tree_runtime import _collect
-            originals.extend(_collect(run,[(source,plans[plan_id])]))
-        else:
-            originals.extend(measured_row(row, run.name) for row in source_rows)
+        # Replay the very same source normalization used by publication,
+        # including frozen paired scope (as_of) and identity-bound dates.
+        # Static trees still require the stricter _checked/source-final checks above.
+        collected = _collect(run, [(source, plans[plan_id])])
+        if not adaptive:
+            for row in collected:
+                # Pin raw-backed window evidence if normalization recovered it.
+                # Do not accept a mutable cache changing beneath retirement.
+                _adaptive_window_ref(run, row, row['metrics'], refs)
+        originals.extend(collected)
     if not originals or seen != {key for key, value in plans.items() if value.get('consumption_audit')}:
         raise ValueError('source_consumed_handoff_unaccounted')
     unique = {json.dumps(row, sort_keys=True, allow_nan=False): row for row in originals}
@@ -717,11 +722,14 @@ def _record(run: Path, package: dict, state: dict, checked: list, refs: dict, re
     from wqb.research_group import group_for_run
     from wqb.research_tasks import task_for_root
     group=group_for_run(run)
-    if group and group.get('scout_review_version')==4:
-        # Independent research tasks intentionally keep each lane's record
-        # local until the task-wide report is produced. Do not invent legacy
-        # raw/machine records or allow one lane to write another lane's file.
-        _,task=task_for_root(run.parent)
+    task_owner=task_for_root(run.parent)
+    if group and group.get('scout_review_version')==4 and not task_owner:
+        raise ValueError('incremental Scout requires independent task record ownership')
+    if group and task_owner:
+        # All independent research tasks intentionally keep each lane's record
+        # local until the task-wide report is produced, regardless of Scout policy.
+        # Do not invent legacy raw/machine records or cross-lane writes.
+        _,task=task_owner
         task_record=_read(run.parent.parent,'task.json',refs)
         local=str(run/'research_record.json')
         events=_read(run,'workflow_events.jsonl',refs,lines=True)
@@ -732,7 +740,7 @@ def _record(run: Path, package: dict, state: dict, checked: list, refs: dict, re
                 or not sync or not completed or sync[-1][0]>=completed[-1][0]
                 or sync[-1][1].get('payload')!=dict(raw_path=local,synced=True)
                 or completed[-1][1].get('payload')!=dict(run_id=run.name,status='completed')):
-            raise ValueError('adaptive_task_local_record_sync_unproven')
+            raise ValueError('independent_task_local_record_sync_unproven')
         return record,dict(local=refs[local],mode='independent_task_lane_record',
             task_id=task['task_id'],sync_event_sha256=_digest(sync[-1][1]),
             completion_event_sha256=_digest(completed[-1][1]),workflow_events=refs[str(run/'workflow_events.jsonl')])
