@@ -424,6 +424,22 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(costs['missing_or_unbound_checkpoint_receipts'],0)
         self.assertIsNone(costs['full_workflow_tokens'])
         self.assertIsNone(metadata['http_cost_evidence']['all_http_attempts'])
+        # Normal Start/worker/retirement produces an ingestible task report.
+        # This fixture still cannot attest to a matched real cohort or hidden OOS test.
+        from wqb.matched_efficiency import freeze_cohort,load_task_report,assess_cohort
+        manifest=freeze_cohort(dict(schema_version=1,source='task_report',cohort_id='fixture',
+            conditions=dict(model='fake-model',reasoning='low',cache_sha256='a'*64,
+                resource_sha256='b'*64,validator_sha256='c'*64,simulation_cap=cap,
+                checkpoint_token_cap=10000,wall_seconds_cap=10000,
+                train_window=['2010-01-01','2020-12-31'],holdout_window=['2021-01-01','2021-12-31']),
+            episodes=[dict(episode_id='fixture-episode',regime='fixture',initial_pair_sha256='d'*64,
+                scenario_sha256='e'*64,tasks=dict(static='unrun-static',visible=task['task_id'],masked='unrun-masked'))]))
+        observed=assess_cohort(manifest,[load_task_report(ended['report_path'])])
+        self.assertEqual(observed['by_arm']['visible']['observed_checkpoint_token_subtotal'],lanes*240+(cap-2*lanes)*120)
+        self.assertEqual(observed['by_arm']['visible']['observed_simulation_attempt_subtotal'],cap)
+        self.assertFalse(observed['matched_synthetic_comparison'])
+        self.assertIsNone(observed['paired_contrasts'])
+        self.assertIsNone(observed['by_arm']['visible']['historical_passes_per_checkpoint_token'])
         self.assertIn('"independent_confirmation": "untested"',report)
         from wqb.execution_package_lifecycle import load_retired_summary
         for run in runs:
