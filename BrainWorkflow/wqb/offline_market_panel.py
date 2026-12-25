@@ -240,19 +240,13 @@ def seal_candidate(frozen, ast):
     return dict(**payload,sha256=expression_digest(payload))
 
 
-def score(panel, frozen, candidate, phase):
-    """Rank-IC on purged, in-window labels; missing outcomes reported, not imputed."""
-    _verify_frozen(frozen)
-    if freeze(panel,frozen["payload"]["spec"]) != frozen:
-        raise ValueError("panel or evaluator manifest changed")
+def _score_prefix(panel, frozen, candidate, phase):
+    """Score an already verified, privately truncated evaluation snapshot."""
     if seal_candidate(frozen,candidate["ast"]) != candidate:
         raise ValueError("candidate seal changed")
-    if phase not in ("train","holdout"):
-        raise ValueError("explicit train or holdout phase required")
     spec = frozen["payload"]["spec"]
-    lo,hi = spec[phase+"_window"]
-    end = sum(d <= hi for d in panel.dates)
-    panel = panel.prefix(end)
+    lo = spec[phase+"_window"][0]
+    end = len(panel.dates)
     factor = signals(panel,candidate["ast"])
     close = panel.fields["close"]
     horizon = spec["horizon"]
@@ -280,6 +274,30 @@ def score(panel, frozen, candidate, phase):
                 rank_ic_days=len(ics),mean_rank_ic=float(np.mean(ics)) if ics else None,
                 member_pairs=members,label_pairs=labels,joint_pairs=joint,
                 worldquant_qualification=False,realized_usd=None,independent_holdout_proven=False)
+
+
+def _verified_prefix(panel, frozen, phase):
+    _verify_frozen(frozen)
+    if freeze(panel,frozen["payload"]["spec"]) != frozen:
+        raise ValueError("panel or evaluator manifest changed")
+    if phase not in ("train","holdout"):
+        raise ValueError("explicit train or holdout phase required")
+    hi = frozen["payload"]["spec"][phase+"_window"][1]
+    return panel.prefix(sum(d <= hi for d in panel.dates))
+
+
+def score(panel, frozen, candidate, phase):
+    """Rank-IC on purged, in-window labels; missing outcomes reported, not imputed."""
+    return _score_prefix(_verified_prefix(panel,frozen,phase),frozen,candidate,phase)
+
+
+def training_scorer(panel, frozen):
+    """Verify once, detach only the training prefix; never score holdout here."""
+    prefix = _verified_prefix(panel,frozen,"train")
+    manifest = json.loads(json.dumps(frozen,allow_nan=False))
+    def evaluate(candidate):
+        return _score_prefix(prefix,manifest,candidate,"train")
+    return evaluate
 
 
 def main(argv=None):

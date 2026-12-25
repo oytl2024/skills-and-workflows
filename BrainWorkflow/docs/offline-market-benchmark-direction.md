@@ -164,3 +164,91 @@ are explicitly not corporate-action adjusted; its [FAQ](https://www.b3.com.br/en
 states that distributors may share prior-day historical data for free.
 An appropriate corporate-action and universe history would still be needed.
 No dataset downloaded, licensed, or scored; no market performance claimed.
+
+## One matched, training-only Scout policy episode
+
+`wqb.offline_scout_trial.run_trial(panel, manifest, roots, settings, policy_factory)`
+now connects this proxy to the comparison driver without invoking a model
+or a platform. Both roots (canonical AST + economic hypothesis) are fixed
+by the caller before any arm runs. All four arms have the same candidate
+limit (including the two roots), selection thresholds, evaluator and
+resource context:
+
+| Arm | What the policy actually receives |
+|---|---|
+| static | roots/context and a request for the complete extension list **before** measuring either root |
+| masked | incremental requests, previous ASTs and hypotheses, **no measurements or result-selected incumbent** |
+| v1 | incremental requests, training metrics and result-selected incumbent, no added hypothesis history |
+| v2 | same as v1 plus the ordered economic hypotheses of prior attempts |
+
+The callback receives only a serialized JSON request. The evaluator, panel
+digest, held-out window and measurements are not in those requests. Root
+hypotheses are common initial context in all arms. The final selection
+rule for all arms is identical: select the highest training mean RankIC
+among candidates exceeding the prespecified IC, observed-day fraction,
+and paired-member fraction thresholds, with earlier evaluation breaking a
+tie. No selection is also a valid outcome. Only selected candidate seals
+are produced; **no** holdout evaluation takes place.
+
+Example Python interface, with caller-owned panel, manifest and root pair:
+
+```python
+from wqb.offline_scout_trial import run_trial
+
+settings = {
+    "candidate_cap": 4, "min_rank_ic": 0.02,
+    "min_day_fraction": 0.8, "min_pair_fraction": 0.8,
+    "checkpoint_token_cap": 12000, "wall_seconds_cap": 300,
+    "policy_id": "explicit pinned model / reasoning / cache configuration",
+    "common_context": "permitted local_ohlcv fields and local operator contract",
+    "usage_source": "adapter_reported",
+}
+
+# policy_factory(arm_name) must return a fresh adapter that takes a JSON
+# request string and returns a dict:
+# {"proposals": [{"ast": <canonical AST>, "hypothesis": "..."}],
+#  "usage": {"input_tokens": ..., "output_tokens": ...}}
+# For fixtures use usage_source="fixture"; if usage is unverified return None.
+# No policy adapter is implemented or invoked by this example.
+report = run_trial(panel, manifest, roots, settings, policy_factory)
+```
+
+A static request may return up to cap-2 proposals; every later incremental
+request allows one proposal. No duplicate backtest, automatic fallback or
+retry. Exceptions, invalid plans, duplicate or invalid candidates, missing
+usage and budget exhaustion remain visible rather than being silently
+dropped. A returned token charge is counted even for a failed plan or cap
+overrun; unknown usage leaves a known subtotal but no complete denominator.
+Time/token caps are cooperative/post-call accounting limits, not a mechanism
+to interrupt arbitrary running callbacks. Root generation and initialization
+are external to this driver and not included in reported costs; the common
+pair is evaluated and counted even if a static policy call fails.
+No claim of full-workflow token coverage, cost comparability or measured
+dollar return accompanies these observations.
+
+The market data identity is verified once for the full episode and only a
+detached training prefix is used thereafter. In the four-arm cap-4 fixture,
+this avoids 16 redundant full-panel digests (17 → 1) and repeated prefix
+copies; not a measured production wall-time or token improvement. Tests
+capture the real request strings, not an assertion that a simulated policy
+ignored feedback. They also perturb the holdout prices without changing any
+training request. As with the prior panel tests, those prices are synthetic.
+
+The reported request/hash/candidate history is suitable for private
+audit, not a public data export. Python callbacks in the same process are
+not isolated from other in-process objects; a real model adapter must
+receive only the request (e.g. separate, access-controlled worker), have
+fresh identical model/cache conditions per arm, attach independently
+verifiable usage, and run no held-out feedback. Final handoff uses each
+selected seal with the separate scoring CLI, only after all selections
+are frozen and the evaluator confirms true access isolation. This driver
+does not establish matched actual-model execution or independent holdout.
+No actual market panel or model call has yet been used.
+
+The Portuguese [B3 historical quotations page](https://www.b3.com.br/pt_br/market-data-e-indices/servicos-de-dados/market-data/historico/mercado-a-vista/cotacoes-historicas/)
+also explicitly limits the page's data to informational consultation under
+its terms. Do not treat the distributor FAQ as permission to use this
+public download for commercial factor mining. The discontinued WIKI price
+feed is not an established replacement: its historical coverage and current
+license/access would need verification. No real panel has been imported
+from any of these leads.
