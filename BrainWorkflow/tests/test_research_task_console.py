@@ -124,6 +124,113 @@ class ResearchTaskConsoleTests(unittest.TestCase):
         self.assertEqual(read_task(self.paths.runs_root, first['task_id'])['status'], 'stopped')
         self.assertEqual(read_task(self.paths.runs_root, second['task_id'])['status'], 'accepted')
 
+    def _prepared_task(self):
+        import json
+        from wqb.research_tasks import create_task, update_task, task_paths
+        from wqb.research_group import create_group
+        from wqb.console_start import _write_request
+        root = self.paths.runs_root
+        task = create_task(root, 'prepare-only', {'scope': self.command['selected_scope']})
+        scoped = task_paths(self.paths, task['task_id'])
+        group = create_group(scoped.runs_root, [dict(run_id='lane', plan_digest='a'*64)],
+            dict(enable_live_api=False, max_runtime_seconds=30, max_recoveries=1))
+        update_task(root, task['task_id'], status='preparing', job_id='prepared-job')
+        receipt = _write_request(scoped.runs_root, dict(status='completed', passed=True, job_id='prepared-job',
+            request_id='original', group_dir=group['group_dir'], group_request_revision=group['request_revision'],
+            group_dispatch=dict(status='prepared', expected_revision=group['request_revision']),
+            preplanned_config=dict(pause_after_seal=True, live_api_enabled=False)))
+        directory = self.paths.job_root / 'prepared-job'
+        directory.mkdir(parents=True)
+        (directory / 'job.json').write_text(json.dumps(dict(status='completed', job_id='prepared-job')), encoding='utf-8')
+        return task, scoped, group, receipt
+
+    def test_prepared_completion_and_reconciliation_keep_task_paused(self):
+        from wqb.research_task_console import complete_preparation, refresh_task
+        from wqb.research_tasks import read_task
+        from wqb.research_group import read_group
+        task, scoped, group, receipt = self._prepared_task()
+        with patch('wqb.research_task_console.watch_task') as watch:
+            complete_preparation(scoped, SimpleNamespace(status='completed', job_id='prepared-job'))
+            self.assertEqual(read_task(self.paths.runs_root, task['task_id'])['status'], 'prepared')
+            self.assertEqual(refresh_task(self.paths, task['task_id'])['status'], 'prepared')
+            watch.assert_not_called()
+        self.assertEqual(read_group(Path(group['group_dir']))['desired_state'], 'paused')
+
+    def test_lost_prepared_callback_reconciles_without_worker(self):
+        from wqb.research_task_console import refresh_task, project_tasks
+        task, scoped, group, receipt = self._prepared_task()
+        with patch('wqb.research_group_driver.start_group_workers') as dispatch:
+            row = refresh_task(self.paths, task['task_id'])
+            self.assertEqual(row['status'], 'prepared')
+            dispatch.assert_not_called()
+        with patch('wqb.console_state.load_runtime_state', return_value={}), \
+             patch('wqb.console_api.project_application', return_value=dict(group=dict(group_id=group['group_id']))):
+            view = project_tasks(self.paths, {}, 'test', 1, task['task_id'])
+        self.assertEqual(view['start_mode'], 'resume')
+        self.assertTrue(view['allowed_actions']['start'])
+
+    def test_stop_before_prepared_resume_refuses_dispatch(self):
+        from wqb.research_task_console import complete_preparation, start_task, stop_task
+        task, scoped, group, receipt = self._prepared_task()
+        complete_preparation(scoped, SimpleNamespace(status='completed', job_id='prepared-job'))
+        stop_task(self.paths, task['task_id'])
+        with patch('wqb.research_group_driver.start_group_workers') as dispatch:
+            result = start_task(self.paths, dict(action='start', task_id=task['task_id']))
+            self.assertEqual(result['status'], 'refused')
+            dispatch.assert_not_called()
+
+    def test_explicit_resume_of_prepared_task_uses_original_config_once(self):
+        from wqb.research_task_console import complete_preparation, start_task
+        from wqb.research_tasks import read_task
+        from wqb.console_start import read_start_request
+        from wqb.research_group import resume_group
+        task, scoped, group, receipt = self._prepared_task()
+        with patch('wqb.research_task_console.watch_task'):
+            complete_preparation(scoped, SimpleNamespace(status='completed', job_id='prepared-job'))
+        def resume(paths, path, *, expected_revision, config):
+            self.assertEqual(config, receipt['preplanned_config'])
+            self.assertEqual(expected_revision, group['request_revision'])
+            with patch('wqb.runtime_control.has_runtime_authority', return_value=True):
+                return dict(resume_group(Path(path), expected_revision), workers=[])
+        command = dict(action='start', command_id='resume', task_id=task['task_id'])
+        with patch('wqb.research_group_driver.start_group_workers', side_effect=resume) as dispatch, \
+             patch('wqb.research_task_console.watch_task'):
+            self.assertEqual(start_task(self.paths, command)['status'], 'accepted')
+            self.assertEqual(start_task(self.paths, command)['status'], 'refused')
+            dispatch.assert_called_once()
+        self.assertEqual(read_task(self.paths.runs_root, task['task_id'])['status'], 'running')
+        self.assertEqual(read_start_request(scoped.runs_root)['group_dispatch']['status'], 'acknowledged')
+
+    def test_callback_and_observer_during_prepared_dispatch_do_not_stop_it(self):
+        from wqb.research_task_console import complete_preparation, refresh_task, start_task
+        from wqb.research_tasks import read_task
+        from wqb.research_group import resume_group
+        task, scoped, group, receipt = self._prepared_task()
+        job = SimpleNamespace(status='completed', job_id='prepared-job')
+        complete_preparation(scoped, job)
+        def resume(paths, path, *, expected_revision, config):
+            complete_preparation(scoped, job)
+            self.assertEqual(refresh_task(self.paths, task['task_id'])['status'], 'prepared')
+            with patch('wqb.runtime_control.has_runtime_authority', return_value=True):
+                return dict(resume_group(Path(path), expected_revision), workers=[])
+        with patch('wqb.research_group_driver.start_group_workers', side_effect=resume), \
+             patch('wqb.research_task_console.watch_task'):
+            result = start_task(self.paths, dict(action='start', task_id=task['task_id']))
+        self.assertEqual(result['status'], 'accepted')
+        self.assertEqual(read_task(self.paths.runs_root, task['task_id'])['status'], 'running')
+
+    def test_lost_resume_ack_is_not_replayed(self):
+        from wqb.research_task_console import complete_preparation, start_task
+        from wqb.research_tasks import read_task
+        task, scoped, group, receipt = self._prepared_task()
+        complete_preparation(scoped, SimpleNamespace(status='completed', job_id='prepared-job'))
+        command = dict(action='start', task_id=task['task_id'])
+        with patch('wqb.research_group_driver.start_group_workers', side_effect=OSError('lost')) as dispatch:
+            self.assertEqual(start_task(self.paths, command)['status'], 'unknown')
+            self.assertEqual(start_task(self.paths, command)['status'], 'refused')
+            dispatch.assert_called_once()
+        self.assertEqual(read_task(self.paths.runs_root, task['task_id'])['status'], 'failed')
+
     def test_failed_preparation_is_reconciled_after_lost_callback(self):
         import json
         from wqb.research_tasks import create_task, update_task

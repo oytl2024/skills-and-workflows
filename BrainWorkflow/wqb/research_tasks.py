@@ -15,7 +15,7 @@ from wqb.runtime_control import _write
 VERSION = 1
 ID_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,159}\Z')
 TERMINAL = frozenset({'stopped', 'failed', 'stalled', 'awaiting_submission', 'completed_no_candidate'})
-STATUSES = TERMINAL | {'accepted', 'preparing', 'planning', 'queued', 'running'}
+STATUSES = TERMINAL | {'accepted', 'preparing', 'planning', 'queued', 'prepared', 'running'}
 SHANGHAI = timezone(timedelta(hours=8))
 
 

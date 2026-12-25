@@ -15,7 +15,7 @@ const STAGES = [
   { id: 'repair', name: 'Repair', label: '修复实验', icon: Wrench },
 ] as const;
 const CONNECTION_NAMES = { connecting: '正在连接', live: '实时连接', reconnecting: '重连中 · 轮询备用', polling: '轮询更新 · 实时连接待恢复', offline: '离线 · 自动重试', fixture: '离线测试 · 非实时数据' };
-const TASK_NAMES: Record<string, string> = { accepted: '已创建', preparing: '准备中', planning: '规划中', queued: '排队中', running: '运行中', stopped: '已停止', failed: '已结束 · 失败', stalled: '已结束 · 卡死', awaiting_submission: '待提交', completed_no_candidate: '研究完成' };
+const TASK_NAMES: Record<string, string> = { accepted: '已创建', preparing: '准备中', planning: '规划中', queued: '排队中', prepared: '已封存 · 待启动', running: '运行中', stopped: '已停止', failed: '已结束 · 失败', stalled: '已结束 · 卡死', awaiting_submission: '待提交', completed_no_candidate: '研究完成' };
 
 // Input: lane (Lane). Output: new local-only LaneView, initialized to an inspectable server stage.
 function initialView(lane: Lane): LaneView {

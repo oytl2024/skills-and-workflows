@@ -301,6 +301,72 @@ class PreplannedConsoleStartTests(unittest.TestCase):
             console_server._complete_start_job(self.paths, completed)
             self.assertEqual(dispatch.call_count, 1)
 
+    def test_explicit_pause_after_seal_survives_config_change_and_callback_replay(self):
+        from wqb import console_start as worker
+        from wqb.console_jobs import create_job
+        from wqb.research_group import read_group
+        path = self.paths.workflow_root / 'configs/workflow_local.json'
+        path.write_text(json.dumps(dict(self.config, pause_after_seal=True)), encoding='utf-8')
+        job = create_job(self.paths.job_root, FORM['action'], ['fake-preparation'], self.paths.workflow_root)
+        request = worker.register_start(self.paths, self.form, job.job_id)
+        path.write_text(json.dumps(self.config), encoding='utf-8')
+        with patch('wqb.initial_model_worker.create_initial_model_runner', return_value=self.case.runner):
+            result = worker.execute_start(self.paths, self.form, request['request_id'])
+        self.assertTrue(result['passed'], result)
+        Path(job.stdout_path).write_text(json.dumps(result), encoding='utf-8')
+        completed = finish_job(job, 'completed', exit_code=0)
+        with patch.object(console_server, '_record_async_console_job_context'), \
+             patch('wqb.research_group_driver.start_group_workers', side_effect=OSError('unexpected dispatch')) as dispatch:
+            console_server._complete_start_job(self.paths, completed)
+            console_server._complete_start_job(self.paths, completed)
+            dispatch.assert_not_called()
+        persisted = worker.read_start_request(self.paths.runs_root)
+        self.assertEqual(persisted['group_dispatch']['status'], 'prepared')
+        self.assertEqual(read_group(Path(result['group_dir']))['desired_state'], 'paused')
+        self.assertFalse((Path(result['group_dir']) / 'worker_start.json').exists())
+
+    def test_explicit_legacy_resume_reuses_sealed_config_and_acknowledges(self):
+        from wqb import console_start as worker
+        from wqb.console_jobs import create_job
+        from wqb.research_group import read_group, resume_group
+        path = self.paths.workflow_root / 'configs/workflow_local.json'
+        path.write_text(json.dumps(dict(self.config, pause_after_seal=True)), encoding='utf-8')
+        job = create_job(self.paths.job_root, FORM['action'], ['fake-preparation'], self.paths.workflow_root)
+        request = worker.register_start(self.paths, self.form, job.job_id)
+        with patch('wqb.initial_model_worker.create_initial_model_runner', return_value=self.case.runner):
+            result = worker.execute_start(self.paths, self.form, request['request_id'])
+        Path(job.stdout_path).write_text(json.dumps(result), encoding='utf-8')
+        completed = finish_job(job, 'completed', exit_code=0)
+        with patch.object(console_server, '_record_async_console_job_context'):
+            console_server._complete_start_job(self.paths, completed)
+        group = read_group(Path(result['group_dir']))
+        original = worker.read_start_request(self.paths.runs_root)['preplanned_config']
+        path.write_text(json.dumps(dict(self.config, max_runtime_seconds=10)), encoding='utf-8')
+        def resume(paths, g, *, expected_revision, config):
+            self.assertEqual(config, original)
+            return dict(resume_group(Path(g), expected_revision), workers=[])
+        view = dict(request_revision='v', group=dict(group_id=group['group_id']),
+            group_request_revision=group['request_revision'], allowed_actions=dict(start=True, stop=False))
+        with patch.object(console_server, '_fresh_application_state', return_value={}), \
+             patch('wqb.console_api.project_application', return_value=view), \
+             patch.object(console_server, '_invalidate_cached_console_state'), \
+             patch('wqb.research_group_driver.start_group_workers', side_effect=resume):
+            response = console_server._run_application_command(None, self.paths,
+                dict(action='start', expected_revision='v'), {})
+        self.assertEqual(response['status'], 'accepted')
+        self.assertEqual(worker.read_start_request(self.paths.runs_root)['group_dispatch']['status'], 'acknowledged')
+
+    def test_pause_after_seal_is_strict_boolean_and_preplanned_only(self):
+        from wqb import console_start as worker
+        path = self.paths.workflow_root / 'configs/workflow_local.json'
+        for value in ('true', 1):
+            path.write_text(json.dumps(dict(self.config, pause_after_seal=value)), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'pause_after_seal'):
+                worker.load_start_config(self.paths)
+        path.write_text(json.dumps(dict(self.config, pause_after_seal=True, research_policy={})), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'pause_after_seal'):
+            worker.load_start_config(self.paths)
+
     def test_stop_after_preparation_blocks_success_callback(self):
         """Input: completed prep followed by Stop. Output: callback never starts a lane or legacy workflow."""
         from wqb import console_start as worker

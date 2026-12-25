@@ -31,7 +31,7 @@ START_CONFIG_FIELDS = (
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor',
     'request_timeout_seconds', 'max_retries', 'base_backoff_seconds', 'max_alphas_per_round',
     'max_rounds', 'runtime_max_steps', 'runtime_no_progress_limit', 'max_runtime_seconds',
-    'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'scout_review_version',
+    'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'scout_review_version', 'pause_after_seal',
     'retrieval_max_queries', 'retrieval_max_validations', 'retrieval_max_returned_bytes', 'expression_tool_version', 'independent_tasks_version', 'live_mcp_version',
 )
 START_POLICY_FIELDS = ('preplanned_tree_version', 'paired_scout', 'exploration_scout',
@@ -69,6 +69,9 @@ def load_start_config(paths) -> dict:
     version = policy.get('preplanned_tree_version', 0)
     if type(version) is not int or version not in (0, 1):
         raise ValueError('preplanned_tree_version must be integer 0 or 1')
+    if 'pause_after_seal' in clean and (type(clean['pause_after_seal']) is not bool
+            or (clean['pause_after_seal'] and version != 1)):
+        raise ValueError('pause_after_seal requires bool and a preplanned Start')
     clean['research_policy'] = {key: policy[key] for key in START_POLICY_FIELDS if key in policy}
     from wqb.live_research_resources import live_mode
     if live_mode(config):

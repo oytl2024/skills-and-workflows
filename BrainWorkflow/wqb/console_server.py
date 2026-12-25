@@ -1087,9 +1087,7 @@ def _complete_preplanned_start(paths: ConsolePaths, completed: ConsoleJob, recei
     """Input: paths/completed job/receipt dict. Output: None; dispatch original prepared group once, never a legacy run."""
     from wqb.console_start import read_start_request, start_request_guard, _write_request
     from wqb.console_api import _safe
-    from wqb.orchestrator import OrchestratorPaths
     from wqb.research_group import read_group
-    from wqb.research_group_driver import start_group_workers
     with start_request_guard(paths.runs_root):
         row = read_start_request(paths.runs_root)
         if (row.get('status') != 'completed' or row.get('job_id') != completed.job_id
@@ -1102,9 +1100,21 @@ def _complete_preplanned_start(paths: ConsolePaths, completed: ConsoleJob, recei
         current = read_group(group)
         if current['desired_state'] != 'paused' or current['request_revision'] != row['group_request_revision']:
             return
+        if row['preplanned_config'].get('pause_after_seal') is True:
+            _write_request(paths.runs_root, {**row, 'group_dispatch': {'status': 'prepared',
+                'expected_revision': row['group_request_revision']}})
+            return
         # Write-ahead: a lost process/callback acknowledgment must never launch again.
         _write_request(paths.runs_root, {**row, 'group_dispatch': {'status': 'unknown',
             'expected_revision': row['group_request_revision']}})
+    _dispatch_preplanned_group(paths, group, row)
+
+
+def _dispatch_preplanned_group(paths, group, row):
+    """Launch only after the caller persisted the write-ahead dispatch receipt."""
+    from wqb.console_start import read_start_request, start_request_guard, _write_request
+    from wqb.orchestrator import OrchestratorPaths
+    from wqb.research_group_driver import start_group_workers
     runtime_paths = OrchestratorPaths(paths.project_root, paths.workflow_root, paths.knowledge_root, paths.runs_root)
     try:
         result = start_group_workers(runtime_paths, group, expected_revision=row['group_request_revision'],
@@ -1119,6 +1129,8 @@ def _complete_preplanned_start(paths: ConsolePaths, completed: ConsoleJob, recei
         current = read_start_request(paths.runs_root)
         if current.get('request_id') == row['request_id'] and current.get('status') == 'completed':
             _write_request(paths.runs_root, {**current, 'group_dispatch': dispatch})
+            return dispatch
+    return dict(status='unknown', reason='Original Start changed during dispatch')
 
 
 def _run_console_action_unlocked(paths: ConsolePaths, form: dict[str, Any], action: str) -> Any:
@@ -1435,10 +1447,36 @@ def _run_application_command(server: Any, paths: ConsolePaths, command: dict, st
         else:
             if 'selected_option_id' in command:
                 return {'status': 'refused', 'message': 'Group Start resumes frozen authority, not a new option'}
+            from wqb.console_start import read_start_request, start_request_guard, _write_request
+            frozen_config = None
+            prepared = None
+            with start_request_guard(paths.runs_root):
+                row = read_start_request(paths.runs_root)
+                if row.get('group_dir') == str(group) and row.get('preplanned_config', {}).get('pause_after_seal') is True:
+                    frozen_config = row['preplanned_config']
+                    dispatch_status = row.get('group_dispatch', {}).get('status')
+                    if dispatch_status == 'prepared':
+                        from wqb.research_task_console import _prepared_group
+                        try:
+                            checked = _prepared_group(paths, row)
+                            if checked != group or row['group_request_revision'] != revision:
+                                raise ValueError('Prepared group revision changed')
+                        except (ValueError, OSError, KeyError) as error:
+                            return dict(status='refused', message=str(error))
+                        _write_request(paths.runs_root, {**row, 'group_dispatch': dict(status='unknown',
+                            expected_revision=revision)})
+                        prepared = row
+                    elif dispatch_status != 'acknowledged':
+                        return dict(status='refused', message='Prepared group dispatch unresolved; never replay')
+            if prepared:
+                dispatch = _dispatch_preplanned_group(paths, group, prepared)
+                _invalidate_cached_console_state(server)
+                return dict(status='accepted' if dispatch['status'] == 'acknowledged' else 'unknown',
+                            message='Original prepared group dispatch ' + dispatch['status'])
             runtime_paths = OrchestratorPaths(paths.project_root, paths.workflow_root,
                                               paths.knowledge_root, paths.runs_root)
             result = start_group_workers(runtime_paths, group, expected_revision=revision,
-                                         config=load_start_config(paths))
+                                         config=frozen_config if frozen_config is not None else load_start_config(paths))
         _invalidate_cached_console_state(server)
         workers = result.get('workers', [])
         uncertain = any(worker.get('status') in {'launching', 'unknown'} for worker in workers)

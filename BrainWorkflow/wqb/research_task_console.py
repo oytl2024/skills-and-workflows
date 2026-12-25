@@ -60,7 +60,12 @@ def project_tasks(paths, state: dict, epoch: str, sequence: int, selected_task_i
         result['blocker'] = selected['reason'] or view.get('blocker', '')
         result['selected_task_id'] = selected['task_id']
         result['allowed_actions']['stop'] = selected['status'] not in TERMINAL
+        if selected['status'] == 'prepared':
+            result['start_mode'] = 'resume'
         request = read_start_request(scoped.runs_root)
+        if selected['status'] == 'prepared' and request.get('group_dispatch', {}).get('status') != 'prepared':
+            result['allowed_actions']['start'] = False
+            result['blocker'] = 'Prepared dispatch outcome pending or unknown; never replay'
         if request.get('status') in {'preparing', 'validating'}:
             preparation = preparation_projection(scoped, request)
             if preparation:
@@ -101,6 +106,8 @@ def start_task(paths, command: dict) -> dict:
     """Input: ConsolePaths/new Start command. Output: accepted task receipt; local preparation errors end only this task."""
     from wqb.console_start import application_start_form, application_option
     from wqb.console_server import _selected_option, _run_console_action_unlocked
+    if command.get('task_id') and not command.get('selected_option_id'):
+        return resume_prepared_task(paths, command['task_id'])
     scope = command.get('selected_scope')
     if scope is None:
         try:
@@ -133,6 +140,51 @@ def start_task(paths, command: dict) -> dict:
     return dict(status='accepted', task_id=row['task_id'], job_id=latest.get('job_id'), message=latest['status'])
 
 
+def _prepared_group(paths, request):
+    """Only the original, unchanged paused group can be held or resumed."""
+    from wqb.console_api import _safe as contained
+    from wqb.research_group import read_group
+    if (request.get('status') != 'completed' or request.get('passed') is not True
+            or request.get('preplanned_config', {}).get('pause_after_seal') is not True
+            or request.get('group_dispatch') != dict(status='prepared',
+                expected_revision=request.get('group_request_revision'))):
+        raise ValueError('No original prepared Start')
+    group = contained(paths.runs_root, Path(request['group_dir']))
+    current = read_group(group)
+    if current['desired_state'] != 'paused' or current['request_revision'] != request['group_request_revision']:
+        raise ValueError('Prepared group changed')
+    return group
+
+
+def resume_prepared_task(paths, task_id: str) -> dict:
+    """Explicit second Start, using the held task's original authority, never current defaults."""
+    from wqb.console_start import read_start_request, start_request_guard, _write_request
+    from wqb.console_server import _dispatch_preplanned_group
+    root = canonical_runs_root(paths.runs_root)
+    scoped = task_paths(paths, task_id)
+    with start_request_guard(scoped.runs_root):
+        task = read_task(root, task_id)
+        request = read_start_request(scoped.runs_root)
+        if task['status'] != 'prepared' or task.get('group_dir') != request.get('group_dir') or task.get('job_id') != request.get('job_id'):
+            return dict(status='refused', task_id=task_id, message='Task is not awaiting a prepared Start')
+        try:
+            group = _prepared_group(scoped, request)
+        except (ValueError, OSError, KeyError) as error:
+            return dict(status='refused', task_id=task_id, message=str(error))
+        _write_request(scoped.runs_root, {**request, 'group_dispatch': dict(status='unknown',
+            expected_revision=request['group_request_revision'])})
+    dispatch = _dispatch_preplanned_group(scoped, group, request)
+    if dispatch.get('status') != 'acknowledged':
+        finish_task(scoped, task_id, 'failed', 'Prepared group dispatch uncertain; never replay.')
+        return dict(status='unknown', task_id=task_id, message='Prepared group dispatch uncertain')
+    try:
+        update_task(root, task_id, status='running', group_dir=str(group))
+    except ValueError:
+        return dict(status='unknown', task_id=task_id, message='Task ended during prepared dispatch')
+    watch_task(scoped, task_id)
+    return dict(status='accepted', task_id=task_id, message='Original prepared group resumed')
+
+
 def stop_task(paths, task_id: str) -> dict:
     """Input: ConsolePaths/selected ID. Output: task-local Stop/report; retain unknown external work and shared accounting."""
     root = canonical_runs_root(paths.runs_root)
@@ -152,6 +204,20 @@ def complete_preparation(paths, job) -> None:
     request = read_start_request(paths.runs_root)
     if job.status != 'completed' or request.get('status') != 'completed' or not request.get('group_dir'):
         finish_task(paths, task['task_id'], 'failed', request.get('error') or getattr(job, 'error', '') or 'Preparation did not create a runnable group')
+        return
+    if (read_task(root, task['task_id'])['status'] == 'prepared'
+            and request.get('preplanned_config', {}).get('pause_after_seal') is True
+            and request.get('group_dispatch', {}).get('status') == 'unknown'):
+        # Replay of the original callback while an explicit resume holds its write-ahead receipt.
+        return
+    if request.get('group_dispatch', {}).get('status') == 'prepared':
+        try:
+            group = _prepared_group(paths, request)
+            if task.get('job_id') not in (None, job.job_id) or request.get('job_id') != job.job_id:
+                raise ValueError('Prepared job owner changed')
+            update_task(root, task['task_id'], status='prepared', group_dir=str(group))
+        except (ValueError, OSError, KeyError) as error:
+            finish_task(paths, task['task_id'], 'failed', str(error))
         return
     if request.get('group_dispatch', {}).get('status') != 'acknowledged':
         finish_task(paths, task['task_id'], 'failed', 'Group dispatch outcome unknown; task stopped without replaying external work.')
@@ -183,9 +249,35 @@ def refresh_task(paths, task_id: str) -> dict:
             if job.get('status') not in {'created', 'running'}:
                 from wqb.console_start import read_start_request
                 request = read_start_request(Path(row['runs_root']))
+                if job.get('status') == 'completed' and request.get('group_dispatch', {}).get('status') == 'prepared':
+                    scoped = task_paths(paths, task_id)
+                    try:
+                        group = _prepared_group(scoped, request)
+                        if request.get('job_id') != row.get('job_id'):
+                            raise ValueError('Prepared job owner changed')
+                        return update_task(root, task_id, status='prepared', group_dir=str(group))
+                    except (ValueError, OSError, KeyError) as error:
+                        return finish_task(scoped, task_id, 'failed', str(error))
                 if job.get('status') == 'completed' and request.get('group_dir') and request.get('group_dispatch', {}).get('status') == 'acknowledged':
                     return update_task(root, task_id, status='running', group_dir=request['group_dir'])
                 return finish_task(paths, task_id, 'failed', job.get('error') or 'Preparation owner ended; preserved outcome will not be replayed.')
+        return row
+    if row['status'] == 'prepared':
+        from wqb.console_start import read_start_request
+        scoped = task_paths(paths, task_id)
+        request = read_start_request(scoped.runs_root)
+        if request.get('group_dispatch', {}).get('status') == 'acknowledged':
+            return update_task(root, task_id, status='running')
+        if (request.get('status') == 'completed'
+                and request.get('preplanned_config', {}).get('pause_after_seal') is True
+                and request.get('group_dispatch', {}).get('status') == 'unknown'):
+            # The explicit dispatch may still be in flight. Preserve the fence and allow Stop only.
+            return row
+        try:
+            if str(_prepared_group(scoped, request)) != row['group_dir']:
+                raise ValueError('Prepared group changed')
+        except (ValueError, OSError, KeyError) as error:
+            return finish_task(scoped, task_id, 'failed', str(error))
         return row
     group = read_group(Path(row['group_dir']))
     observed = []
@@ -235,7 +327,7 @@ def watch_task(paths, task_id: str) -> None:
     def observe():
         """Input: none. Output: none; observe persisted state and end only this task on unresolved local error."""
         try:
-            while refresh_task(paths, task_id)['status'] not in TERMINAL:
+            while refresh_task(paths, task_id)['status'] not in TERMINAL | {'prepared'}:
                 time.sleep(MONITOR_SECONDS)
         except Exception as error:
             finish_task(paths, task_id, 'failed', 'Local task observer: ' + type(error).__name__ + ': ' + str(error))

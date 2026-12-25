@@ -112,3 +112,15 @@ additional observations, cumulative hard passes and a read-only Seed
 projection. These do not enqueue Repair, alter the original import or
 confer final submission eligibility. A same-window objective improvement
 is exploratory. Independent confirmation remains untested.
+
+## Opt-in pause at the initial seal
+
+For controlled planning/evaluation runs, set the top-level local configuration
+`"pause_after_seal": true` with `preplanned_tree_version: 1`. Successful Start
+preparation produces a durable `prepared` receipt and does not launch group
+workers or start simulations. A separate explicit Start of that selected task
+resumes its unchanged group using the original frozen configuration, not the
+current defaults. Stop and uncertain dispatch outcomes prevent replay. Omit the
+flag (or set it to `false`) to preserve normal automatic execution. This is an
+acceptance and measurement boundary; it does not itself implement iterative
+Scout or guarantee a valid/qualifying Alpha.
