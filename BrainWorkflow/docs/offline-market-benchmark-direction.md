@@ -71,3 +71,96 @@ Local market outcomes are research proxies, not WorldQuant BRAIN simulations,
 platform qualification, payout estimates or statements of future returns.
 The remaining real WQ budget and independent account deduplication
 requirements are unaffected.
+
+## Minimal local market panel entrance
+
+AlphaEval's [reference notebook](https://github.com/dhj74/AlphaEval/blob/master/backtest/test.ipynb)
+expects Qlib expressions and its own multi-factor evaluator; its
+[dependency list](https://github.com/dhj74/AlphaEval/blob/master/requirements.txt)
+also pins pandas, Qlib and PyTorch. Rather than import that stack or claim
+compatibility, the optional `wqb.offline_market_panel` module is a small
+NumPy-only *rank-IC proxy*, separate from production. It accepts the existing
+canonical AST shape but only exact local `local_ohlcv` bindings and a small
+explicit operator contract. No WQ field IDs are silently mapped to local inputs.
+No data downloader, model, platform endpoint or Alpha submission is invoked.
+
+Prepare, outside the repository, a permitted NPZ with:
+- `dates`: unique ascending YYYY-MM-DD exchange sessions; `symbols`: unique
+  stable instrument identifiers; both one-dimensional Unicode arrays.
+- `membership`: boolean day×instrument membership known on that signal date.
+- `close` (required), optional `open/high/low/volume`: aligned numeric
+  arrays. Positive prices, nonnegative volume, NaN for missing observations.
+  A common price basis and known-at-close availability are caller commitments,
+  not things this module can establish. The NPZ rejects extra columns,
+  including forward labels, and is loaded with pickle disabled.
+
+Use a JSON spec (dates here are illustrations, not a chosen market dataset):
+
+```json
+{
+  "source": "exact dataset release and SHA or citation",
+  "adjustment": "document split/dividend and observation-time policy",
+  "universe": "document membership and missing/delisted securities",
+  "train_window": ["2010-01-04", "2016-12-30"],
+  "holdout_window": ["2017-01-03", "2018-12-31"],
+  "horizon": 1,
+  "min_names": 30
+}
+```
+
+Example canonical candidate:
+
+```json
+{"kind":"call","operator":"rank","args":[{"kind":"field","dataset_id":"local_ohlcv","field_id":"close"}],"kwargs":{}}
+```
+
+From BrainWorkflow, with NumPy installed (other workflow dependencies are
+unchanged):
+
+```sh
+python -m wqb.offline_market_panel freeze /private/market.npz /private/spec.json /private/manifest.json
+python -m wqb.offline_market_panel seal /private/manifest.json /private/ast.json /private/candidate.json
+python -m wqb.offline_market_panel score /private/market.npz /private/manifest.json /private/candidate.json train /private/train.json
+# Only the independent evaluator should run this after candidate selection freezes:
+python -m wqb.offline_market_panel score /private/market.npz /private/manifest.json /private/candidate.json holdout /private/holdout.json
+```
+
+The local signal is computed at the close of session t; the target is the
+price return from close(t+1) to close(t+1+horizon). No label may cross the
+selected window end. Prior history may warm up causal operators. Membership
+is used only at signal time, with missing future price outcomes reported
+rather than assumed zero. Daily Spearman rank IC uses paired finite
+observations, requires at least the specified number of names and variation
+in both ranks, and reports eligible/valid days and member/label/joint
+observation counts. The mean weights valid days equally and is null if
+there are none. Missing/delisted outcome bias remains possible. This is not
+a portfolio return, transaction-cost model, or WQ qualification/payout.
+
+Local operator semantics: rank = average tie ranks scaled to [0,1] on current
+members (fewer than two finite values -> NaN); abs and reverse; binary
+add/subtract/multiply/divide, and canonical unary +/- and binary +/-/*//;
+ts_delay/ts_delta use positive literal session lags, ts_mean requires a full
+window; all lookbacks 1..252. Nonfinite intermediate and final results are missing. Other
+operators and kwargs are rejected, not approximated. Date gaps are trading
+sessions supplied by the caller, not days inferred by the evaluator.
+
+Seals bind the panel bytes/symbols/dates, explicit evaluation protocol and
+candidate AST; they are digest checks, not a trusted timestamp or access
+control. The CLI refuses overwriting artifacts. A real matched study must
+keep the evaluator's full panel and test results inaccessible to the planner,
+only expose training metrics and permitted resource metadata, and freeze
+the final candidate before granting holdout access. This implementation
+does **not** assert that separation or an independent result occurred.
+It has no integration with production Scout; the next step is to run it on
+a permitted real panel and then connect matched policies to training-only
+feedback. The deterministic test panel verifies mechanics only.
+
+Data leads checked: the [HF Data Library](https://hfdatalibrary.com/) lists
+CC BY 4.0 but explicitly limits use to academic research (not trading); its
+IEX upstream terms were not retrievable in this audit. [BovDB](https://github.com/Ginfofinance/BovDBrepository)
+has adjusted equity prices but CC BY-NC, not a basis for mixed commercial
+factor-mining use. [B3's historical quotations](https://www.b3.com.br/en_us/market-data-and-indices/data-services/market-data/historical-data/equities/historical-quote-data/)
+are explicitly not corporate-action adjusted; its [FAQ](https://www.b3.com.br/en_us/market-data-and-indices/data-services/market-data/distributors/faq/)
+states that distributors may share prior-day historical data for free.
+An appropriate corporate-action and universe history would still be needed.
+No dataset downloaded, licensed, or scored; no market performance claimed.
