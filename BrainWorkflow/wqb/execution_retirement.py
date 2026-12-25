@@ -236,7 +236,7 @@ def _check_receipt_closed(root: Path, receipt: dict, events: list[dict], refs: d
                and row.get('attempts') == receipt['attempts'] for row in relevant[:-1])
 
 
-def _source_final(root: Path, refs: dict) -> None:
+def _source_final(root: Path, refs: dict, *, check_prefix_sha256=None) -> None:
     """Input: exact source Path/refs. Output: None; refuse incomplete POST, simulation/check/recovery evidence."""
     events = _read(root, 'simulation_events.jsonl', refs, lines=True, optional=True) or []
     planned = _read(root, 'planned_candidates.jsonl', refs, lines=True, optional=True) or []
@@ -286,7 +286,7 @@ def _source_final(root: Path, refs: dict) -> None:
                     raise ValueError('source_recovery_outstanding: ' + str(root / relative))
             elif (receipt.get('status') not in {'completed', 'resolved'}
                   or receipt.get('run_id') != root.name
-                  or receipt.get('output_sha256') != refs[str(root / 'all_alphas.jsonl')]['sha256']):
+                  or receipt.get('output_sha256') != (check_prefix_sha256 if relative=='stages/backtest/check_recovery.json' and check_prefix_sha256 else refs[str(root / 'all_alphas.jsonl')]['sha256'])):
                 raise ValueError('source_recovery_outstanding: ' + str(root / relative))
     for path in _files(root, 'pending_checks', refs):
         receipt = _read(root, path.relative_to(root).as_posix(), refs)
@@ -294,11 +294,115 @@ def _source_final(root: Path, refs: dict) -> None:
             raise ValueError('source_checks_outstanding: ' + str(path))
 
 
+
+def _adaptive_reservations(run):
+    """Only this lane's local submission evidence, not an account-wide archive."""
+    from wqb.scout_rounds import _ledger
+    from wqb.research_group import group_for_run
+    group=group_for_run(run)
+    return {identity:row for identity,row in _ledger(run).items()
+            if row.get('group_id')==group['group_id'] and row.get('run_id')==run.name}
+
+
+def _adaptive_round_refs(run, finish, refs):
+    """Pin the exact round proof inputs; usage receipts are discovered within a bounded round."""
+    from wqb.scout_rounds import _directory
+    from wqb.retrieval_research_planning import TASK_PATH
+    import os
+    decisions=[]
+    if type(finish.get('next_round')) is not int or not 2<=finish['next_round']<=17:
+        raise ValueError('adaptive_finish_round_bound')
+    for index in range(2,finish['next_round']+(finish['reason']=='model_stop')):
+        directory=_directory(run,index)
+        for name in ('claim.json','package.json','outcome.json',TASK_PATH):
+            _read(directory,name,refs)
+        for name in ('execution.json','checked.json','results.json','unresolved.json'):
+            row=_read(directory,name,refs,optional=True)
+            if name=='unresolved.json' and row is not None:
+                raise ValueError('adaptive_round_unresolved')
+            if index<finish['next_round'] and name=='results.json':
+                if row is None:
+                    raise ValueError('adaptive_round_result_changed')
+                decisions.append(row)
+            if index==finish['next_round'] and name!='unresolved.json' and row is not None:
+                raise ValueError('adaptive_stopped_round_has_execution_evidence')
+        count=0
+        usage_count=0
+        for parent,dirs,files in os.walk(directory,followlinks=False):
+            parent=Path(parent)
+            if len(parent.relative_to(directory).parts)>12:
+                raise ValueError('adaptive_round_evidence_depth')
+            for name in dirs+files:
+                count+=1
+                if count>2048:
+                    raise ValueError('adaptive_round_evidence_bound')
+                path=_path(directory,(parent/name).relative_to(directory).as_posix())
+                if name=='planning_token_usage.json' and path.is_file():
+                    _read(directory,path.relative_to(directory).as_posix(),refs)
+                    usage_count+=1
+        if not usage_count:
+            raise ValueError('adaptive_round_usage_missing')
+    return decisions
+
+
+def _adaptive_prefix(run, projection, refs):
+    """Rebuild the verified Scout prefix (and only a completed check transformation)."""
+    from wqb.tree_runtime import verify_adaptive_import, _canonical_rows
+    from wqb.pending_check_recovery import CHECK_RECOVERY_RECEIPT, verify_adaptive_check_recovery, _bytes
+    from wqb.repair_runtime import _checks_need_recovery
+    from wqb.scout_rounds import _authority
+    reservations=_adaptive_reservations(run)
+    _,task,start,_=_authority(run,readonly=True)
+    if (_read(run.parent,'console_start/request.json',refs)!=start
+            or _read(run.parent.parent,'task.json',refs)!=task):
+        raise ValueError('adaptive_terminal_start_or_task_changed')
+    finish=_read(run,'scout_rounds/finish.json',refs)
+    decisions=_adaptive_round_refs(run,finish,refs)
+    _,view=verify_adaptive_import(run,require_publication=False)
+    from wqb.research_group import _digest as group_digest
+    if [group_digest(row) for row in decisions]!=view['rounds']:
+        raise ValueError('adaptive_round_result_changed')
+    checked=verify_adaptive_check_recovery(run,view['rows'],require_publication=False)
+    recovery=_read(run,CHECK_RECOVERY_RECEIPT,refs,optional=True)
+    if recovery is not None:
+        if recovery.get('status')!='completed':
+            raise ValueError('adaptive_check_recovery_not_terminal')
+        prefix=_bytes(checked)
+        if hashlib.sha256(prefix).hexdigest()!=recovery['output_sha256']:
+            raise ValueError('adaptive_check_recovery_prefix_changed')
+    else:
+        prefix=_canonical_rows(checked).encode()
+    if any(_checks_need_recovery(row) for row in checked):
+        raise ValueError('adaptive_terminal_checks_pending')
+    # The following Repair publication must still begin with the exact checked
+    # prefix, even if its appended rows have a different JSON encoding.
+    with _path(run,'all_alphas.jsonl').open('rb') as stream:
+        if stream.read(len(prefix))!=prefix:
+            raise ValueError('adaptive_terminal_checked_prefix_changed')
+    incumbent, = [row for row in checked if row['expression_hash']==view['incumbent']['expression_hash']]
+    projection=dict(projection,retained_expression_hashes=[incumbent['expression_hash']],
+        adaptive_scout=dict(incumbent_identity=incumbent['expression_hash'],incumbent_alpha_id=incumbent['alpha_id'],
+            forks_completed=len(view['rows'])-1,stop_reason=view['stop_reason'],round_record_sha256=view['rounds'],
+            round_decisions=decisions,original_checked_rows=view['rows'],checked_prefix_sha256=hashlib.sha256(prefix).hexdigest(),
+            check_recovery_sha256=refs[str(run/CHECK_RECOVERY_RECEIPT)]['sha256'],
+            independent_confirmation='untested',same_window_selection=True,
+            reservation_snapshot=reservations))
+    if _adaptive_reservations(run)!=reservations:
+        raise ValueError('adaptive_terminal_reservations_changed_during_proof')
+    return projection,checked
+
+
+
 def _tree(run: Path, package: dict, refs: dict, *, successor: bool = False) -> tuple[dict, dict, list[dict]]:
     """Input: owner/package/refs. Output: final tree projection, verified final decision, original Scout rows."""
     from wqb import research_tree as tree
     from wqb.tree_runtime import measured_row
     namespace = tree.SUCCESSOR_PLANS if successor else tree.ORIGINAL_PLANS
+    from wqb.research_group import group_for_run
+    group=group_for_run(run)
+    adaptive=bool(group and group.get('scout_review_version')==4)
+    if adaptive and successor:
+        raise ValueError('adaptive_terminal_successor_not_supported')
     attachment, snapshot = package['attachment'], package['snapshot']
     projection = _read(run, 'runtime/tree_execution.json', refs)
     imported = _read(run, 'stages/scout_seed/scout_seed_import.json', refs)
@@ -361,23 +465,37 @@ def _tree(run: Path, package: dict, refs: dict, *, successor: bool = False) -> t
                 row.get('ai_plan_receipt') != str(run / (namespace + '/tree-plan-' + plan_id + '.json'))
                 for row in metadata):
             raise ValueError('source_metadata_binding_invalid')
-        source_rows = _checked(source, refs)
+        if adaptive:
+            from wqb.cli import simulation_identity_hash
+            raw_rows=_read(source,'all_alphas.jsonl',refs,lines=True)
+            source_rows=validate_checked_rows(raw_rows)
+            if not source_rows or any(row['expression_hash']!=simulation_identity_hash(row['expression'],row['settings']) for row in source_rows):
+                raise ValueError('adaptive_initial_source_identity_invalid')
+        else:
+            source_rows = _checked(source, refs)
         if refs[str(source_path)]['sha256'] != evidence['sha256']:
             raise ValueError('source_import_digest_changed')
         if {row['expression_hash'] for row in source_rows} != set(plans[plan_id]['reserved_simulation_identities']):
             raise ValueError('source_reserved_batch_incomplete_or_unreserved')
         _source_final(source, refs)
-        originals.extend(measured_row(row, run.name) for row in source_rows)
+        if adaptive:
+            from wqb.tree_runtime import _collect
+            originals.extend(_collect(run,[(source,plans[plan_id])]))
+        else:
+            originals.extend(measured_row(row, run.name) for row in source_rows)
     if not originals or seen != {key for key, value in plans.items() if value.get('consumption_audit')}:
         raise ValueError('source_consumed_handoff_unaccounted')
     unique = {json.dumps(row, sort_keys=True, allow_nan=False): row for row in originals}
     original_bytes = ''.join(key+'\n' for key in sorted(unique)).encode()
     claimed = [row for row in imported['imported_artifacts'] if row['name'] == 'all_alphas.jsonl']
-    if len(claimed) != 1 or claimed[0]['sha256'] != hashlib.sha256(original_bytes).hexdigest():
+    initial_sha=imported.get('adaptive_scout',{}).get('initial_sha256') if adaptive else (claimed[0]['sha256'] if len(claimed)==1 else None)
+    if len(claimed) != 1 or initial_sha != hashlib.sha256(original_bytes).hexdigest():
         raise ValueError('source_original_publication_digest_changed')
     originals = [unique[key] for key in sorted(unique)]
     if sorted(tree._digest(row) for row in rows) != sorted(tree._digest(row) for row in originals):
         raise ValueError('tree_decision_source_rows_differ')
+    if adaptive:
+        projection,originals=_adaptive_prefix(run,projection,refs)
     return projection, decision, originals
 
 
@@ -398,8 +516,9 @@ def _repair_child_source(run: Path, attempt: dict, parent: dict, refs: dict) -> 
             or child.get('parent_expression_hash') != parent['expression_hash']
             or child.get('alpha_id') == parent['alpha_id'] or child.get('expression_hash') == parent['expression_hash']):
         raise ValueError('repair_child_identity_or_checks_invalid')
+    from wqb.repair_runtime import _iteration_key
     relative = ('stages/repair/parents/' + parent['alpha_id'] + '-' + parent['expression_hash'][:12]
-                + '/iterations/' + plan['evidence_digest'])
+                + '/iterations/' + _iteration_key(run,plan['evidence_digest']))
     source = _path(run, relative)
     if attempt.get('source_run_dir') and Path(attempt['source_run_dir']).absolute() != source:
         raise ValueError('repair_child_source_binding_changed')
@@ -473,12 +592,13 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
     parents = {(row['alpha_id'], row['expression_hash']):
                {key: value for key, value in row.items() if key != 'benchmark_label'}
                for row in expected['seed_rows'] if row['benchmark_label'] == 'repairable_signal'}
+    prefix_sha=projection.get('adaptive_scout',{}).get('checked_prefix_sha256')
     repair = _read(run, 'stages/repair/repair_execution.json', refs, optional=True)
     if repair is None:
         _repair_source_inventory(run, set())
         if parents:
             raise ValueError('repair_completion_evidence_missing_for_selected_seeds')
-        if checked != validate_checked_rows(originals):
+        if checked != validate_checked_rows(originals) or (prefix_sha and refs[str(run/'all_alphas.jsonl')]['sha256']!=prefix_sha):
             raise ValueError('repair_unaccounted_checked_publication')
         return selection, dict(execution='skipped_no_eligible_seeds', attempts=[])
     if (repair.get('run_id') != run.name or repair.get('status') != 'completed'
@@ -489,7 +609,7 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
     from wqb.repair_policy import verify_consumed_plan
     from wqb.repair_scheduler import _exhaustion_trace, _compare_attempt, _root_parent_key, publication_matches
     original_bytes = ''.join(json.dumps(row, sort_keys=True, allow_nan=False)+'\n' for row in originals).encode()
-    if (repair.get('input_sha256') != hashlib.sha256(original_bytes).hexdigest()
+    if (repair.get('input_sha256') != (prefix_sha or hashlib.sha256(original_bytes).hexdigest())
             or repair.get('output_sha256') != refs[str(run / 'all_alphas.jsonl')]['sha256']
             or repair.get('last_sha256') != repair.get('output_sha256')
             or repair.get('parent_keys') != [list(key) for key in parents]
@@ -594,6 +714,28 @@ def _record(run: Path, package: dict, state: dict, checked: list, refs: dict, re
         keys = ('expression', 'settings', 'metrics', 'failed', 'pending', 'hard_pass')
         if len(matches) != 1 or any(matches[0].get(key) != row.get(key) for key in keys):
             raise ValueError('record_checked_measurement_missing_or_changed')
+    from wqb.research_group import group_for_run
+    from wqb.research_tasks import task_for_root
+    group=group_for_run(run)
+    if group and group.get('scout_review_version')==4:
+        # Independent research tasks intentionally keep each lane's record
+        # local until the task-wide report is produced. Do not invent legacy
+        # raw/machine records or allow one lane to write another lane's file.
+        _,task=task_for_root(run.parent)
+        task_record=_read(run.parent.parent,'task.json',refs)
+        local=str(run/'research_record.json')
+        events=_read(run,'workflow_events.jsonl',refs,lines=True)
+        sync=[(i,row) for i,row in enumerate(events) if row.get('event_type')=='research_record_synced']
+        completed=[(i,row) for i,row in enumerate(events) if row.get('event_type')=='workflow_completed']
+        if (task_record!=task or task.get('group_dir')!=group['group_dir']
+                or state['stages']['research_record_sync'].get('evidence_paths')!=[local]
+                or not sync or not completed or sync[-1][0]>=completed[-1][0]
+                or sync[-1][1].get('payload')!=dict(raw_path=local,synced=True)
+                or completed[-1][1].get('payload')!=dict(run_id=run.name,status='completed')):
+            raise ValueError('adaptive_task_local_record_sync_unproven')
+        return record,dict(local=refs[local],mode='independent_task_lane_record',
+            task_id=task['task_id'],sync_event_sha256=_digest(sync[-1][1]),
+            completion_event_sha256=_digest(completed[-1][1]),workflow_events=refs[str(run/'workflow_events.jsonl')])
     knowledge = Path(package['manifest']['knowledge_root']).absolute()
     relative = 'raw/research/runs/' + run.name + '/research_record.md'
     raw = _read(knowledge, relative, refs, text=True)
@@ -617,12 +759,74 @@ def _record(run: Path, package: dict, state: dict, checked: list, refs: dict, re
                                      row_sha256=_digest(matches[-1]), synced_at=matches[-1]['synced_at']))
 
 
+
+
+def _adaptive_window_ref(run,row,metrics,refs):
+    """Pin and rebuild an actual raw-backed PNL window; preserve refreshed historical reads."""
+    from wqb.measurement_window import EVIDENCE_KEY,make_window_evidence,verified_window_period
+    expected=metrics.get(EVIDENCE_KEY)
+    if expected is None:
+        return None,None
+    identity=row['alpha_id']
+    if (not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',identity)
+            or not re.fullmatch(r'[0-9a-f]{64}',str(expected.get('evidence_sha256','')))):
+        raise ValueError('adaptive_window_identity_invalid')
+    latest='runtime/measurement_windows/'+identity+'.json'
+    history='runtime/measurement_windows/history/'+identity+'-'+expected['evidence_sha256']+'.json'
+    raw=_read(run,latest,refs,optional=True)
+    archived=_read(run,history,refs,optional=True)
+    # The latest cache can belong to a subsequent check. The content-addressed
+    # raw capture preserves the original measurement even after refresh.
+    if raw is not None and raw.get('receipt',{}).get('evidence_sha256')==expected['evidence_sha256']:
+        if archived is not None and raw!=archived:
+            raise ValueError('adaptive_window_history_conflicts')
+        relative=latest
+    else:
+        raw=archived
+        relative=history
+    if (raw is None or set(raw)!={'alpha_detail','pnl_recordset','receipt'}
+            or make_window_evidence(identity,raw['alpha_detail'],raw['pnl_recordset'])!=raw['receipt']
+            or raw['receipt']!=expected or verified_window_period({**row,'metrics':metrics})!=row.get('test_period')):
+        raise ValueError('adaptive_measurement_window_raw_proof_changed')
+    return refs[str(run/relative)],raw
+
+def _adaptive_candidate_measurement(run, row, cache, verified, refs):
+    """Bind the actual candidate cache and window receipt, not a fabricated IS end date."""
+    from wqb.measurement_window import EVIDENCE_KEY, _same_json
+    from wqb.pending_check_recovery import CHECK_RECOVERY_RECEIPT,_same_measurement
+    recovery=_read(run,CHECK_RECOVERY_RECEIPT,refs,optional=True)
+    observed=(recovery.get('published',{}).get('observed_metrics',{}).get(row['alpha_id'],row['metrics'])
+              if recovery is not None else row['metrics'])
+    # Recovery may refresh only checks/audit. Use the exact fresh observation
+    # retained in that independently verified receipt when comparing raw cache.
+    if not _same_json(verified[1],{key:value for key,value in observed.items() if key not in ('candidate_evidence',EVIDENCE_KEY)}):
+        raise ValueError('adaptive_candidate_observed_raw_metrics_changed')
+    _same_measurement(run,row,observed)
+    audit=row['metrics'].get('candidate_evidence')
+    if (not isinstance(audit,dict) or audit!=observed.get('candidate_evidence')
+            or audit.get('persistence_status')!='persisted' or audit.get('checked_at')!=cache.get('checked_at')
+            or type(audit.get('expires_at')) not in (int,float) or not math.isfinite(audit['expires_at'])
+            or not cache['checked_at']<audit['expires_at']<=cache['expires_at']):
+        raise ValueError('adaptive_candidate_check_audit_changed')
+    if EVIDENCE_KEY not in observed:
+        return None
+    ref,raw=_adaptive_window_ref(run,row,observed,refs)
+    if raw['alpha_detail']!=cache['alpha_detail']:
+        raise ValueError('adaptive_candidate_raw_window_changed')
+    return ref
+
+
+
 def _candidate_records(run: Path, package: dict, state: dict, checked: list, record: dict, refs: dict) -> list[dict]:
     """Input: owner/frozen package/final state/results/record/refs. Output: lossless candidate cache evidence, not live eligibility."""
     from wqb.candidate_evidence import (_canonical, _identity, _verified_payload,
                                       MAX_CANDIDATE_EVIDENCE_MAX_AGE_SECONDS)
     from wqb.research_record import _candidate_identity
     from wqb.candidate_queue import QUEUE_STATUSES, validate_candidate_approval
+    from wqb.research_group import group_for_run
+    from wqb.measurement_window import _same_json
+    group=group_for_run(run)
+    adaptive=bool(group and group.get('scout_review_version')==4)
     qualified = [row for row in checked if row['hard_pass']]
     gate = _read(run, 'candidate_gate.json', refs, optional=True, array=True) or []
     approvals = _read(run, 'approval.jsonl', refs, optional=True, lines=True) or []
@@ -676,20 +880,34 @@ def _candidate_records(run: Path, package: dict, state: dict, checked: list, rec
         unsigned = {key: value for key, value in cache.items() if key != 'integrity_sha256'}
         verified = _verified_payload(row['alpha_id'], cache.get('alpha_detail'), cache.get('check_response'))
         identity = dict(alpha_id=row['alpha_id'], expression=row['expression'], settings=row['settings'])
+        if adaptive:
+            actual=_identity(row['alpha_id'],cache.get('alpha_detail'))
+            identity_ok=(isinstance(actual,dict) and cache.get('identity')==actual
+                         and actual.get('alpha_id')==row['alpha_id'] and actual.get('expression')==row['expression']
+                         and isinstance(actual.get('settings'),dict)
+                         and all(key in actual['settings'] and _same_json(value,actual['settings'][key])
+                                 for key,value in row['settings'].items()))
+            metrics_ok=verified is not None
+        else:
+            identity_ok=cache.get('identity')==identity and _identity(row['alpha_id'],cache.get('alpha_detail'))==identity
+            metrics_ok=verified is not None and verified[1]=={key:value for key,value in row['metrics'].items() if key!='candidate_evidence'}
         if (cache.get('schema_version') != 1 or cache.get('alpha_id') != row['alpha_id']
                 or type(cache.get('invalidated')) is not bool
                 or cache.get('integrity_sha256') != hashlib.sha256(_canonical(unsigned).encode()).hexdigest()
-                or cache.get('identity') != identity or _identity(row['alpha_id'], cache.get('alpha_detail')) != identity
-                or verified is None
-                or verified[1] != {key: value for key, value in row['metrics'].items() if key != 'candidate_evidence'}):
+                or not identity_ok or not metrics_ok):
             raise ValueError('candidate_cache_raw_identity_or_checks_invalid: ' + row['alpha_id'])
         before, end = cache.get('checked_at'), cache.get('expires_at')
         if (type(before) not in (int, float) or type(end) not in (int, float)
                 or not math.isfinite(before) or not math.isfinite(end)
                 or not 0 <= before < end <= before + MAX_CANDIDATE_EVIDENCE_MAX_AGE_SECONDS):
             raise ValueError('candidate_cache_historical_times_invalid: ' + row['alpha_id'])
-        result.append(dict(alpha_id=row['alpha_id'], expression_hash=row['expression_hash'],
-                           record=cache, source_ref=refs[str(evidence / relative)], eligibility_revalidated=False))
+        item=dict(alpha_id=row['alpha_id'],expression_hash=row['expression_hash'],
+            record=cache,source_ref=refs[str(evidence/relative)],eligibility_revalidated=False)
+        if adaptive:
+            window_ref=_adaptive_candidate_measurement(run,row,cache,verified,refs)
+            if window_ref is not None:
+                item['measurement_window_ref']=window_ref
+        result.append(item)
     return result
 
 
@@ -754,7 +972,14 @@ def terminal_retirement_proof(run: Path) -> dict:
             _closed_original_sources(run, original, activation, refs)
         projection, decision, originals = _tree(run, package, refs, successor=activation is not None)
         checked = _checked(run, refs)
-        _source_final(run, refs)
+        adaptive=projection.get('adaptive_scout')
+        _source_final(run, refs,check_prefix_sha256=adaptive['checked_prefix_sha256'] if adaptive and adaptive['check_recovery_sha256'] else None)
+        if adaptive:
+            reservations=adaptive['reservation_snapshot']
+            sent={identity for identity,row in reservations.items() if row.get('submission_status')=='sent'}
+            if (sent!={row['expression_hash'] for row in checked}
+                    or any(row.get('submission_status') not in ('sent','not_sent','rejected_429','rejected_batch_400') for row in reservations.values())):
+                raise ValueError('adaptive_terminal_reservation_closure_unproven')
         seed, repair = _seed_and_repair(run, package, projection, originals, refs, checked)
         from wqb.workflow_stage_adapters import research_evidence_blocker
         blocker = research_evidence_blocker(run)
@@ -773,6 +998,20 @@ def terminal_retirement_proof(run: Path) -> dict:
             checked_rows=checked, seed=seed, repair=repair, annotations=annotation, candidate_evidence=candidates,
             research_record=record, authority_changed=False, grants_final_submission_authority=False,
             authority=dict(manifest_sha256=authority_seal['manifest_sha256'], snapshot_sha256=authority_seal['snapshot_sha256']))
+        if adaptive:
+            window_refs={}
+            recovery=_read(run,'stages/backtest/check_recovery.json',refs,optional=True)
+            observed=recovery['published']['observed_metrics'] if recovery else {}
+            observations=[(row,row['metrics']) for row in adaptive['original_checked_rows']+checked]
+            observations.extend((row,observed[row['alpha_id']]) for row in checked if row['alpha_id'] in observed)
+            for row,metrics in observations:
+                ref,_=_adaptive_window_ref(run,row,metrics,refs)
+                if ref is not None:
+                    window_refs[ref['path']]=ref
+            adaptive['measurement_windows']=sorted(window_refs.values(),key=lambda ref:ref['path'])
+            summary['adaptive_scout']=adaptive
+            if _adaptive_reservations(run)!=adaptive['reservation_snapshot']:
+                raise ValueError('adaptive_terminal_reservations_changed_during_proof')
         if activation is not None:
             summary['execution_revision'] = dict(activation=activation, manifest_sha256=seal['manifest_sha256'])
         if len(json.dumps(summary, allow_nan=False).encode()) > MAX_SUMMARY_BYTES:

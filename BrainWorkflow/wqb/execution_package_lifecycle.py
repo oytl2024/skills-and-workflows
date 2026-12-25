@@ -163,6 +163,14 @@ def retire_execution_package(run: Path, now: str, *, worker_owner_id: str = '') 
     from wqb.scout_review import review_unresolved
     if review_unresolved(run):
         return dict(status='deferred', reason='scout_review_reconciliation_required', run_id=run.name)
+    from wqb.research_group import group_for_run
+    group=group_for_run(run)
+    if group and group.get('scout_review_version')==4 and not _safe(run,RETIRED_RECEIPT).exists():
+        from wqb.tree_runtime import verify_adaptive_import
+        try:
+            verify_adaptive_import(run,require_publication=False)
+        except (ValueError,OSError,KeyError,TypeError,StopIteration):
+            return dict(status='deferred',reason='adaptive_scout_reconciliation_required',run_id=run.name)
     lock_root = _safe(run, 'runtime')
     acquired = None
     if worker_owner_id:

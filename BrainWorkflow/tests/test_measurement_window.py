@@ -218,6 +218,26 @@ class MeasurementWindowTests(unittest.TestCase):
             self.assertNotEqual(first['alpha_sha256'], second['alpha_sha256'])
             self.assertEqual(len(client.calls), 2)
 
+    def test_adaptive_window_refresh_preserves_original_raw_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            client=Client([Response(self.series),Response(self.series)])
+            with (patch.dict(os.environ,{CONTROL_ENV:str(root)}),
+                  patch('wqb.measurement_window.check_submission_allowed'),
+                  patch('wqb.research_group.group_for_run',return_value={'scout_review_version':4})):
+                original=deepcopy(self.detail)
+                first=fetch_window_evidence(client,'fixture1',original)
+                changed=dict(original,name='new check metadata')
+                second=fetch_window_evidence(client,'fixture1',changed)
+                history=root/'runtime/measurement_windows/history'
+                old=json.loads((history/('fixture1-'+first['evidence_sha256']+'.json')).read_text())
+                new=json.loads((history/('fixture1-'+second['evidence_sha256']+'.json')).read_text())
+                self.assertEqual(old['alpha_detail'],original)
+                self.assertEqual(new['alpha_detail'],changed)
+                self.assertEqual(old['receipt'],first)
+                self.assertEqual(new['receipt'],second)
+                self.assertEqual(len(client.calls),2)
+
     def test_rehashed_impossible_receipts_are_still_rejected(self):
         """Input: valid hash over impossible compact metadata. Output: None, not syntax-only acceptance."""
         receipt = make_window_evidence('fixture1', self.detail, self.series)

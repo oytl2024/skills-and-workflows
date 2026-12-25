@@ -100,13 +100,14 @@ class ExecutionPackageTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.run = self.fixture.run
 
-    def enable(self, version=1):
+    def enable(self, version=1, *, preserve_repair=False):
         """Input: explicit package version. Output: refreshed pre-model certificate/snapshot in temporary fixture only."""
         fixture = self.fixture
         snapshot = fixture.manifest['start_snapshot']
         policy = snapshot['research_policy']
         policy.update(preplanned_tree_version=1, execution_package_version=version)
-        snapshot['repair_search_policy'] = dict(schema_version=1, rules=[], traits={})
+        if not preserve_repair:
+            snapshot['repair_search_policy'] = dict(schema_version=1, rules=[], traits={})
         _write(self.run / 'run_manifest.json', fixture.manifest)
         certificate = eligibility.certify_exploration_resources(
             self.run, fixture.vault, fixture.compiler_resources, fixture.scope)

@@ -264,6 +264,25 @@ def _cached(path: Path, alpha_id: str, detail: dict | None) -> dict | None:
     return receipt if detail is None or receipt['alpha_sha256'] == _hash(detail) else None
 
 
+
+def _pin_adaptive_window(envelope):
+    """Keep the raw source of each v4 measurement before a later read refreshes its cache."""
+    from wqb.research_group import group_for_run
+    from wqb.exploration_eligibility import _store_immutable
+    owner=os.environ.get(CONTROL_ENV)
+    if not owner:
+        return
+    run=Path(owner)
+    group=group_for_run(run)
+    if not group or group.get('scout_review_version')!=4:
+        return
+    receipt=envelope['receipt']
+    rebuilt=make_window_evidence(receipt['alpha_id'],envelope['alpha_detail'],envelope['pnl_recordset'])
+    if rebuilt!=receipt:
+        raise ValueError('measurement history raw evidence changed')
+    name=receipt['alpha_id']+'-'+receipt['evidence_sha256']+'.json'
+    _store_immutable(run,'runtime/measurement_windows/history/'+name,envelope)
+
 def recover_cached_window(run: Path, row: dict) -> dict:
     """Input: owning lane Path and checked result dict. Output: row with bound local proof when available."""
     metrics = row.get('metrics')
@@ -321,6 +340,7 @@ def fetch_window_evidence(client, alpha_id: str, alpha_detail: dict) -> dict:
             receipt = _cached(path, alpha_id, alpha_detail)
             if receipt is not None:
                 check_submission_allowed()
+                _pin_adaptive_window(json.loads(path.read_text(encoding='utf-8')))
                 return receipt
     except (OSError, ValueError, TypeError, OverflowError, RecursionError) as error:
         raise _pending(alpha_id, 'invalid Alpha or local cache') from error
@@ -360,8 +380,11 @@ def fetch_window_evidence(client, alpha_id: str, alpha_detail: dict) -> dict:
                         if checked_path != path:
                             raise ValueError('measurement cache owner changed')
                         check_submission_allowed()
-                        _write(path, dict(alpha_detail=deepcopy(alpha_detail),
-                                          pnl_recordset=recordset, receipt=receipt))
+                        envelope=dict(alpha_detail=deepcopy(alpha_detail),pnl_recordset=recordset,receipt=receipt)
+                        if path.exists():
+                            _pin_adaptive_window(json.loads(path.read_text(encoding='utf-8')))
+                        _pin_adaptive_window(envelope)
+                        _write(path,envelope)
                     return receipt
                 wait = _delay(retry_after)
             except (OSError, ValueError, TypeError, OverflowError, RecursionError) as error:

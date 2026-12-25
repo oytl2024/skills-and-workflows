@@ -299,7 +299,7 @@ class TreeRuntimeTests(unittest.TestCase):
               patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules())):
             return advance_post_schedule_stage(self.run, 'scout_seed')
 
-    def _task_lane(self, cap=8, sibling=False, version=1, fork_limit=2, adaptive_repair=False):
+    def _task_lane(self, cap=8, sibling=False, version=1, fork_limit=2, adaptive_repair=False, terminal=False):
         from wqb.research_tasks import create_task, update_task
         from wqb.research_group import create_group, resume_group
         from wqb.daily_simulation_budget import ensure_daily_policy
@@ -329,6 +329,17 @@ class TreeRuntimeTests(unittest.TestCase):
         if version == 4:
             self.fixture.tree['nodes'] = [n for n in self.fixture.tree['nodes'] if n['node_id'] == 'root']
             self.fixture.tree['nodes'][0]['targets'] = dict(baseline=[], treatment=[])
+        if terminal:
+            from tests.test_execution_package import ExecutionPackageTests
+            from wqb.benchmark_rules import default_benchmark_rules,benchmark_rulebook_digest,benchmark_rule_to_dict
+            rules=default_benchmark_rules()
+            self.fixture.manifest['start_snapshot'].update(artifact_binding_version=2,
+                benchmark_rulebook=dict(path='machine/benchmark_rules.jsonl',sha256=benchmark_rulebook_digest(rules),
+                    rules=[benchmark_rule_to_dict(row) for row in rules]))
+            package_fixture=ExecutionPackageTests()
+            package_fixture.fixture=self.fixture
+            package_fixture.run=lane
+            package_fixture.enable(preserve_repair=True)
         self.fixture.freeze()
         control = json.loads((lane / 'runtime_control.json').read_text())
         _write(lane / 'runtime_control.json', dict(control, enable_live_api=True))
@@ -366,15 +377,17 @@ class TreeRuntimeTests(unittest.TestCase):
         from wqb.research_group import reserve_payloads, record_payload_outcome
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import wire_answer
-        new_field=case in ('new_field_repair','new_field_no_rule','new_field_bad_window','new_field_bad_identity')
-        self._task_lane(version=4, adaptive_repair=new_field, cap=2 if case=='budget' else 3 if case=='exact_cap' else 5, fork_limit=1 if case=='depth1' else 2)
+        terminal=case in ('retire_weak','retire_recovered','retire_repair','retire_no_rule','retire_recovered_repair','retire_qualified')
+        weak_terminal=case in ('retire_weak','retire_recovered')
+        new_field=case in ('new_field_repair','new_field_no_rule','new_field_bad_window','new_field_bad_identity','retire_repair','retire_no_rule','retire_recovered_repair')
+        self._task_lane(version=4, adaptive_repair=new_field or terminal, terminal=terminal, cap=2 if case=='budget' else 3 if case=='exact_cap' else 5, fork_limit=1 if case=='depth1' else 2)
         from wqb.console_start import read_start_request
         config = read_start_request(self.run.parent)['preplanned_config']
         scope = {key:self.fixture.scope[key] for key in ('region','delay','universe')}
         recover_case=case in ('deferred_recovery','deferred_changed_metrics','deferred_stop','deferred_interruption','deferred_missing_window','deferred_foreign','deferred_timeout','deferred_mid_stop')
-        deferred=['SELF_CORRELATION'] if case=='deferred_checks' or recover_case else []
-        initial_deferred=[] if recover_case else deferred
-        repairable=['CONCENTRATED_WEIGHT'] if case=='repairable' or new_field else []
+        deferred=['SELF_CORRELATION'] if case in ('deferred_checks','retire_recovered','retire_recovered_repair','retire_qualified') or recover_case else []
+        initial_deferred=[] if recover_case or terminal else deferred
+        repairable=['LOW_SHARPE'] if weak_terminal else ['CONCENTRATED_WEIGHT'] if case=='repairable' or new_field else []
         parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=repairable, pending=initial_deferred, measurement_scope=scope)
         source_calls, model_calls, posts = [], [], []
         def initial(config, metadata):
@@ -385,6 +398,9 @@ class TreeRuntimeTests(unittest.TestCase):
             charge_daily_budget(self.run, len(ids))
             record_payload_outcome(self.run, ids, Mock(status_code=201, headers={'Location':'https://api.worldquantbrain.com/simulations/initial'}))
             Path(result['run_dir'], 'all_alphas.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            if terminal:
+                for name,entries in [('planned_candidates.jsonl',rows),('simulation_events.jsonl',[dict(r,event='CHECKED') for r in rows])]:
+                    Path(result['run_dir'],name).write_text(''.join(json.dumps(r)+'\n' for r in entries))
             return result
         def model_transport(argv, *args):
             if '--output-last-message' not in argv:
@@ -401,7 +417,7 @@ class TreeRuntimeTests(unittest.TestCase):
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
             if new_field:
                 proposed['designs'][0]['treatment']=call('add',call('ts_delta',node,literal(5)),field('other_field','fictional'))
-                if case!='new_field_no_rule':
+                if case not in ('new_field_no_rule','retire_no_rule','retire_recovered_repair'):
                     proposed['designs'][0]['repair_recipe']=dict(rules=[dict(edit='parameter',
                         path=['args',0,'args',1],grid=[22],target_metric='fitness',target_direction='increase')])
             if case=='bad_parent':
@@ -440,18 +456,32 @@ class TreeRuntimeTests(unittest.TestCase):
             response=Mock(status_code=200,headers={})
             if '/simulations/' in url:
                 response.json.return_value=dict(status='COMPLETE',alpha=None if case=='partial' else 'child-alpha')
+            elif case=='retire_qualified' and url.endswith('/recordsets/pnl'):
+                response.json.return_value=dict(schema=dict(name='pnl',properties=[dict(name='date',type='date'),dict(name='pnl',type='double')]),
+                    records=[[self.fixture.period['start'],0.],[self.fixture.period['end'],1.]])
+                response.content=json.dumps(response.json.return_value).encode()
             else:
                 response.json.return_value=dict(id='child-alpha',regular=dict(code=posts[0]['regular']),settings=posts[0]['settings'])
+                if case=='retire_qualified':
+                    response.json.return_value['is']={key:value for key,value in summary.metrics.items() if key not in ('endDate','measurement_window_evidence','candidate_evidence')}
+                    response.json.return_value['is']['checks']=[dict(name='LOW_SHARPE',result='PASS'),
+                        dict(name='LOW_FITNESS',result='PASS'),dict(name='SELF_CORRELATION',result='PENDING')]
             return response
         from types import SimpleNamespace
-        summary=Mock(hard_pass=not (deferred or repairable),pending=[SimpleNamespace(name=x) for x in deferred],failed=[SimpleNamespace(name=x) for x in repairable],warnings=[],metrics=dict(sharpe=1.5,fitness=1.2,turnover=.2,returns=.15,startDate=self.fixture.period['start'],endDate=self.fixture.period['end']))
+        child_failed=[] if case in ('retire_recovered','retire_recovered_repair','retire_qualified') else repairable
+        summary=Mock(hard_pass=not (deferred or child_failed),pending=[SimpleNamespace(name=x) for x in deferred],failed=[SimpleNamespace(name=x) for x in child_failed],warnings=[],metrics=dict(sharpe=1.2 if weak_terminal else 1.5,fitness=1.2,turnover=.2,returns=.15,startDate=self.fixture.period['start'],endDate=self.fixture.period['end']))
+        def check_with_window(client,alpha_id,*,alpha_detail):
+            from wqb.measurement_window import fetch_window_evidence,EVIDENCE_KEY
+            result=Mock(hard_pass=False,pending=[SimpleNamespace(name='SELF_CORRELATION')],failed=[],warnings=[],
+                metrics={**alpha_detail['is'],EVIDENCE_KEY:fetch_window_evidence(client,alpha_id,alpha_detail)})
+            return result
         with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
               patch('wqb.tree_runtime._decision_for_source',return_value=None),
               patch('wqb.client.WQBClient',return_value=resources),
               patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
               patch('wqb.cli.build_client',return_value=client),patch.object(client,'_dispatch',side_effect=dispatch),
-              patch('wqb.checker.fetch_check_summary',return_value=summary)):
+              patch('wqb.checker.fetch_check_summary',side_effect=check_with_window) if case=='retire_qualified' else patch('wqb.checker.fetch_check_summary',return_value=summary)):
             for i in range(4):
                 result=subject.continue_tree(self.run,config,f'2026-10-23T00:00:0{i}Z',enable_live_api=True,source_batch_runner=initial)
             if case=='budget':
@@ -460,8 +490,8 @@ class TreeRuntimeTests(unittest.TestCase):
                     result=subject.continue_tree(self.run,config,'2026-10-24T00:00:00Z',enable_live_api=True,source_batch_runner=initial)
         self.assertEqual(len(source_calls),1)
         self.assertEqual(len(model_calls),0 if case in ('budget','depth1') else 1,result)
-        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks','repairable') or new_field or recover_case else 0,result)
-        if case not in ('ok','exact_cap','deferred_checks','repairable') and not new_field and not recover_case:
+        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks','repairable') or new_field or recover_case or terminal else 0,result)
+        if case not in ('ok','exact_cap','deferred_checks','repairable') and not new_field and not recover_case and not terminal:
             self.assertEqual(read_daily_budget(self.run)['task_used'],3 if case in ('unknown','partial') else 2)
             if case=='stop_during_model':
                 self.assertEqual(result['next_action'],'runtime-paused')
@@ -483,9 +513,9 @@ class TreeRuntimeTests(unittest.TestCase):
         self.assertEqual(result['adaptive_scout']['status'],'finished')
         self.assertEqual(len(result['adaptive_scout']['rows']),3)
         self.assertEqual(result['adaptive_scout']['incumbent']['alpha_id'],'child-alpha')
-        if repairable:
+        if child_failed:
             self.assertFalse(result['adaptive_scout']['incumbent']['hard_pass'])
-            self.assertEqual(result['adaptive_scout']['incumbent']['failed'],repairable)
+            self.assertEqual(result['adaptive_scout']['incumbent']['failed'],child_failed)
         if case=='deferred_checks':
             self.assertFalse(result['adaptive_scout']['incumbent']['hard_pass'])
             self.assertEqual(result['adaptive_scout']['incumbent']['pending'],deferred)
@@ -501,6 +531,9 @@ class TreeRuntimeTests(unittest.TestCase):
                          json.loads(tree_before)['retained_expression_hashes'])
         verified=subject.verify_tree_results(self.run)
         self.assertEqual(verified['adaptive_scout']['incumbent']['alpha_id'],'child-alpha')
+        if terminal:
+            self._finish_adaptive_retirement(config,verified,case)
+            return
         from wqb.research_seed_stage import prepare_seed_selection
         from wqb.benchmark_rules import default_benchmark_rules
         from wqb.stage_outcomes import research_outcome
@@ -802,6 +835,204 @@ class TreeRuntimeTests(unittest.TestCase):
 
     def test_incremental_repairable_incumbent_reaches_seed(self):
         self._incremental_case('repairable')
+
+    def _finish_adaptive_retirement(self,config,verified,case):
+        """Exercise actual sealed package, terminal workflow record and retirement transaction."""
+        from dataclasses import replace
+        from wqb.workflow_state import create_initial_state,write_run_state,write_active_run
+        from wqb.orchestrator import OrchestratorPaths,WorkflowOrchestrator
+        from wqb.execution_retirement import terminal_retirement_proof
+        from wqb.execution_package_lifecycle import retire_execution_package,load_retired_summary
+        from wqb.runtime_control import _write
+        from wqb.research_tasks import task_for_root
+        from wqb.research_task_report import render_report
+        from wqb.daily_simulation_budget import read_daily_budget
+        from wqb.execution_package import SEAL_PATH
+        now='2026-10-23T00:03:00Z'
+        index=self.fixture.vault/'machine/source_index.jsonl'
+        index.write_text(''.join(json.dumps(dict(row,contents='Offline fixture',update_check='fixture'))+'\n'
+            for row in self.fixture.compiler_resources['source_index'].values()))
+        state=create_initial_state(self.run.name,self.run,'Adaptive retirement fixture',now)
+        stages=dict(state.stages)
+        for name in ('objective_selected','schedule'):
+            stages[name]=replace(stages[name],status='completed',completed_at=now,
+                evidence_paths=[str(self.run/'run_manifest.json')])
+        write_run_state(self.run/'run_state.json',replace(state,stages=stages,status='running',
+            current_stage='scout_seed',last_completed_stage='schedule'))
+        write_active_run(self.run.parent,self.run.name,self.run)
+        paths=OrchestratorPaths(project_root=self.fixture.root,workflow_root=self.fixture.root,
+            knowledge_root=self.fixture.vault,run_root=self.run.parent)
+        from wqb.discovery_runtime import DiscoveryRuntimeExecutor
+        from wqb.repair_runtime import RepairRuntimeExecutor
+        from wqb.runtime_control import CONTROL_ENV,DEADLINE_ENV
+        from wqb.client import WQBClient
+        from wqb.models import CheckSummary,CheckItem
+        import os,time
+        client=WQBClient();client.authenticated=True;client.knowledge_root=self.fixture.vault
+        posts=[];reads=[]
+        incumbent=verified['adaptive_scout']['incumbent']
+        def dispatch(method,url,**kwargs):
+            if method=='POST':
+                posts.append(kwargs['json'])
+                return Mock(status_code=201,headers={'Location':'https://api.worldquantbrain.com/simulations/terminal-repair'})
+            reads.append(url)
+            response=Mock(status_code=200,headers={})
+            if case=='retire_repair':
+                if '/simulations/' in url:
+                    response.json.return_value=dict(status='COMPLETE',alpha='retired-child')
+                else:
+                    response.json.return_value=dict(id='retired-child',regular=dict(code=posts[0]['regular']),
+                        settings=posts[0]['settings'],**{'is':{'startDate':self.fixture.period['start']}})
+            elif case=='retire_qualified':
+                if url.endswith('/recordsets/pnl'):
+                    response.json.return_value=dict(schema=dict(name='pnl',properties=[dict(name='date',type='date'),dict(name='pnl',type='double')]),
+                        records=[[self.fixture.period['start'],0.],[self.fixture.period['end'],1.]])
+                    response.content=json.dumps(response.json.return_value).encode()
+                elif url.endswith('/check'):
+                    response.json.return_value={'is':{'checks':[dict(name=name,result='PASS') for name in ('SELF_CORRELATION','PROD_CORRELATION')]}}
+                else:
+                    metrics={key:value for key,value in incumbent['metrics'].items() if key not in ('endDate','measurement_window_evidence','candidate_evidence')}
+                    metrics['checks']=[dict(name=name,result='PASS') for name in ('LOW_SHARPE','LOW_FITNESS')]
+                    response.json.return_value=dict(id=incumbent['alpha_id'],status='UNSUBMITTED',regular=dict(code=incumbent['expression']),
+                        settings=incumbent['settings'],**{'is':metrics})
+            else:
+                response.json.return_value=dict(id=incumbent['alpha_id'],regular=dict(code=incumbent['expression']),
+                    settings=incumbent['settings'],**{'is':incumbent['metrics']})
+            return response
+        checked=CheckSummary('retired-child',False,[CheckItem('CONCENTRATED_WEIGHT','FAIL')],[],[],
+            dict(sharpe=1.6,fitness=1.4,turnover=.2,returns=.17,startDate=self.fixture.period['start'],endDate=self.fixture.period['end'])) if case=='retire_repair' else CheckSummary(
+                incumbent['alpha_id'],False,[CheckItem('CONCENTRATED_WEIGHT' if case=='retire_recovered_repair' else 'LOW_SHARPE','FAIL')],[],[],dict(incumbent['metrics'],candidate_evidence={'persistence_status':'ineligible'}))
+        controller=WorkflowOrchestrator(paths,discovery_executor=DiscoveryRuntimeExecutor(config),
+            repair_executor=RepairRuntimeExecutor(config,enable_live_api=True),repair_max_simulations=1)
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.cli.require_readiness_gate'),patch('wqb.cli.build_client',return_value=client),
+              patch.object(client,'authenticate'),patch.object(client,'_dispatch',side_effect=dispatch),
+              patch('wqb.cli.fetch_check_summary',wraps=__import__('wqb.checker',fromlist=['fetch_check_summary']).fetch_check_summary) if case=='retire_qualified' else patch('wqb.cli.fetch_check_summary',return_value=checked)):
+            for _ in range(16):
+                completed=controller.continue_once(now)
+                if completed.get('current_stage')=='candidate_gate' and case=='retire_qualified':
+                    completed=controller.request_candidate_approval_from_checked_results(now)
+                    self.assertEqual(completed.get('status'),'waiting_for_user',completed)
+                    controller.approve_candidates([incumbent['alpha_id']+':'+incumbent['expression_hash']],now,'isolated fixture approval')
+                    continue
+                if completed.get('status')!='running':
+                    break
+        self.assertEqual(len(posts),1 if case=='retire_repair' else 0)
+        if case in ('retire_recovered','retire_recovered_repair'):
+            self.assertEqual(len(reads),1)
+
+        self.assertEqual(completed.get('status'),'completed',completed)
+        proof=terminal_retirement_proof(self.run)
+        self.assertTrue(proof['eligible'])
+        self.assertEqual(proof['record_evidence']['mode'],'independent_task_lane_record')
+        self.assertEqual(proof['summary']['adaptive_scout']['incumbent_identity'],verified['adaptive_scout']['incumbent']['expression_hash'])
+        self.assertEqual(proof['summary']['adaptive_scout']['independent_confirmation'],'untested')
+        self.assertEqual(len(proof['summary']['checked_rows']),4 if case=='retire_repair' else 3)
+        if case in ('retire_repair','retire_no_rule','retire_recovered_repair'):
+            self.assertEqual(len(proof['summary']['seed']['selected']),1)
+            self.assertEqual(len(proof['summary']['repair']['attempts']),1)
+            attempt=proof['summary']['repair']['attempts'][0]
+            self.assertEqual(attempt['max_simulations'],1 if case=='retire_repair' else 0)
+            if case=='retire_repair':
+                self.assertEqual(attempt['experiment_trace']['outcome'],'accepted')
+        elif case=='retire_qualified':
+            self.assertEqual(len(proof['summary']['candidate_evidence']),1)
+            self.assertEqual(len(proof['summary']['adaptive_scout']['measurement_windows']),2)
+            self.assertTrue(any('/history/' in ref['path'].replace('\\','/') for ref in proof['summary']['adaptive_scout']['measurement_windows']))
+            self.assertTrue(proof['summary']['checked_rows'][-1]['hard_pass'] or any(r['hard_pass'] for r in proof['summary']['checked_rows']))
+        else:
+            self.assertEqual(proof['summary']['seed']['selected'],[])
+        if case in ('retire_recovered','retire_recovered_repair','retire_qualified'):
+            self.assertTrue(proof['summary']['adaptive_scout']['check_recovery_sha256'])
+            self.assertEqual(proof['summary']['checked_rows'][-1]['pending'],[])
+        self.assertIn(str(self.run/'scout_rounds/round-2/results.json'),{row['path'] for row in proof['evidence_refs']})
+        finish=self.run/'scout_rounds/finish.json'
+        raw=finish.read_bytes()
+        finish.write_bytes(raw+b' ')
+        with self.assertRaises(ValueError):
+            terminal_retirement_proof(self.run)
+        finish.write_bytes(raw)
+        if case=='retire_weak':
+            from wqb.research_tasks import task_for_root
+            workspace,_=task_for_root(self.run.parent)
+            ledger=workspace/'research_groups/simulation_reservations.json'
+            ledger_raw=ledger.read_bytes()
+            entries=json.loads(ledger_raw)
+            # Other lanes' identities are not archived or required to remain static.
+            entries['f'*64]=dict(group_id='fictional-peer',run_id='unrelated',submission_status='unknown')
+            ledger.write_text(json.dumps(entries))
+            self.assertEqual(terminal_retirement_proof(self.run),proof)
+            identity=verified['adaptive_scout']['incumbent']['expression_hash']
+            entries[identity]['submission_status']='unknown'
+            ledger.write_text(json.dumps(entries))
+            with self.assertRaises(ValueError):
+                terminal_retirement_proof(self.run)
+            self.assertEqual(retire_execution_package(self.run,now)['status'],'deferred')
+            ledger.write_bytes(ledger_raw)
+            record=self.run/'scout_rounds/round-2/results.json'
+            raw_result=record.read_bytes()
+            damaged=json.loads(raw_result)
+            damaged['child']['row']['metrics']['fitness']=99
+            record.write_text(json.dumps(damaged))
+            with self.assertRaises(ValueError):
+                terminal_retirement_proof(self.run)
+            record.write_bytes(raw_result)
+        if case=='retire_qualified':
+            window=self.run/'runtime/measurement_windows/child-alpha.json'
+            window_raw=window.read_bytes()
+            altered=json.loads(window_raw)
+            altered['pnl_recordset']['records'][-1][0]='2025-12-30'
+            window.write_text(json.dumps(altered))
+            with self.assertRaises(ValueError):
+                terminal_retirement_proof(self.run)
+            window.write_bytes(window_raw)
+            history_ref=next(ref for ref in proof['summary']['adaptive_scout']['measurement_windows']
+                             if '/history/' in ref['path'].replace('\\','/'))
+            history=Path(history_ref['path'])
+            history_raw=history.read_bytes()
+            damaged=json.loads(history_raw)
+            damaged['pnl_recordset']['records'][0][1]=9
+            history.write_text(json.dumps(damaged))
+            with self.assertRaises(ValueError):
+                terminal_retirement_proof(self.run)
+            history.write_bytes(history_raw)
+        if case=='retire_recovered_repair':
+            checked_path=self.run/'all_alphas.jsonl'
+            prefix=checked_path.read_bytes()
+            checked_path.write_bytes(b' '+prefix)
+            with self.assertRaises(ValueError):
+                terminal_retirement_proof(self.run)
+            checked_path.write_bytes(prefix)
+        retired=retire_execution_package(self.run,now)
+        self.assertEqual(retired['status'],'retired')
+        self.assertEqual(load_retired_summary(self.run)['adaptive_scout'],proof['summary']['adaptive_scout'])
+        self.assertEqual(retire_execution_package(self.run,now)['removed_count'],0)
+        self.assertTrue((self.run/SEAL_PATH).exists())
+        report=render_report(task_for_root(self.run.parent)[1])
+        self.assertIn('"adaptive_scout"',report)
+        self.assertIn('"archived_tree"',report)
+        self.assertIn('"adaptive_round_decisions"',report)
+        self.assertFalse((self.run/'runtime/experiment_tree.json').exists())
+        self.assertNotIn('unverified_incremental_scout',report)
+        self.assertEqual(read_daily_budget(self.run)['task_used'],4 if case=='retire_repair' else 3)
+
+    def test_incremental_terminal_retirement_archives_actual_sealed_workflow(self):
+        self._incremental_case('retire_weak')
+
+    def test_incremental_terminal_retirement_binds_recovered_prefix_bytes(self):
+        self._incremental_case('retire_recovered')
+
+    def test_incremental_terminal_retirement_binds_recovered_repair_input(self):
+        self._incremental_case('retire_recovered_repair')
+
+    def test_incremental_terminal_retirement_verifies_qualified_pnl_evidence(self):
+        self._incremental_case('retire_qualified')
+
+    def test_incremental_terminal_retirement_binds_actual_repair_journal(self):
+        self._incremental_case('retire_repair')
+
+    def test_incremental_terminal_retirement_verifies_finite_no_rule_stop(self):
+        self._incremental_case('retire_no_rule')
 
     def test_incremental_deferred_check_recovery_reaches_seed_without_new_post(self):
         self._incremental_case('deferred_recovery')

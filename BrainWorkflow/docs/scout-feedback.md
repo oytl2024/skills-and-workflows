@@ -239,3 +239,37 @@ incumbent, preserving initial and round source evidence.
 The terminal retirement proof must still account for both the original
 canonical Scout bytes and the recovered checked prefix (and any subsequent
 Repair). The production v4 admission guard stays disabled.
+
+### Adaptive terminal retirement (still preview)
+
+Terminal proof now independently retains the original initial-tree decision,
+rebuilds the cumulative Scout and exact recovered checked prefix, and projects
+only the authenticated final incumbent into Seed/Repair. The initial source
+hash is not mistaken for the cumulative publication. If Repair appends, its
+consumed plan, journal, checked child and original exact prefix digest are
+verified, including the compact task-owned iteration directory. A finite empty
+Repair receipt is an explicit terminal result. The original tree projection
+remains unchanged.
+
+The proof pins the bounded round claims, task/package/result and usage
+receipts, original Start/task ownership, and a snapshot of only the lane's
+local simulation reservations. Peer reservations are not copied into its
+archive. A missing or unknown same-lane POST prevents retirement. Independent
+task lanes use their verified local terminal record and workflow sync/completion
+events; the task-wide report is produced later, not a fabricated per-lane
+legacy knowledge record. The retired report reads the authenticated archived
+tree and round decisions, even after expanded package inputs are collected.
+
+Qualified rows preserve exact raw candidate-check evidence, historical audit
+times, submitted identity and actual measured period. For v4 PNL-derived
+windows, the raw Alpha/PNL evidence is content-addressed before a later
+check refreshes the latest cache. Retirement checks both original and updated
+windows against their actual raw receipts, not invented dates or the prior
+parent's period. Archived qualification is historical, never a new submission
+permission.
+
+Offline sealed-package fixtures now cover weak/discarded Scout, recovered
+checks, recovered-prefix finite Repair, actual new-field Repair, no-rule
+finite stop and a recovered qualified Alpha with a refreshed PNL window.
+The production admission guard remains in place until normal Start-to-terminal
+entry, retry/restart and shared-lane authority are verified end to end.

@@ -282,6 +282,18 @@ def render_report(task: dict) -> str:
             from wqb.tree_runtime import verify_adaptive_import
             from wqb.workflow_stage_adapters import research_evidence_blocker
             try:
+                from wqb.execution_package_lifecycle import RETIRED_RECEIPT,load_retired_summary
+                if (lane/RETIRED_RECEIPT).is_file():
+                    summary=load_retired_summary(lane)
+                    archived=summary['adaptive_scout']
+                    trees.append(dict(lane=lane.name,archived_tree=summary['tree']))
+                    routing.append(dict(lane=lane.name,adaptive_scout=dict({key:archived[key] for key in
+                        ('forks_completed','stop_reason','incumbent_identity','round_record_sha256','independent_confirmation','same_window_selection')},
+                        cumulative_checked=len(archived['original_checked_rows'])),
+                        adaptive_round_decisions=[dict(round=index,comparison=row['comparison'],
+                            observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'])
+                            for index,row in enumerate(archived['round_decisions'],2)]))
+                    continue
                 _, view = verify_adaptive_import(lane, require_publication=False)
                 if research_evidence_blocker(lane):
                     raise ValueError('incremental Scout publication is unresolved')
