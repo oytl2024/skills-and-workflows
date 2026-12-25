@@ -166,8 +166,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
         from tests.test_model_schema_transport import wire_answer
         def model_transport(argv,*args):
             if '--output-last-message' not in argv:
-                codex_ai_worker.run_worker(Path(argv[-2]),Path(argv[-1]))
-                return subprocess.CompletedProcess(argv,0,'','')
+                # Exercise the worker's actual exit contract, including failures.
+                with patch.object(codex_ai_worker.sys,'argv',['worker',argv[-2],argv[-1]]):
+                    code=codex_ai_worker.main()
+                return subprocess.CompletedProcess(argv,code,'','worker error' if code else '')
             index=len(models)
             directory=next(jobs[0][0].runs_root.glob(f'start_preflight/preplanned/*/retrieval/lane-{index}'))
             brief=read_design_task(directory)['brief']
@@ -398,8 +400,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
         feedback_sizes=[]
         def model_transport(argv,*args):
             if '--output-last-message' not in argv:
-                codex_ai_worker.run_worker(Path(argv[-2]),Path(argv[-1]))
-                return subprocess.CompletedProcess(argv,0,'','')
+                # Exercise the worker's actual exit contract, including failures.
+                with patch.object(codex_ai_worker.sys,'argv',['worker',argv[-2],argv[-1]]):
+                    code=codex_ai_worker.main()
+                return subprocess.CompletedProcess(argv,code,'','worker error' if code else '')
             self.assertFalse(static,'Frozen planning cannot call a late model')
             round_index=2+len(list((run/'scout_rounds').glob('round-*/checked.json')))
             directory=run/f'scout_rounds/round-{round_index}'
@@ -492,7 +496,66 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertEqual(read_daily_budget(run)['task_used'],2)
                     task_receipt=read_design_task(run/'scout_rounds/round-2')
                     self.assertIn('parent field',task_receipt.get('reason',''))
-                    self.assertFalse((run/'scout_rounds/round-2/checked.json').exists())
+                    self.assertEqual(task_receipt['status'],'blocked')
+                    self.assertTrue(task_receipt['reason'].startswith('model_not_dispatched:'))
+                    from wqb.research_task_report import _checkpoint_model_costs, _planning_tokens
+                    round_dir=run/'scout_rounds/round-2'
+                    inputs=list(round_dir.glob('stages/ai/ai_checkpoint_runs/*/*/input.json'))
+                    receipts=list(round_dir.rglob('planning_token_usage.json'))
+                    self.assertEqual(len(inputs),1)
+                    self.assertEqual(len(receipts),1)
+                    self.assertEqual(receipts[0].parent,inputs[0].parent)
+                    costs=_checkpoint_model_costs(inputs,receipts)
+                    self.assertEqual(costs['confirmed_no_dispatch'],1)
+                    self.assertEqual(costs['missing_or_unbound_checkpoint_receipts'],0)
+                    self.assertEqual(costs['measured_attempts'],0)
+                    self.assertIsNone(costs['measured_input_plus_output_tokens'])
+                    self.assertEqual(costs['no_dispatch_reasons'],{
+                        'parent_resource_missing' if parent_case=='missing' else 'parent_type_or_scope_changed':1})
+                    self.assertEqual(_planning_tokens(receipts)['confirmed_no_dispatch'],1)
+                    all_inputs=[p for p in scoped.runs_root.rglob('input.json') if p.parts[-6:-3]==('stages','ai','ai_checkpoint_runs')]
+                    all_receipts=list(scoped.runs_root.rglob('planning_token_usage.json'))
+                    combined=_checkpoint_model_costs(all_inputs,all_receipts)
+                    self.assertEqual(combined['confirmed_no_dispatch'],1)
+                    self.assertEqual(combined['measured_attempts'],1)
+                    self.assertEqual(combined['measured_input_plus_output_tokens'],240)
+                    self.assertEqual(combined['missing_or_unbound_checkpoint_receipts'],0)
+                    self.assertIsNone(combined['full_workflow_tokens'])
+                    from wqb.research_task_report import render_report
+                    report=render_report(dict(runs_root=str(scoped.runs_root),task_id='fictional',
+                        selection={},status='failed',reason='',created_at='2026-12-21T12:00:00Z',
+                        ended_at='2026-12-21T12:00:30Z'))
+                    metadata=json.loads(report.split('```json\n',1)[1].split('\n```',1)[0])
+                    self.assertEqual(metadata['model_cost_evidence'],{
+                        **combined,'checkpoint_tokens_per_checked_identity':120.})
+                    self.assertIn(task_receipt['reason'],report)
+                    receipt=receipts[0]
+                    original=receipt.read_bytes()
+                    changed=json.loads(original)
+                    changed['diagnostic']='tampered diagnostic'
+                    receipt.write_text(json.dumps(changed))
+                    self.assertEqual(_checkpoint_model_costs(inputs,receipts)['confirmed_no_dispatch'],0)
+                    self.assertEqual(_checkpoint_model_costs(inputs,receipts)['missing_or_unbound_checkpoint_receipts'],1)
+                    receipt.write_bytes(original)
+                    events=inputs[0].parents[3]/'ai_checkpoint_events.jsonl'
+                    saved=events.read_bytes()
+                    events.write_bytes(b'\n'.join(saved.splitlines()[:-1])+b'\n')
+                    self.assertEqual(_checkpoint_model_costs(inputs,receipts)['confirmed_no_dispatch'],0)
+                    events.write_bytes(saved)
+                    dual=receipt.with_name('model_token_usage.json')
+                    dual.write_bytes(original)
+                    self.assertEqual(_checkpoint_model_costs(inputs,[receipt,dual])['confirmed_no_dispatch'],0)
+                    dual.unlink()
+                    receipt.unlink()
+                    self.assertEqual(_checkpoint_model_costs(inputs,[])['missing_or_unbound_checkpoint_receipts'],1)
+                    receipt.write_bytes(original)
+                    self.assertEqual(_checkpoint_model_costs(inputs,receipts)['confirmed_no_dispatch'],1)
+                    with patch('wqb.ai_checkpoints._run_cancellable') as dispatch:
+                        with self.assertRaisesRegex(ValueError,'existing planning usage receipt'):
+                            codex_ai_worker._run_planning_feedback(['fake','prompt'],
+                                receipt.with_name('codex_last_message.json'),lambda a:a,lambda:None,max_drafts=1)
+                        dispatch.assert_not_called()
+                    self.assertFalse((round_dir/'checked.json').exists())
                     again=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
                     self.assertNotEqual(again.get('status'),'completed')
                     self.assertEqual(len(model_calls),0)

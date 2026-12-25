@@ -564,7 +564,20 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
         with local_tool_service(directory, task, check_cancelled=check_cancelled, start_cache=start_cache):
             answer = model_runner(deepcopy(brief))
     except Exception as error:
-        task.update(status='unknown', reason='model_outcome_unknown: ' + type(error).__name__ + ': ' + str(error)[:500])
+        from wqb.model_preflight import ConfirmedPreflightBlock
+        if isinstance(error, ConfirmedPreflightBlock):
+            # A custom/injected model_runner raising the same Python type is
+            # not sufficient evidence. Re-read the sole bound terminal receipt.
+            from wqb.model_preflight import verified_preflight
+            inputs = list(directory.glob('stages/ai/ai_checkpoint_runs/*/*/input.json'))
+            proof = verified_preflight(inputs[0]) if len(inputs) == 1 else None
+            reason = ('model_not_dispatched: ' + proof['reason'] + ': ' + proof['diagnostic']) if proof else None
+            if reason == str(error):
+                task.update(status='blocked', reason=reason[:500])
+            else:
+                task.update(status='unknown', reason='model_outcome_unknown: unverified preflight block')
+        else:
+            task.update(status='unknown', reason='model_outcome_unknown: ' + type(error).__name__ + ': ' + str(error)[:500])
         _save(directory, task)
         return dict(status='blocked', reason=task['reason'], input_sha256=expected, task_dir=str(directory))
     task.update(status='outcome_received', answer=deepcopy(answer))
@@ -812,6 +825,11 @@ def create_retrieval_model_runner(directory: Path, config: dict, check_cancelled
         result = ai_checkpoints.run_ai_checkpoint(decisions, checkpoint.checkpoint_id, argv,
             cancellation_check=cancelled, cancel_on_pause=False)
         if result['status'] != 'completed':
+            from wqb.model_preflight import ConfirmedPreflightBlock, verified_preflight
+            if result.get('status') == 'failed' and result.get('preflight_receipt_sha256'):
+                proof = verified_preflight(Path(result['input_path']))
+                if proof is not None:
+                    raise ConfirmedPreflightBlock('model_not_dispatched: ' + proof['reason'] + ': ' + proof['diagnostic'])
             raise RuntimeError('retrieval model ' + result['status'] + ': ' + str(result.get('error', '')))
         check_cancelled()
         authenticated_design_task(directory)

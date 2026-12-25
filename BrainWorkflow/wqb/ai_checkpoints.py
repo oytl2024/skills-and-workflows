@@ -235,6 +235,17 @@ def run_ai_checkpoint(
                       subprocess.run(argv, capture_output=True, text=True, timeout=timeout_seconds, check=False,
                                      shell=False, env=_model_worker_environment(), **background_process_options(text=True)))
         if result.returncode != 0:
+            # Only a matching write-ahead worker receipt and normal error exit
+            # can establish that the retrieval model was never dispatched.
+            if result.returncode == 1 and checkpoint['checkpoint_type'] == 'retrieval_research_plan':
+                from wqb.model_preflight import verified_preflight
+                proof = verified_preflight(input_path, terminal=False)
+                if proof is not None and not (cancellation_check and cancellation_check()):
+                    final = {**running, 'status': 'failed',
+                             'error': 'model_not_dispatched: ' + proof['reason'] + ': ' + proof['diagnostic'],
+                             'preflight_receipt_sha256': proof['receipt_sha256']}
+                    _append_checkpoint_event(decisions_dir, final)
+                    return final
             raise RuntimeError(f"executor exit {result.returncode}: {(result.stderr or result.stdout)[-500:]}")
         output = json.loads(output_path.read_text(encoding="utf-8"))
         if not isinstance(output, dict) or not output.get("summary"):

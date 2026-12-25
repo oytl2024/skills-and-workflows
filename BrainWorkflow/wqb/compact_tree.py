@@ -4,6 +4,7 @@ import json
 
 from wqb.expression_tools import BINARY, COMPARISONS, MAX_AST_DEPTH, UNARY
 from wqb.live_research_resources import explicit_non_regular
+from wqb.model_preflight import ParentResourcePreflight
 
 
 FIELD_PAGE = 12
@@ -82,10 +83,10 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         for binding in feedback['parent']['fields']:
             if (not isinstance(binding, list) or len(binding) != 3
                     or not all(isinstance(value, str) and value for value in binding)):
-                raise ValueError('invalid verified Scout parent field binding')
+                raise ParentResourcePreflight('parent_binding_invalid', 'invalid verified Scout parent field binding')
             dataset, field, kind = binding
             if (dataset, field) in parents and parents[(dataset, field)] != kind:
-                raise ValueError('conflicting verified Scout parent field binding')
+                raise ParentResourcePreflight('parent_binding_conflict', 'conflicting verified Scout parent field binding')
             parents[dataset, field] = kind
     observed_parents = {}
     fields, cards, operators = [], [], []
@@ -115,9 +116,9 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 # The feedback only identifies the expected binding; current
                 # task-owned broker evidence must independently return it.
                 if page.get('scope') != brief.get('scope') or row.get('type', 'UNKNOWN') != parents[identity]:
-                    raise ValueError('Scout parent field type or scope changed: ' + '/'.join(pair))
+                    raise ParentResourcePreflight('parent_type_or_scope_changed', 'Scout parent field type or scope changed: ' + '/'.join(pair))
                 if identity in observed_parents and observed_parents[identity] != row:
-                    raise ValueError('conflicting Scout parent field observations: ' + '/'.join(pair))
+                    raise ParentResourcePreflight('parent_observation_conflict', 'conflicting Scout parent field observations: ' + '/'.join(pair))
                 observed_parents[identity] = deepcopy(row)
             elif parent_only or (focus is not None and pair != focus):
                 continue
@@ -144,7 +145,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     if parents and len(parents) == 1 and brief['tool_limits']['max_queries'] <= 4:
         dataset, field = next(iter(parents))
         if max(len(dataset), len(field)) > 240:
-            raise ValueError('Scout parent field lookup exceeds bounded filter')
+            raise ParentResourcePreflight('parent_lookup_filter_limit', 'Scout parent field lookup exceeds bounded filter')
         field_args = dict(dataset_id=dataset, search=field, limit=FIELD_PAGE)
     preload_calls = 0
     attempted_parent_filters = set()
@@ -187,24 +188,24 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     # model lookup and the mandatory final validation, even for multi-field parents.
     missing = sorted(set(parents) - set(observed_parents))
     if any(identity in attempted_parent_filters for identity in missing):
-        raise ValueError('Scout parent field not returned by bounded scoped lookup')
+        raise ParentResourcePreflight('parent_resource_missing', 'Scout parent field not returned by bounded scoped lookup')
     if missing and len(missing) > brief['tool_limits']['max_queries'] - 2 - preload_calls:
-        raise ValueError('insufficient reserved lookup budget for Scout parent fields')
+        raise ParentResourcePreflight('parent_lookup_budget', 'insufficient reserved lookup budget for Scout parent fields')
     for dataset, field in missing:
         if (dataset, field) in observed_parents:
             continue
         if max(len(dataset), len(field)) > 240:
-            raise ValueError('Scout parent field lookup exceeds bounded filter')
+            raise ParentResourcePreflight('parent_lookup_filter_limit', 'Scout parent field lookup exceeds bounded filter')
         args = dict(dataset_id=dataset, search=field, limit=FIELD_PAGE)
         try:
             page = query('get_datafields', args)
         except InterruptedError:
             raise
         except (ValueError, OSError) as error:
-            raise ValueError('Scout parent field lookup failed: ' + dataset + '/' + field) from error
+            raise ParentResourcePreflight('parent_lookup_failed', 'Scout parent field lookup failed: ' + dataset + '/' + field) from error
         collect_fields(page, parent_only=True)
         if (dataset, field) not in observed_parents:
-            raise ValueError('Scout parent field not returned by bounded scoped lookup: ' + dataset + '/' + field)
+            raise ParentResourcePreflight('parent_resource_missing', 'Scout parent field not returned by bounded scoped lookup: ' + dataset + '/' + field)
     if zscore_available:
         for index, card in enumerate(cards):
             if card[2] == 'MATRIX':

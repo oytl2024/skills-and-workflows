@@ -81,3 +81,39 @@ label the metric unknown, retain the observed subtotal, and do not rank full
 workflow USD/token. Only attribute realized platform rewards to the exact
 eligible submitted strategies after verified payout records. No test in this
 change performs a live model call, platform request or Alpha submission.
+
+## Incremental Scout pre-model resource failures
+
+A missing verified parent field, changed type/scope, conflicting binding or
+observation, or insufficient bounded lookup capacity is now a typed preflight
+failure. This is different from a model that ran but returned an invalid plan,
+a lost response, or an executor that timed out.
+
+- Before any CLI dispatch, the authenticated worker records an attempt-local
+  `outcome=not_dispatched` receipt under the same exclusive usage lock as model
+  dispatch. The receipt is bound to the exact checkpoint input and task
+  identity; it has no model attempts. A conflicting or existing usage receipt
+  cannot be replaced.
+- The coordinator records the receipt hash only on the matching normal worker
+  error exit while the task still owns the running checkpoint. Accounting
+  independently checks that terminal event, owner, paths and receipt hash.
+  A worker exception message alone is not proof. Missing, copied, changed or
+  conflicting receipts, cancellations and unknown transport outcomes remain
+  unverified.
+- `confirmed_no_dispatch` and `no_dispatch_reasons` are separate from measured
+  attempts and unknown usage. A no-dispatch-only receipt has no measured token
+  subtotal; a mixed report preserves every measured call including failures.
+  Previously sealed ordinary usage summaries retain their existing wire
+  shape. Cohort import checks the count and known reason categories without
+  conferring matched or holdout evidence on observational reports.
+- The affected Scout slot remains unresolved, with an explicit
+  `model_not_dispatched` resource reason. Initial observations and costs remain
+  intact; no new POST, automatic replay, retirement, or submission is granted.
+
+The offline normal-Start test uses a hidden parent field that is missing or
+changed on the current resource page. Both cases preserve two initial checked
+identities and the initial fictional 240-token receipt, with no second model
+dispatch or new simulation. Deleted, altered, duplicated or nonterminal
+no-dispatch receipts do not establish a free checkpoint. These fixture counts
+are not actual token savings; full workflow costs and realized rewards remain
+unknown.

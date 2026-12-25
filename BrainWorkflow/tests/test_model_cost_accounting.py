@@ -101,6 +101,19 @@ class ModelCostTests(unittest.TestCase):
         self.assertEqual(report['measured_attempts'],0)
         self.assertIsNone(report['measured_input_plus_output_tokens'])
 
+    def test_empty_receipt_or_unowned_claim_does_not_prove_a_free_checkpoint(self):
+        for name, extra in [('empty',{}), ('unowned',dict(outcome='not_dispatched',
+                preflight_reason='parent_resource_missing',diagnostic='fictional',task_input_sha256='a'*64))]:
+            source=self.source(name, 'retrieval_research_plan')
+            (source.parent/'planning_token_usage.json').write_text(json.dumps(dict(schema_version=1,
+                checkpoint_type='retrieval_research_plan',input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                attempts=[],**extra)))
+        report=self.report()
+        self.assertEqual(report['model_cost_evidence']['confirmed_no_dispatch'],0)
+        self.assertEqual(report['model_cost_evidence']['missing_or_unbound_checkpoint_receipts'],2)
+        self.assertEqual(report['planning_tokens']['unreadable_receipts'],2)
+        self.assertIsNone(report['model_cost_evidence']['measured_input_plus_output_tokens'])
+
     def test_duplicate_attempt_directory_is_not_counted_twice(self):
         import shutil
         source=self.source('copy')

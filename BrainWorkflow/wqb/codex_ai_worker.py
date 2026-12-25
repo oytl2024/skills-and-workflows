@@ -302,8 +302,13 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
         if live_mode(retrieval_config) and expression_mode(retrieval_config):
             from wqb.compact_tree import planning_context
             from wqb.retrieval_research_planning import query_design_task
-            compact_data, compact_fields = planning_context(
-                retrieval_task, lambda op, args: query_design_task(run, op, args, origin='worker_preload'))
+            from wqb.model_preflight import ParentResourcePreflight, record_preflight
+            try:
+                compact_data, compact_fields = planning_context(
+                    retrieval_task, lambda op, args: query_design_task(run, op, args, origin='worker_preload'))
+            except ParentResourcePreflight as error:
+                record_preflight(source, output_path, source_bytes, retrieval_task, error)
+                raise
     for raw_path in paths[:MAX_EVIDENCE_FILES]:
         evidence = _bound_evidence(raw_path, run)
         if explanation:

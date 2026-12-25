@@ -118,6 +118,12 @@ def _project_report(report):
     coverage = coverage if isinstance(coverage, dict) else {}
     measured = cost.get('measured_input_plus_output_tokens')
     subtotal = cost.get('measured_subtotal')
+    from wqb.model_preflight import REASONS
+    no_dispatch = cost.get('confirmed_no_dispatch', 0)
+    reasons = cost.get('no_dispatch_reasons', {})
+    no_dispatch_valid = (_count(no_dispatch) and isinstance(reasons, dict)
+        and all(key in REASONS and _count(n) and n > 0 for key, n in reasons.items())
+        and sum(reasons.values()) == no_dispatch)
     complete = (cost.get('coverage') == 'checkpoint_bound_reported_cli_usage_only'
                 and _count(measured) and isinstance(subtotal, dict)
                 and all(_count(subtotal.get(k)) for k in ('input_tokens', 'cached_input_tokens', 'output_tokens'))
@@ -125,7 +131,9 @@ def _project_report(report):
                 and subtotal['cached_input_tokens'] <= subtotal['input_tokens']
                 and _count(cost.get('checkpoint_attempt_directories')) and cost['checkpoint_attempt_directories'] > 0
                 and _count(cost.get('receipts_found')) and cost['receipts_found'] == cost['checkpoint_attempt_directories']
-                and _count(cost.get('measured_attempts')) and cost['measured_attempts'] >= cost['receipts_found']
+                and no_dispatch_valid and no_dispatch < cost['receipts_found']
+                and _count(cost.get('measured_attempts'))
+                and cost['measured_attempts'] >= cost['receipts_found'] - no_dispatch
                 and all(_count(cost.get(k)) and cost[k] == 0 for k in
                         ('missing_or_unbound_checkpoint_receipts', 'unreadable_receipts', 'detached_receipts', 'uncertain_attempts')))
     attempts = efficiency.get('recorded_simulation_attempts')

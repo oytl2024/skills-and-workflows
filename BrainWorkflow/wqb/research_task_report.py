@@ -68,6 +68,8 @@ def _planning_tokens(paths: list[Path]) -> dict:
     from wqb.codex_ai_worker import PLANNING_TOKEN_FIELDS
     subtotal = dict.fromkeys(PLANNING_TOKEN_FIELDS, 0)
     measured = uncertain = unreadable = 0
+    no_dispatch_reasons = {}
+    from wqb.model_preflight import verified_preflight
     for path in paths:
         try:
             if path.stat().st_size > PLANNING_USAGE_MAX_BYTES:
@@ -76,6 +78,13 @@ def _planning_tokens(paths: list[Path]) -> dict:
             attempts = receipt['attempts']
             if type(receipt.get('schema_version')) is not int or receipt['schema_version'] != 1 or not isinstance(attempts, list):
                 raise ValueError('invalid planning receipt')
+            if not attempts or 'outcome' in receipt:
+                proof = verified_preflight(path.parent / 'input.json') if path.name == 'planning_token_usage.json' else None
+                if not proof:
+                    raise ValueError('missing or unverified no-dispatch evidence')
+                reason = proof['reason']
+                no_dispatch_reasons[reason] = no_dispatch_reasons.get(reason, 0) + 1
+                continue
             if any(not isinstance(row, dict) or type(row.get('attempt')) is not int or row['attempt'] != number
                    for number, row in enumerate(attempts, 1)):
                 raise ValueError('invalid attempt order')
@@ -96,7 +105,10 @@ def _planning_tokens(paths: list[Path]) -> dict:
                 measured_attempts=measured, uncertain_attempts=uncertain,
                 measured_subtotal=subtotal if measured else None,
                 measured_input_plus_output_tokens=(subtotal['input_tokens'] + subtotal['output_tokens']
-                                                  if measured else None))
+                                                  if measured else None),
+                # Keep the original wire for previously sealed measured/unknown Scout packages.
+                **(dict(confirmed_no_dispatch=sum(no_dispatch_reasons.values()),
+                        no_dispatch_reasons=no_dispatch_reasons) if no_dispatch_reasons else {}))
 
 
 def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
@@ -132,14 +144,20 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
                 raise ValueError('legacy receipt lacks input binding')
             if receipt.get('checkpoint_type') != kind or receipt.get('input_sha256') != hashlib.sha256(raw).hexdigest():
                 raise ValueError('checkpoint receipt binding mismatch')
-            if not isinstance(receipt.get('attempts'), list) or not receipt['attempts']:
-                raise ValueError('empty checkpoint usage')
+            if not isinstance(receipt.get('attempts'), list):
+                raise ValueError('invalid checkpoint usage')
+            if not receipt['attempts'] or 'outcome' in receipt:
+                from wqb.model_preflight import verified_preflight
+                if path.name != 'planning_token_usage.json' or not verified_preflight(source):
+                    raise ValueError('unverified empty checkpoint usage')
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             missing += 1
             continue
         bound.append(path)
         stages.setdefault(kind, []).append(path)
     totals = _planning_tokens(bound)
+    totals.setdefault('confirmed_no_dispatch', 0)
+    totals.setdefault('no_dispatch_reasons', {})
     parents = {source.parent for source in inputs}
     return dict(**totals, checkpoint_attempt_directories=len(inputs),
                 missing_or_unbound_checkpoint_receipts=missing,
@@ -336,6 +354,9 @@ def render_report(task: dict) -> str:
                 row = json.loads(path.read_text(encoding='utf-8'))
                 answer = row.get('answer')
                 tool_usage.append(_planning_tool_usage(path, row.get('input_sha256'), root))
+                if row.get('status') == 'blocked' and str(row.get('reason','')).startswith('model_not_dispatched:'):
+                    # Diagnostic only; cost accounting independently validates the receipt.
+                    errors.append(dict(path=str(path.relative_to(root)), status='blocked', reason=row['reason']))
                 if isinstance(answer, dict):
                     trees.append(dict(path=str(path.relative_to(root)), initial_design={key: answer[key]
                         for key in ('summary', 'designs', 'tree', 'data_characteristics') if key in answer}))
@@ -436,7 +457,7 @@ def render_report(task: dict) -> str:
         'Terminal status: ' + task['status'] + '. Qualification is only established by complete valid check evidence. '
         'Recorded simulation attempts are local budget charges, not platform-confirmed completions. '
         'Measured planning tokens are a legacy receipt subtotal; cached input is already included in input tokens. '
-        'Input-bound model cost evidence separately accounts for checkpoint workers; missing or unbound receipts '
+        'Input-bound model cost evidence separates confirmed pre-dispatch blocks from measured model calls and unknown outcomes; missing or unbound receipts '
         'and external model/maintenance costs prevent full workflow token attribution. HTTP cost evidence is diagnostic only. '
         'Planning tool usage is a recorded per-plan snapshot; missing attribution is unknown, and resource '
         'client dispatches are not physical HTTP attempts. '

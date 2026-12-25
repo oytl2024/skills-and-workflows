@@ -126,6 +126,26 @@ class MatchedEfficiencyTests(unittest.TestCase):
         self.assertIsNone(result['by_arm'][ARMS[0]]['historical_passes_per_checkpoint_token'])
         self.assertIsNone(result['full_workflow_tokens'])
 
+    def test_observation_distinguishes_preflight_block_from_unknown_receipt(self):
+        from wqb.matched_efficiency import _project_report
+        report=metadata('fictional')
+        cost=report['model_cost_evidence']
+        cost.update(checkpoint_attempt_directories=2,receipts_found=2,confirmed_no_dispatch=1,
+                    no_dispatch_reasons={'parent_resource_missing':1})
+        self.assertTrue(_project_report(report)['tokens_complete'])
+        self.assertEqual(_project_report(report)['tokens'],100)
+        for change in (dict(confirmed_no_dispatch=2),dict(no_dispatch_reasons={'unknown':1}),
+                       dict(no_dispatch_reasons={}),dict(uncertain_attempts=1)):
+            broken=copy.deepcopy(report)
+            broken['model_cost_evidence'].update(change)
+            self.assertFalse(_project_report(broken)['tokens_complete'])
+        m=freeze_cohort(spec('task_report'))
+        report['task_id']=m['spec']['episodes'][0]['tasks']['static']
+        result=assess_cohort(m,[receipt_from_report(report)])
+        self.assertFalse(result['matched_synthetic_comparison'])
+        self.assertIsNone(result['by_arm']['static']['historical_passes_per_checkpoint_token'])
+        self.assertIsNone(result['by_arm']['static']['independent_passes'])
+
     def test_synthetic_feedback_regimes_are_deterministic_equal_cap_and_masked_is_control(self):
         first=run_synthetic_cohort(seed=123, episodes_per_regime=64)
         second=run_synthetic_cohort(seed=123, episodes_per_regime=64)

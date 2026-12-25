@@ -230,6 +230,8 @@ def seal_review(run, claim, config, directory, owner, objective, verify_source):
         task = read_design_task(directory)
         if result['status'] != 'completed':
             status = 'blocked' if task['status'] == 'blocked' else 'unknown'
+            if task.get('reason', '').startswith('model_not_dispatched:'):
+                detail = dict(reason=task['reason'])
         else:
             check()
             verify_source()
@@ -262,7 +264,8 @@ def seal_review(run, claim, config, directory, owner, objective, verify_source):
         check()
         _write(directory / 'package.json', record)
     _write(directory / 'outcome.json', dict(status=status, record_sha256=_digest(record),
-           claim_sha256=owner['claim_sha256'], usage=usage, error_type=detail.get('error_type')))
+           claim_sha256=owner['claim_sha256'], usage=usage, error_type=detail.get('error_type'),
+           **({'reason': detail['reason']} if 'reason' in detail else {})))
     return record
 
 

@@ -420,6 +420,17 @@ def _finish(run,history,index,reason):
     return _finished_view(run)
 
 
+def _unresolved_round(directory, index):
+    """Retain a verified pre-model diagnosis on re-entry; never resume this slot."""
+    result = dict(status='unresolved', round=index)
+    from wqb.model_preflight import verified_preflight
+    inputs = list(directory.glob('stages/ai/ai_checkpoint_runs/*/*/input.json'))
+    proof = verified_preflight(inputs[0]) if len(inputs) == 1 else None
+    if proof:
+        result.update(planning_status='blocked', reason='model_not_dispatched: ' + proof['reason'])
+    return result
+
+
 def advance_incremental(run):
     """One completed feedback extension per call; no replay from an occupied slot."""
     from wqb.scout_review import seal_review
@@ -434,7 +445,7 @@ def advance_incremental(run):
             if outcome.is_file() and _read(outcome).get('status')=='stopped':
                 _verified_stop(run,index)
                 return _finish(run,_history(run,index),index,'model_stop')
-            return dict(status='unresolved',round=index)
+            return _unresolved_round(_directory(run,index),index)
         index+=1
     round_root=_finish_path(run).parent
     if round_root.exists() and any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index)}
@@ -480,7 +491,9 @@ def advance_incremental(run):
         _verified_stop(run,index)
         return _finish(run,history,index,'model_stop')
     if package['status']!='sealed':
-        return dict(status='unresolved',round=index,planning_status=package['status'])
+        result = _unresolved_round(directory,index)
+        result.setdefault('planning_status',package['status'])
+        return result
     status=_execute(run,directory,claim,owner,package,config,history)
     if status!='checked':
         return dict(status='unresolved',round=index)
