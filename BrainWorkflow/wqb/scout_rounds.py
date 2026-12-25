@@ -8,6 +8,7 @@ explicit launch grant and acknowledged second Start enters the group driver.
 from datetime import datetime, timezone
 from pathlib import Path
 import hashlib
+import json
 import os
 import time
 
@@ -115,6 +116,80 @@ def _verify_usage(directory, package):
         raise ValueError('incremental Scout planning usage changed')
 
 
+FEEDBACK_MAX_BYTES = 8192
+HISTORY_EXPRESSION_BYTES = 160
+
+
+def _legacy_feedback(history, index, limit):
+    # Existing sealed v4 rounds keep their exact original wire shape.
+    parent = history['parent']['row']
+    return dict(round=index, fork_limit=limit, parent=dict(expression=parent['expression'],
+        metrics=parent['metrics'], failed=parent['failed']),
+        previous_outcome=history['comparison']['outcome'], previous_reasons=history['comparison']['reasons'],
+        attempts=[dict(expression=row['expression'], metrics=row['metrics']) for row in history['rows']])
+
+
+def _feedback_bytes(value):
+    return len(json.dumps(value, allow_nan=False).encode('utf-8'))
+
+
+def _feedback(history, index, limit):
+    """Bound only model-visible information; full sealed rows remain the authority."""
+    from wqb.seed_policy import REQUIRED_METRICS, _check_names, _finite
+
+    parent = history['parent']['row']
+    comparison = history['comparison']
+    def metrics(row):
+        # Preserve absent/invalid optional quantities as unknown (not zero).
+        source = row['metrics']
+        return {key: source[key] for key in (*REQUIRED_METRICS, 'drawdown', 'margin', 'longCount', 'shortCount')
+                if _finite(source.get(key))}
+
+    attempt_rows = []
+    for row in history['rows']:
+        item = dict(identity=row['expression_hash'], metrics=metrics(row))
+        if row['expression_hash'] == parent['expression_hash']:
+            item['is_parent'] = True  # already present exactly above
+        else:
+            expression = row['expression'].encode('utf-8')
+            if len(expression) <= HISTORY_EXPRESSION_BYTES:
+                item['expression'] = row['expression']
+            else:
+                item['expression_prefix'] = expression[:HISTORY_EXPRESSION_BYTES].decode('utf-8', errors='ignore')
+        attempt_rows.append(item)
+    result = dict(version=1, round=index, fork_limit=limit,
+        parent=dict(identity=parent['expression_hash'], expression=parent['expression'],
+            fields=history['parent']['fields'], metrics=metrics(parent),
+            failed=sorted(_check_names(parent['failed'], 'FAIL')),
+            pending=sorted(_check_names(parent['pending'], 'PENDING'))),
+        previous_outcome=comparison['outcome'], previous_reasons=comparison['reasons'],
+        metric_changes={key: comparison['metric_changes'][key] for key in REQUIRED_METRICS},
+        new_baseline_failures=comparison['new_baseline_failures'],
+        attempts=attempt_rows)
+    if _feedback_bytes(result) > FEEDBACK_MAX_BYTES:
+        # Remove only optional history text, keeping all identities and metrics.
+        # Never truncate the parent expression/field binding or the measured delta.
+        for item in attempt_rows:
+            item.pop('expression', None)
+            item.pop('expression_prefix', None)
+        result['history_expression_text_omitted'] = True
+    return result
+
+
+def _verify_feedback(claim, history, index, limit):
+    feedback = claim['feedback']
+    version = feedback.get('version')
+    if 'version' not in feedback:
+        expected = _legacy_feedback(history, index, limit)
+    elif type(version) is int and version == 1:
+        expected = _feedback(history, index, limit)
+    else:
+        raise ValueError('unknown incremental Scout feedback version')
+    if (claim['feedback_sha256'] != _digest(feedback) or _digest(feedback) != _digest(expected)
+            or _feedback_bytes(feedback) > FEEDBACK_MAX_BYTES):
+        raise ValueError('incremental Scout feedback differs from verified history')
+
+
 def _round_record(run, directory, claim, package, child, location, history):
     from wqb.scout_execution import _node
     _verify_usage(directory, package)
@@ -138,6 +213,7 @@ def _history(run, index, *, readonly=False):
         claim = _read(_safe(directory,'claim.json'))
         package = _read(_safe(directory,'package.json'))
         result = _read(_safe(directory,'results.json'))
+        _verify_feedback(claim, history, number, group['scout_fork_limit'])
         if (claim['history_sha256'] != _digest(history) or claim['parent'] != history['parent']
                 or claim['round'] != number or claim['manifest_sha256'] != group['manifest_sha256']
                 or claim['task_id'] != owner['task_id'] or claim['group_revision'] != start['group_dispatch']['request_revision']
@@ -190,6 +266,7 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False):
             or claim['fork_limit'] != group['scout_fork_limit'] or _safe(directory,'outcome.json').exists() != sealed):
         raise ValueError('incremental Scout owner changed')
     history=_history(run,index)
+    _verify_feedback(claim, history, index, group['scout_fork_limit'])
     if claim['history_sha256'] != _digest(history) or claim['parent'] != history['parent']:
         raise ValueError('incremental Scout parent evidence changed')
     parent=history['parent']['row']
@@ -280,6 +357,7 @@ def _verified_stop(run,index, *, readonly=False):
     outcome=_read(_safe(directory,'outcome.json'));task=read_design_task(directory)
     group,owner,start,config=_authority(run,readonly=readonly)
     _verify_usage(directory,package)
+    _verify_feedback(claim, history, index, group['scout_fork_limit'])
     if (claim['history_sha256']!=_digest(history) or claim['parent']!=history['parent'] or claim['round']!=index
             or claim['manifest_sha256']!=group['manifest_sha256'] or claim['config_sha256']!=_digest(config)
             or claim['group_revision']!=start['group_dispatch']['request_revision']
@@ -376,12 +454,9 @@ def advance_incremental(run):
         planning_seconds=120,execution_seconds=120,simulations=1)
     if limits['resource_queries']<4 or limits['validations']<1:
         return _finish(run,history,index,'resource_budget')
-    feedback=dict(round=index,fork_limit=limit,parent=dict(expression=parent['expression'],metrics=parent['metrics'],failed=parent['failed']),
-        previous_outcome=history['comparison']['outcome'],previous_reasons=history['comparison']['reasons'],
-        attempts=[dict(expression=r['expression'],metrics=r['metrics']) for r in history['rows']])
-    # An oversized measured context is a stop, not an unbounded token budget.
-    import json
-    if len(json.dumps(feedback,allow_nan=False).encode())>8192:
+    feedback = _feedback(history, index, limit)
+    # If essential evidence itself is oversized, stop rather than truncate it.
+    if _feedback_bytes(feedback) > FEEDBACK_MAX_BYTES:
         return _finish(run,history,index,'context_bound')
     check_account_cooldown(_safe(task_for_root(run.parent)[0],'research_groups/account_cooldown'),submission=True)
     directory=_directory(run,index);directory.parent.mkdir(exist_ok=True)

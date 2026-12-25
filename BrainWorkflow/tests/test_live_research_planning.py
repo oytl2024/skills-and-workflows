@@ -291,7 +291,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, policy=None):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, policy=None, large_feedback=False, measure_feedback=False):
         import os, subprocess, time
         started=time.monotonic()
         static=policy=='static'
@@ -324,6 +324,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=1.0 if policy else .3,fitness=.2,turnover=.2,returns=.02),
                 cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=1.1 if policy else .4,fitness=.3,turnover=.2,returns=.03)})
+        if large_feedback:
+            self.assertEqual(lanes,1)
+            self.assertEqual(cap,4)
+            for row in metrics.values():
+                row.update(drawdown=.03,margin=.004,fictional_audit='raw-only-'+'x'*3500)
+            baseline,treatment,name,dataset=expected[runs[0]]
+            metrics[cli.simulation_identity_hash(f'rank(ts_delta({name}, 66))',baseline['settings'])]=dict(
+                sharpe=.5,fitness=.4,turnover=.2,returns=.04,drawdown=.02,
+                margin=.005,fictional_audit='raw-only-'+'y'*3500)
         transport=OfflineResearchTransport(metrics)
         original=transport.request
         errors=[]
@@ -364,12 +373,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             value.authenticated=True
             return value
         model_calls=[]
+        feedback_sizes=[]
         def model_transport(argv,*args):
             if '--output-last-message' not in argv:
                 codex_ai_worker.run_worker(Path(argv[-2]),Path(argv[-1]))
                 return subprocess.CompletedProcess(argv,0,'','')
             self.assertFalse(static,'Frozen planning cannot call a late model')
-            directory=run/'scout_rounds/round-2'
+            round_index=2+len(list((run/'scout_rounds').glob('round-*/checked.json')))
+            directory=run/f'scout_rounds/round-{round_index}'
             claim=json.loads((directory/'claim.json').read_text())
             parent=claim['parent']['row']['expression']
             self.assertIn(parent,argv[-1])
@@ -382,11 +393,38 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 base=call('rank',call('ts_delta',field(name,dataset),literal(22)))
             else:
                 base=call('rank',field(name,dataset)) if parent==baseline['expression'] else call('rank',call('ts_delta',field(name,dataset),literal(22)))
+            if large_feedback:
+                expected_horizon=22 if round_index==2 else 44
+                self.assertEqual(parent,f'rank(ts_delta({name}, {expected_horizon}))')
+                base=call('rank',call('ts_delta',field(name,dataset),literal(expected_horizon)))
+                feedback=claim['feedback']
+                self.assertEqual(feedback['version'],1)
+                self.assertEqual(feedback['parent']['fields'],[[dataset,name,'MATRIX']])
+                self.assertEqual(feedback['parent']['expression'],parent)
+                self.assertEqual(feedback['parent']['metrics']['drawdown'],.03)
+                self.assertEqual(feedback['parent']['failed'],['LOW_FITNESS','LOW_SHARPE'])
+                self.assertEqual(feedback['previous_outcome'],'accepted')
+                self.assertEqual(len(feedback['attempts']),round_index)
+                self.assertEqual([a['identity'] for a in feedback['attempts']],transport.posted)
+                self.assertAlmostEqual(feedback['metric_changes']['fitness']['delta'],.1)
+                self.assertNotIn('raw-only-',argv[-1])
+                self.assertIn(parent,argv[-1])
+                self.assertEqual(claim['parent']['row']['metrics']['fictional_audit'],'raw-only-'+'x'*3500)
+                from wqb.scout_rounds import _history, _legacy_feedback
+                legacy=_legacy_feedback(_history(run,round_index),round_index,depth)
+                feedback_sizes.append(dict(legacy=len(json.dumps(legacy,allow_nan=False).encode()),
+                    compact=len(json.dumps(feedback,allow_nan=False).encode()),
+                    full_parent=len(json.dumps(claim['parent']['row']['metrics'],allow_nan=False).encode()),
+                    prompt=len(argv[-1].encode())))
+            if measure_feedback:
+                from wqb.scout_rounds import _feedback_bytes
+                feedback_sizes.append(dict(feedback=_feedback_bytes(claim['feedback']),prompt=len(argv[-1].encode()),
+                    version=claim['feedback'].get('version')))
             if policy:
                 self.assertEqual(parent,treatment['expression'])
             proposed=dict(summary='Test distinct horizon after measured result.',selection=[],history_selection=[],data_characteristics=[],
                 designs=[dict(design_version=4,hypothesis='Does extending horizon help?',baseline=base,
-                    treatment=call('rank',call('ts_delta',field(name,dataset),literal(44))),repair_recipe={})],
+                    treatment=call('rank',call('ts_delta',field(name,dataset),literal(66 if large_feedback and round_index==3 else 44))),repair_recipe={})],
                 tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
             schema=read_design_task(directory)['brief']['output_schema']
@@ -491,6 +529,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(summary['comparisons']['child']['outcome'],'accepted')
                 self.assertEqual(summary['comparisons']['r']['outcome'],'accepted')
         self.assertFalse(any(path.endswith('/submit') for _,path in transport.calls))
+        if large_feedback:
+            self.assertEqual(len(feedback_sizes),2)
+            self.assertTrue(all(s['legacy']>8192 and s['compact']<s['full_parent'] for s in feedback_sizes))
+            self.assertEqual(summary['adaptive_scout']['forks_completed'],3)
+            self.assertEqual(len(summary['checked_rows']),4)
+            self.assertTrue(all('fictional_audit' in r['metrics'] for r in summary['checked_rows']))
+            print('Fictional compact feedback bytes:',json.dumps(feedback_sizes))
+        if measure_feedback:
+            return feedback_sizes
         if policy:
             baseline,treatment,_,_=expected[runs[0]]
             measured={row['expression_hash']:{key:row['metrics'][key] for key in metrics[row['expression_hash']]}
@@ -509,6 +556,20 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 independent_passes=observed['by_arm'][observed_arm]['independent_passes'],
                 report_receipt=load_task_report(ended['report_path']))
 
+
+    def test_large_raw_metrics_do_not_stop_incremental_scout_before_next_fork(self):
+        self._incremental_normal_driver(cap=4,depth=3,large_feedback=True)
+
+    def test_normal_compact_and_legacy_v4_round_receipts_both_retire(self):
+        from wqb.scout_rounds import _legacy_feedback
+        compact=self._incremental_normal_driver(cap=3,depth=2,measure_feedback=True)
+        with patch('wqb.scout_rounds._feedback',side_effect=_legacy_feedback):
+            legacy=self._incremental_normal_driver(cap=3,depth=2,measure_feedback=True)
+        self.assertEqual(len(compact),1)
+        self.assertEqual(len(legacy),1)
+        self.assertEqual(compact[0]['version'],1)
+        self.assertIsNone(legacy[0]['version'])
+        print('Small fictional measurement wire bytes:',json.dumps(dict(compact=compact,legacy=legacy)))
 
     def test_matched_static_visible_and_mock_masked_production_driver_cost(self):
         """Same fictional initial pair, evaluator, cap and child; compare actual execution receipts."""

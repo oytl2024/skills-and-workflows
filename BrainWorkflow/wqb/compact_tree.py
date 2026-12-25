@@ -201,9 +201,12 @@ def instructions_for(task: dict) -> str:
     if 'scout_fork_limit' not in task['brief']:
         return INSTRUCTIONS
     incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_v4'
+    compact_feedback = incremental and task['brief'].get('objective',{}).get('scout_review',{}).get('version') == 1
     return INSTRUCTIONS.split('Use zero-based design_index.', 1)[0] + (
         'Design only the current fork: one hypothesis and one root pair. Use design_index=0, null parents, '
         'empty baseline/treatment targets, fallback and reverse. No future forks until measured feedback. '
         'The total Scout fork limit is not a tree depth. Keep output concise. '
         + ('Use the measured parent as baseline. If no worthwhile new hypothesis, explicitly return empty designs, selection, history_selection, data_characteristics, tree.roots and tree.nodes; explain why in summary. ' if incremental else '')
+        + ('Feedback metrics not present are unknown. Prior expression_prefix is partial text, never executable; '
+           'use identity for history, and the exact parent expression and field bindings for the baseline. ' if compact_feedback else '')
         + 'Task facts:\n')

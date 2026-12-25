@@ -164,3 +164,43 @@ Scout policies. Legacy global sync remains required for non-task runs.
 The earlier fixed-seed policy/holdout experiment is separate from the
 production driver fixture. No actual held-out data is tested here, and
 neither experiment establishes financial performance or market superiority.
+
+## Bounded result-driven feedback (v4)
+
+A new continuation claim uses a versioned, deterministic feedback projection
+instead of repeating the complete raw metrics object for the parent and every
+attempt. It retains the exact incumbent expression, typed dataset/field
+bindings, identities and observed finite metrics, the prior comparison's
+outcome, reasons and per-metric changes, and incumbent failed/pending check
+names. Unknown optional metrics are not set to zero. Long historical expressions
+are identified by an exact identity and explicitly partial prefix; if necessary
+only historical expression text is omitted. The parent expression and bindings
+are never truncated. The existing 8 KiB bound still stops when essential
+information cannot fit. All original checked rows, metric details, settings,
+source/measurement evidence and reservations remain in the durable history and
+are independently revalidated; compact feedback is not a new source of authority.
+The broker, stop receipt and retirement reconstruction verify the exact
+projection from the full prefix. Existing v4 claims with the old wire format
+remain verifiable.
+
+Offline driver reproduction:
+
+```sh
+python -m unittest tests.test_live_research_planning.LiveResearchPlanningTests.test_large_raw_metrics_do_not_stop_incremental_scout_before_next_fork
+python -m unittest tests.test_live_research_planning.LiveResearchPlanningTests.test_normal_compact_and_legacy_v4_round_receipts_both_retire
+```
+
+In a deliberately bulky fictional case, the original raw feedback exceeds
+8 KiB after the opening pair and stops with just two checked identities.
+The new projection with the same scripted observations completes three
+forks and four unique charged identities, reusing the measured parent
+and retaining the raw detail in the retired checked records. Example
+serialized feedback sizes (legacy projection from the same verified prefix
+versus new wire) are 12,130 → 1,236 and 16,110 → 1,507 bytes, respectively.
+The actual new model prompts sent to the fake subprocess are about 3,810 and
+4,064 bytes. The ordinary two-fork fixture also executes and retires with
+both old and new feedback: example wire 1,427 → 1,131 bytes, actual prompt
+3,796 → 3,717 bytes. Byte sizes can vary slightly with serialized metadata.
+These are local measured JSON/prompt bytes, **not** measured real tokens,
+API cost or improved financial performance. No actual model/market requests
+were made, and no authority or budget was added.
