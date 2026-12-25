@@ -87,6 +87,14 @@ class RetrievalCheckpointWorkerTests(unittest.TestCase):
                 query.assert_not_called()
                 self.assertIn('model_returned_no_plan', result['summary'])
                 self.assertEqual(result['designs'], [])
-                receipt = planning._query_design_task_local(run, 'validate', dict(answer=draft))
+                # This deliberately minimal authenticated-task fixture has no real
+                # knowledge generation. Exercise the empty-plan check after the
+                # generation boundary rather than letting the missing fixture root
+                # mask the intended diagnostic.
+                task['identity']['knowledge_root'] = str(run)
+                with (patch.object(planning, '_validate_generation'),
+                      patch.object(planning, '_resolved_context') as resolve):
+                    receipt = planning._query_design_task_local(run, 'validate', dict(answer=draft))
+                resolve.assert_not_called()
                 self.assertFalse(receipt['valid'])
                 self.assertIn('model_returned_no_plan', receipt['diagnostics'][0]['message'])

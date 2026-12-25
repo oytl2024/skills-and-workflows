@@ -204,3 +204,52 @@ both old and new feedback: example wire 1,427 → 1,131 bytes, actual prompt
 These are local measured JSON/prompt bytes, **not** measured real tokens,
 API cost or improved financial performance. No actual model/market requests
 were made, and no authority or budget was added.
+
+## Exact parent resources before continuation planning
+
+A v4 continuation with version-one feedback identifies the already measured
+baseline's exact dataset/field/type bindings before creating a new expression.
+The model must not spend its single late planning call trying to rediscover
+the parent from a three-field sample. The worker now checks the current
+task-owned broker response for each required parent. A parent already
+returned in the sample costs no extra resource request; a missing parent
+gets one bounded dataset-plus-field-search lookup (up to 12 results).
+Only an exact matching dataset, ID, type and scope qualifies; a same-named
+field from another dataset, type change or conflicting observation does not.
+The resource name filter is not assumed to guarantee an exact match.
+No previous round's resource snapshot is used as new current evidence.
+At the four-query minimum, a single measured parent is targeted directly
+rather than wasting one sample. Multi-field lookups cannot spend the last
+active exploration and final-validation query slots. No field is added to
+a whitelist for novel research: the model retains its ordinary scoped
+lookup tools and final full compiler validation.
+
+Reproduction through the normal production driver using fictional resources:
+
+```sh
+python -m unittest tests.test_live_research_planning.LiveResearchPlanningTests.test_late_parent_outside_sample_is_fetched_and_new_factor_remains_searchable
+python -m unittest tests.test_live_research_planning.LiveResearchPlanningTests.test_late_parent_missing_or_changed_stops_before_model
+python -m unittest tests.test_live_research_planning.LiveResearchPlanningTests.test_legacy_hidden_parent_actually_fails_compiler_after_model_call
+```
+
+The parent is the fourth initial catalogue entry and is outside the
+continuation's three-field sample, which contains a same-name VECTOR field
+from a different dataset. Under the preserved legacy wire path, the worker prompt omits the
+actual typed parent. Even with the new factor correctly retrieved, the
+model draft fails final compilation because the parent was not returned
+for the task scope (one fake model dispatch, no novel simulation).
+With the change, the parent is fetched exactly as MATRIX, and the fake
+model actively queries a new field from a different dataset. The final
+compiler binds both, the measured parent is reused, and three distinct
+charged/checked identities complete through retirement. The late stage
+records 5 logical queries (3 preloads, 1 active lookup, 1 final validation)
+and 4 resource-client dispatches. This extra conditional lookup is intended
+to avoid a failed planning call, not to claim fewer raw requests in every
+case. For a missing or changed parent, the worker fails before dispatching
+an actual model or novel simulation, retains the already measured pair,
+and records the bounded lookup/type diagnostic in the task receipt. An
+occupied unresolved round is never blindly replayed. Any missing model
+usage receipt remains unknown rather than a fabricated zero-token result.
+All source, compilation, owner, ledger, and real budget constraints remain
+unchanged. These fixtures exercise code, not real platform catalogue
+availability, live model costs, or market returns.

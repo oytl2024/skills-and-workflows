@@ -27,3 +27,99 @@ class CompactTreeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 expand_answer({'designs': [dict(baseline=['$', key], treatment=field(), repair_recipe={})]},
                               [['d', 'signal']])
+
+
+class ParentPreloadTests(unittest.TestCase):
+    """Model-facing samples are not field authority; exact current bindings are."""
+
+    scope=dict(instrument_type='EQUITY',region='FICTION',universe='OFFLINE',delay=1)
+
+    def _task(self, parents, cap=12, version=1):
+        return dict(brief=dict(scope=self.scope,plan_depth=1,max_width=1,
+            scout_fork_limit=3,tool_limits=dict(max_queries=cap),
+            objective=dict(scout_review=dict(version=version,parent=dict(fields=parents)))),
+            identity=dict(config=dict(retrieval_review_owner=dict(mode='incremental_v4'))))
+
+    def _rows(self, pair, kind='MATRIX'):
+        dataset,field=pair
+        return dict(dataset=dict(id=dataset),id=field,type=kind)
+
+    def _query(self, rows, log):
+        def query(op,args):
+            log.append((op,deepcopy(args)))
+            if op=='get_operators':
+                return dict(scope=self.scope,items=[dict(name='rank',definition='rank(x)')])
+            filtered=[row for row in rows if (not args.get('dataset_id') or row['dataset']['id']==args['dataset_id'])
+                and (not args.get('search') or args['search'] in row['id'])]
+            return dict(scope=self.scope,items=filtered[:args['limit']],count=len(filtered))
+        return query
+
+    def test_already_returned_parent_needs_no_extra_query(self):
+        from wqb.compact_tree import planning_context
+        log=[]
+        rows=[self._rows(('d','x'))]
+        _,aliases=planning_context(self._task([['d','x','MATRIX']]),self._query(rows,log))
+        self.assertEqual(aliases,[['d','x']])
+        self.assertEqual([op for op,_ in log],['get_datafields','get_operators'])
+
+    def test_minimum_cap_targets_known_parent_and_keeps_exploration_slot(self):
+        from wqb.compact_tree import planning_context
+        log=[]
+        rows=[self._rows(('d2','x'),'VECTOR'),self._rows(('d','x'))]
+        _,aliases=planning_context(self._task([['d','x','MATRIX']],cap=4),self._query(rows,log))
+        self.assertEqual(aliases,[['d','x']])
+        self.assertEqual(log[0],('get_datafields',dict(dataset_id='d',search='x',limit=12)))
+        self.assertEqual(len(log),2)  # one active lookup + validation remain
+
+    def test_missing_parent_at_minimum_cap_does_not_retry_or_start_model(self):
+        from wqb.compact_tree import planning_context
+        log=[]
+        rows=[self._rows(('d','x_alt')),self._rows(('wrong','x'),'VECTOR')]
+        with self.assertRaisesRegex(ValueError,'parent field not returned'):
+            planning_context(self._task([['d','x','MATRIX']],cap=4),self._query(rows,log))
+        self.assertEqual(len(log),2)
+
+    def test_multiple_parent_fields_are_exact_and_bounded(self):
+        from wqb.compact_tree import planning_context
+        log=[]
+        rows=[self._rows(('wrong','x'),'VECTOR'),self._rows(('d','x')),
+              self._rows(('noise','n')),self._rows(('d2','y'),'GROUP')]
+        parents=[['d','x','MATRIX'],['d2','y','GROUP']]
+        _,aliases=planning_context(self._task(parents,cap=5),self._query(rows,log))
+        self.assertIn(['d','x'],aliases)
+        self.assertIn(['d2','y'],aliases)
+        self.assertEqual(log[-1],('get_datafields',dict(dataset_id='d2',search='y',limit=12)))
+        self.assertEqual(len(log),3)
+        log=[]
+        with self.assertRaisesRegex(ValueError,'lookup budget'):
+            planning_context(self._task(parents,cap=4),self._query(rows,log))
+        self.assertEqual(len(log),2)
+
+    def test_scoped_type_conflict_rejected_in_sample_or_focused_response(self):
+        from wqb.compact_tree import planning_context
+        log=[]
+        rows=[self._rows(('d','x'),'VECTOR'),self._rows(('unknown','y'))]
+        with self.assertRaisesRegex(ValueError,'parent field type or scope changed'):
+            planning_context(self._task([['d','x','MATRIX']]),self._query(rows,log))
+        self.assertEqual(len(log),1)
+
+    def test_scope_or_conflicting_parent_observations_fail_before_model(self):
+        from wqb.compact_tree import planning_context
+        parent=self._rows(('d','x'))
+        with self.assertRaisesRegex(ValueError,'scope changed'):
+            planning_context(self._task([['d','x','MATRIX']]),lambda op,args:
+                dict(scope=dict(self.scope,delay=0),items=[parent]))
+        log=[]
+        with self.assertRaisesRegex(ValueError,'conflicting Scout parent field observations'):
+            planning_context(self._task([['d','x','MATRIX']]),
+                self._query([parent,dict(parent,description='conflicting descriptor')],log))
+        self.assertEqual(len(log),1)
+
+    def test_legacy_review_sample_stays_unchanged(self):
+        from wqb.compact_tree import planning_context
+        log=[]
+        rows=[self._rows(('d','x'),'VECTOR')]
+        _,aliases=planning_context(self._task([['d','x','MATRIX']],version=0),self._query(rows,log))
+        self.assertEqual(aliases,[['d','x']])
+        self.assertEqual(log[0],('get_datafields',dict(limit=3)))
+        self.assertEqual(len(log),2)

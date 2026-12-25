@@ -73,7 +73,21 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     data['objective'] = {key: objective[key] for key in ('option_id', 'primary_incentive', 'title',
                                                         'platform_correction', 'scout_review') if key in objective}
     # Target the displayed sample, not the permitted exploration space.
-    focus = task.get('identity', {}).get('config', {}).get('planning_field_focus')
+    config = task.get('identity', {}).get('config', {})
+    focus = config.get('planning_field_focus')
+    feedback = data['objective'].get('scout_review', {})
+    incremental = (config.get('retrieval_review_owner') or {}).get('mode') == 'incremental_v4'
+    parents = {}
+    if incremental and feedback.get('version') == 1:
+        for binding in feedback['parent']['fields']:
+            if (not isinstance(binding, list) or len(binding) != 3
+                    or not all(isinstance(value, str) and value for value in binding)):
+                raise ValueError('invalid verified Scout parent field binding')
+            dataset, field, kind = binding
+            if (dataset, field) in parents and parents[(dataset, field)] != kind:
+                raise ValueError('conflicting verified Scout parent field binding')
+            parents[dataset, field] = kind
+    observed_parents = {}
     fields, cards, operators = [], [], []
     zscore_available = False
     field_scope = operator_page = None
@@ -88,11 +102,34 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             return False
         return True
 
+    def collect_fields(page, *, parent_only=False):
+        for row in page.get('items', []):
+            if not isinstance(row, dict):
+                continue
+            dataset = row.get('dataset')
+            pair = [dataset.get('id') if isinstance(dataset, dict) else None, row.get('id')]
+            if not all(isinstance(key, str) and key for key in pair):
+                continue
+            identity = tuple(pair)
+            if identity in parents:
+                # The feedback only identifies the expected binding; current
+                # task-owned broker evidence must independently return it.
+                if page.get('scope') != brief.get('scope') or row.get('type', 'UNKNOWN') != parents[identity]:
+                    raise ValueError('Scout parent field type or scope changed: ' + '/'.join(pair))
+                if identity in observed_parents and observed_parents[identity] != row:
+                    raise ValueError('conflicting Scout parent field observations: ' + '/'.join(pair))
+                observed_parents[identity] = deepcopy(row)
+            elif parent_only or (focus is not None and pair != focus):
+                continue
+            if pair not in fields:
+                card = [*pair, row.get('type'), str(row.get('description') or '')[:DESCRIPTION_CHARS]]
+                if append_card(cards, card):
+                    fields.append(pair)
+
     # Reserve validation capacity; a small user budget never silently grows.
     available = max(0, brief['tool_limits']['max_queries'] - 1)
     review = 'scout_review' in data['objective']
     if review:
-        incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_v4'
         data['review_budget'] = ('Use remaining scoped lookups only if needed; reserve the final validation.' if incremental
                                  else 'One optional scoped MCP lookup. Reserve the final call for worker validation.')
         # Two small preloads leave room for new economic factors and final validation.
@@ -102,8 +139,20 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         # A focused pair may be absent from the default first page. Ask for the
         # dataset and search term in the same budgeted call; still match exactly.
         field_args.update(dataset_id=focus[0], search=focus[1])
+    # With the minimum four-query review budget, target a single known
+    # parent up front instead of wasting a sample and the only exploration call.
+    if parents and len(parents) == 1 and brief['tool_limits']['max_queries'] <= 4:
+        dataset, field = next(iter(parents))
+        if max(len(dataset), len(field)) > 240:
+            raise ValueError('Scout parent field lookup exceeds bounded filter')
+        field_args = dict(dataset_id=dataset, search=field, limit=FIELD_PAGE)
+    preload_calls = 0
+    attempted_parent_filters = set()
     for op, args in [('get_datafields', field_args), ('get_operators', {'limit': 8 if review else OPERATOR_PAGE}),
                      ('skill', {'path': 'skills/brain-research/references/research-method.md', 'length': SKILL_CHARS})][:available]:
+        preload_calls += 1
+        if op == 'get_datafields' and (args.get('dataset_id'), args.get('search')) in parents:
+            attempted_parent_filters.add((args['dataset_id'], args['search']))
         try:
             page = query(op, args)
         except InterruptedError:
@@ -118,6 +167,8 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             continue
         if op == 'get_datafields':
             field_scope = page.get('scope')
+            collect_fields(page)
+            continue
         elif op == 'get_operators':
             operator_page = page
         for row in page.get('items', []):
@@ -132,16 +183,28 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                             and signature == 'ts_zscore(x, d)' and isinstance(row.get('scope'), list)
                             and 'REGULAR' in row['scope']):
                         zscore_available = True
-            else:
-                dataset = row.get('dataset')
-                pair = [dataset.get('id') if isinstance(dataset, dict) else None, row.get('id')]
-                if not all(isinstance(key, str) and key for key in pair) or pair in fields:
-                    continue
-                if focus is not None and pair != focus:
-                    continue
-                card = [*pair, row.get('type'), str(row.get('description') or '')[:DESCRIPTION_CHARS]]
-                if append_card(cards, card):
-                    fields.append(pair)
+    # Only missing parent bindings need another lookup. Preserve one active
+    # model lookup and the mandatory final validation, even for multi-field parents.
+    missing = sorted(set(parents) - set(observed_parents))
+    if any(identity in attempted_parent_filters for identity in missing):
+        raise ValueError('Scout parent field not returned by bounded scoped lookup')
+    if missing and len(missing) > brief['tool_limits']['max_queries'] - 2 - preload_calls:
+        raise ValueError('insufficient reserved lookup budget for Scout parent fields')
+    for dataset, field in missing:
+        if (dataset, field) in observed_parents:
+            continue
+        if max(len(dataset), len(field)) > 240:
+            raise ValueError('Scout parent field lookup exceeds bounded filter')
+        args = dict(dataset_id=dataset, search=field, limit=FIELD_PAGE)
+        try:
+            page = query('get_datafields', args)
+        except InterruptedError:
+            raise
+        except (ValueError, OSError) as error:
+            raise ValueError('Scout parent field lookup failed: ' + dataset + '/' + field) from error
+        collect_fields(page, parent_only=True)
+        if (dataset, field) not in observed_parents:
+            raise ValueError('Scout parent field not returned by bounded scoped lookup: ' + dataset + '/' + field)
     if zscore_available:
         for index, card in enumerate(cards):
             if card[2] == 'MATRIX':
@@ -171,7 +234,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             data['vector_syntax_only'] = ['vec_avg', ['$', vector]]
             if len(encode().encode('utf-8')) > MAX_BRIEF_BYTES:
                 del data['vector_syntax_only']
-    if focus is not None and not fields:
+    if focus is not None and not fields and not parents:
         raise ValueError('planning_field_focus exact pair not returned by scoped field query; check the field before planning')
     return encode(), fields
 

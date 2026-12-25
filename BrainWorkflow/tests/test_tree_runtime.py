@@ -409,7 +409,7 @@ class TreeRuntimeTests(unittest.TestCase):
             model_calls.append(argv)
             self.assertIn(parent['expression'], argv[-1])
             directory = self.run / 'scout_rounds/round-2'
-            node = field('pulse_field','other' if case=='wrong_dataset' else 'fictional')
+            node = field('pulse_field','other' if case in ('wrong_dataset','wrong_dataset_model') else 'fictional')
             proposed = dict(summary='Evaluate longer signal horizon.', selection=[], history_selection=[], data_characteristics=[],
                 designs=[dict(design_version=4,hypothesis='Test persistence of the impulse.',
                     baseline=call('ts_delta',node,literal(5)), treatment=call('ts_delta',node,literal(22)),repair_recipe={})],
@@ -438,6 +438,8 @@ class TreeRuntimeTests(unittest.TestCase):
         def resource(path):
             if path.startswith('/data-fields?'):
                 rows=[dict(id='pulse_field',dataset=dict(id='other' if case=='wrong_dataset' else 'fictional'),type='MATRIX')]
+                if case=='wrong_dataset_model':
+                    rows.append(dict(id='pulse_field',dataset=dict(id='other'),type='MATRIX'))
                 if new_field:
                     rows.append(dict(id='other_field',dataset=dict(id='fictional'),type='MATRIX'))
                 return dict(results=rows,count=len(rows))
@@ -489,7 +491,9 @@ class TreeRuntimeTests(unittest.TestCase):
                 with patch('wqb.scout_rounds._allowance',return_value=5):
                     result=subject.continue_tree(self.run,config,'2026-10-24T00:00:00Z',enable_live_api=True,source_batch_runner=initial)
         self.assertEqual(len(source_calls),1)
-        self.assertEqual(len(model_calls),0 if case in ('budget','depth1') else 1,result)
+        self.assertEqual(len(model_calls),0 if case in ('budget','depth1','wrong_dataset') else 1,result)
+        if case=='wrong_dataset':
+            self.assertIn('parent field',planning.read_design_task(self.run/'scout_rounds/round-2')['reason'])
         self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks','repairable') or new_field or recover_case or terminal else 0,result)
         if case not in ('ok','exact_cap','deferred_checks','repairable') and not new_field and not recover_case and not terminal:
             self.assertEqual(read_daily_budget(self.run)['task_used'],3 if case in ('unknown','partial') else 2)
@@ -1178,6 +1182,9 @@ class TreeRuntimeTests(unittest.TestCase):
 
     def test_incremental_dataset_identity_mismatch_blocks_post(self):
         self._incremental_case('wrong_dataset')
+
+    def test_incremental_model_cannot_bind_wrong_dataset_when_both_are_returned(self):
+        self._incremental_case('wrong_dataset_model')
 
     def test_incremental_stop_during_model_blocks_post(self):
         self._incremental_case('stop_during_model')

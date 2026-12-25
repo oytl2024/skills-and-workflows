@@ -10,6 +10,32 @@ from tests.test_expression_tools import SCOPE
 from tests.test_expression_planning import design
 
 
+def _fictional_field_page(path, parent_case=None, lanes=1, *, continuation=False):
+    from urllib.parse import urlsplit,parse_qs
+    params={key:values[0] for key,values in parse_qs(urlsplit(path).query).items()}
+    rows=[dict(id='signal',dataset=dict(id='d'),type='MATRIX')]
+    if lanes==2:
+        rows.append(dict(id='other',dataset=dict(id='e'),type='MATRIX'))
+    if parent_case:
+        rows=[dict(id='signal',dataset=dict(id='wrong'),type='VECTOR'),
+              dict(id='noise1',dataset=dict(id='noise'),type='MATRIX'),
+              dict(id='noise2',dataset=dict(id='noise'),type='MATRIX')]+rows+[
+              dict(id='signal_alt',dataset=dict(id='d'),type='MATRIX'),
+              dict(id='novel',dataset=dict(id='new'),type='MATRIX')]
+        if continuation and parent_case=='missing':
+            rows=[row for row in rows if (row['dataset']['id'],row['id'])!=('d','signal')]
+        if continuation and parent_case=='changed':
+            for row in rows:
+                if (row['dataset']['id'],row['id'])==('d','signal'):
+                    row['type']='VECTOR'
+    if params.get('dataset.id'):
+        rows=[row for row in rows if row['dataset']['id']==params['dataset.id']]
+    if params.get('search'):
+        rows=[row for row in rows if params['search'] in row['id']]
+    offset=int(params.get('offset',0));limit=int(params.get('limit',50))
+    return dict(results=rows[offset:offset+limit],count=len(rows))
+
+
 class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_start_seals_only_first_fork_and_retains_total_depth(self):
         from copy import deepcopy
@@ -92,7 +118,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             spawn.assert_not_called()
             self.assertEqual(read_group(Path(group['group_dir']))['desired_state'], 'paused')
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, static=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, static=False, parent_case=None):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -126,12 +152,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
             answer['tree']['nodes'].append(dict(node_id='child',parent_id='r',parent_arm_id='treatment',
                 design_index=1,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={}))
         client = Mock()
-        fields=[dict(id='signal',dataset=dict(id='d'),type='MATRIX')]
-        if lanes==2:
-            fields.append(dict(id='other',dataset=dict(id='e'),type='MATRIX'))
         def resources(path):
             if path.startswith('/data-fields?'):
-                return dict(results=fields,count=len(fields))
+                return _fictional_field_page(path,parent_case,lanes)
             if path=='/operators':
                 return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]
             self.fail('unexpected fictional resource '+path)
@@ -241,14 +264,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Scout launch|pause_after_seal'):
                 load_start_config(host.paths)
 
-    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, static=False):
+    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, static=False, parent_case=None):
         from types import SimpleNamespace
         from wqb import console_start, research_group_driver as driver
         from wqb.research_group import read_group, resume_group
         from wqb.research_task_console import start_task
         from wqb.research_tasks import read_task
         from wqb.orchestrator import OrchestratorPaths
-        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,static=static)
+        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,static=static,parent_case=parent_case)
         path=Path(group['group_dir'])
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
         frozen=console_start.read_start_request(scoped.runs_root)
@@ -291,7 +314,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, policy=None, large_feedback=False, measure_feedback=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, policy=None, large_feedback=False, measure_feedback=False, parent_case=None):
         import os, subprocess, time
         started=time.monotonic()
         static=policy=='static'
@@ -309,7 +332,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import wire_answer
         from tests.test_preplanned_research_acceptance import OfflineResearchTransport
-        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,static=static)
+        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,static=static,parent_case=parent_case)
         runs=[scoped.runs_root/lane['run_id'] for lane in group['lanes']]
         metrics={}
         expected={}
@@ -319,7 +342,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             baseline,treatment=(node['expected'][key] for key in ('baseline','treatment'))
             period=baseline['period']
             name,dataset=('signal','d') if index==0 else ('other','e')
-            child_expression=f'rank(ts_delta({name}, 44))'
+            child_expression=(f'rank(add(ts_delta({name}, 22), novel))' if parent_case else f'rank(ts_delta({name}, 44))')
             expected[member]=(baseline,treatment,name,dataset)
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=1.0 if policy else .3,fitness=.2,turnover=.2,returns=.02),
@@ -337,6 +360,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         original=transport.request
         errors=[]
         fake_http=[]
+        field_paths=[]
         unknown_posts=[]
         def request(method,url,**kwargs):
             path=urlsplit(url).path
@@ -347,14 +371,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     return response
                 if path=='/data-fields' and method=='GET':
                     response=requests.Response();response.status_code=200
-                    fields=[dict(id='signal',dataset=dict(id='d'),type='MATRIX')]
-                    if lanes==2:
-                        fields.append(dict(id='other',dataset=dict(id='e'),type='MATRIX'))
-                    response._content=json.dumps(dict(results=fields,count=len(fields))).encode()
+                    field_paths.append(url)
+                    response._content=json.dumps(_fictional_field_page(url,parent_case,lanes,continuation=True)).encode()
                     return response
                 if path=='/operators' and method=='GET':
                     response=requests.Response();response.status_code=200
-                    response._content=json.dumps([dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]).encode()
+                    response._content=json.dumps([dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]+([dict(name='add',definition='add(x,y)')] if parent_case else [])).encode()
                     return response
                 if path.startswith('/alphas/') and method=='GET' and not path.endswith('/check'):
                     details=transport.details[path.split('/')[2]]
@@ -428,6 +450,18 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
             schema=read_design_task(directory)['brief']['output_schema']
+            if parent_case:
+                self.assertIn(parent_case,('hidden','legacy_hidden'),'Missing or changed parent must not start a model')
+                facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
+                if parent_case=='hidden':
+                    self.assertIn(['d','signal','MATRIX',''],facts['fields'])
+                else:
+                    self.assertNotIn(['d','signal','MATRIX',''],facts['fields'])
+                from wqb.retrieval_research_planning import query_design_task
+                page=query_design_task(directory,'get_datafields',dict(dataset_id='new',search='novel',limit=1),origin='mcp')
+                self.assertEqual([(row['dataset']['id'],row['id']) for row in page['items']],[('new','novel')])
+                proposed['designs'][0]['treatment']=call('rank',call('add',
+                    call('ts_delta',field(name,dataset),literal(22)),field('novel','new')))
             if stop_during_model:
                 self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
             Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire_answer(schema,proposed)))
@@ -442,6 +476,28 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 worker=json.loads((run/'runtime/group_worker.json').read_text())
                 cfg=json.loads((Path(worker['evidence_dir'])/'config.json').read_text())['config']
                 result=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
+                if parent_case=='legacy_hidden':
+                    self.assertNotEqual(result.get('status'),'completed')
+                    self.assertEqual(len(transport.posted),2)
+                    self.assertEqual(len(model_calls),1)
+                    self.assertEqual(read_daily_budget(run)['task_used'],2)
+                    receipt=read_design_task(run/'scout_rounds/round-2')
+                    self.assertIn('field was not returned',receipt.get('reason',''))
+                    self.assertFalse((run/'scout_rounds/round-2/checked.json').exists())
+                    return
+                if parent_case in ('missing','changed'):
+                    self.assertNotEqual(result.get('status'),'completed')
+                    self.assertEqual(len(transport.posted),2)
+                    self.assertEqual(len(model_calls),0)
+                    self.assertEqual(read_daily_budget(run)['task_used'],2)
+                    task_receipt=read_design_task(run/'scout_rounds/round-2')
+                    self.assertIn('parent field',task_receipt.get('reason',''))
+                    self.assertFalse((run/'scout_rounds/round-2/checked.json').exists())
+                    again=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
+                    self.assertNotEqual(again.get('status'),'completed')
+                    self.assertEqual(len(model_calls),0)
+                    self.assertEqual(len(transport.posted),2)
+                    return
                 if stop_during_model:
                     from wqb.research_task_console import start_task
                     self.assertNotEqual(result.get('status'),'completed')
@@ -536,6 +592,24 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(len(summary['checked_rows']),4)
             self.assertTrue(all('fictional_audit' in r['metrics'] for r in summary['checked_rows']))
             print('Fictional compact feedback bytes:',json.dumps(feedback_sizes))
+        if parent_case=='hidden':
+            # The report distinguishes logical queries from broker client dispatches.
+            late=[row for row in metadata['planning_tool_usage'] if 'scout_rounds' in row['path']]
+            self.assertEqual(len(late),1)
+            self.assertEqual(late[0]['recorded_queries'],5)
+            self.assertEqual(late[0]['resource_usage']['client_dispatches'],4)
+            self.assertEqual(late[0]['charged_queries_by_origin']['worker_preload'],
+                             {'get_datafields':2,'get_operators':1})
+            self.assertEqual(late[0]['charged_queries_by_origin']['mcp'],{'get_datafields':1})
+            self.assertEqual(late[0]['charged_queries_by_origin']['worker_final_validation'],{'validate':1})
+            from urllib.parse import parse_qs
+            filters=[parse_qs(urlsplit(url).query) for url in field_paths]
+            self.assertEqual(len(filters),3)
+            self.assertEqual(filters[0]['limit'],['3'])
+            self.assertEqual(filters[1]['dataset.id'],['d'])
+            self.assertEqual(filters[1]['search'],['signal'])
+            self.assertEqual(filters[2]['dataset.id'],['new'])
+            print('Fictional parent lookup paths:',json.dumps(filters))
         if measure_feedback:
             return feedback_sizes
         if policy:
@@ -556,6 +630,19 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 independent_passes=observed['by_arm'][observed_arm]['independent_passes'],
                 report_receipt=load_task_report(ended['report_path']))
 
+
+    def test_late_parent_outside_sample_is_fetched_and_new_factor_remains_searchable(self):
+        self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden')
+
+    def test_legacy_hidden_parent_actually_fails_compiler_after_model_call(self):
+        from wqb.scout_rounds import _legacy_feedback
+        with patch('wqb.scout_rounds._feedback',side_effect=_legacy_feedback):
+            self._incremental_normal_driver(cap=3,depth=2,parent_case='legacy_hidden')
+
+    def test_late_parent_missing_or_changed_stops_before_model(self):
+        for case in ('missing','changed'):
+            with self.subTest(case=case):
+                self._incremental_normal_driver(cap=3,depth=2,parent_case=case)
 
     def test_large_raw_metrics_do_not_stop_incremental_scout_before_next_fork(self):
         self._incremental_normal_driver(cap=4,depth=3,large_feedback=True)
