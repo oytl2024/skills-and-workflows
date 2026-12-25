@@ -189,3 +189,28 @@ number of measured forks, stop reason, and independent confirmation as untested.
 Cumulative results and Seed are now wired; adaptive Repair context and terminal
 retirement proof are not yet complete, so the production v4 worker admission
 guard remains disabled.
+
+### Adaptive Repair (still preview)
+
+The deterministic Repair provider now resolves the final Scout incumbent back
+to the accepted round's sealed resource and recipe package. It independently
+checks the actual selected data/operator capture, recompiles the pair and
+rebuilds the finite policy using the original Start's supplied policy. The
+persisted Repair evidence digest binds the initial manifest, immutable finish
+and accepted round package. If the initial arm remains the incumbent, only
+its original frozen policy is used, also bound to the finish. No rejected
+round or stale initial field context supplies a later child's Repair rules.
+
+A new-field synthetic child proceeds through the real Seed, deterministic
+Repair scheduler, runtime and grouped HTTP client against fake platform
+transport. The planned literal change preserves both core fields. A supplied
+empty policy and no recipe produces an explicit finite stop and zero new
+simulations. On v4, Repair also requires the returned Alpha to match the
+sealed expression and settings and to provide an actual matching measurement
+window; a parent period copied onto a variant is not evidence of measurement.
+A changed cached checked window cannot be replayed. Unknown or incomplete
+measurement remains unresolved without a second POST.
+
+This does not yet release the production guard: legal deferred-check recovery
+must be connected to the immutable Scout import and Seed, and terminal
+retirement must preserve the complete adaptive and Repair evidence.

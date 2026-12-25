@@ -299,7 +299,7 @@ class TreeRuntimeTests(unittest.TestCase):
               patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules())):
             return advance_post_schedule_stage(self.run, 'scout_seed')
 
-    def _task_lane(self, cap=8, sibling=False, version=1, fork_limit=2):
+    def _task_lane(self, cap=8, sibling=False, version=1, fork_limit=2, adaptive_repair=False):
         from wqb.research_tasks import create_task, update_task
         from wqb.research_group import create_group, resume_group
         from wqb.daily_simulation_budget import ensure_daily_policy
@@ -322,7 +322,7 @@ class TreeRuntimeTests(unittest.TestCase):
             return runs / 'lane'
 
         self.fixture = ResearchTreeTests()
-        self.fixture.setUp(make_lane)
+        self.fixture.setUp(make_lane, policy_update=dict(deterministic_repair=True, expression_tool_version=1, technical_exploration_version=1) if adaptive_repair else None)
         self.addCleanup(self.fixture.doCleanups)
         self.run = lane = self.fixture.run
         group = self.group
@@ -353,7 +353,8 @@ class TreeRuntimeTests(unittest.TestCase):
                 ai_executor='codex', retrieval_max_queries=4 if version >= 2 else 2,
                 expression_tool_version=1, live_mcp_version=1, direct_knowledge_version=1,
                 independent_tasks_version=1, neutralization='NONE',
-                **({'plan_depth':fork_limit, 'pause_after_seal':True} if version == 4 else {}))))
+                **({'plan_depth':fork_limit, 'pause_after_seal':True} if version == 4 else {}),
+                **({'repair_search_policy':dict(rules=[])} if adaptive_repair else {}))))
         return lane.parent / 'scout_review_claim.json'
 
     def _incremental_case(self,case='ok'):
@@ -365,12 +366,13 @@ class TreeRuntimeTests(unittest.TestCase):
         from wqb.research_group import reserve_payloads, record_payload_outcome
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import wire_answer
-        self._task_lane(version=4, cap=2 if case=='budget' else 3 if case=='exact_cap' else 5, fork_limit=1 if case=='depth1' else 2)
+        new_field=case in ('new_field_repair','new_field_no_rule','new_field_bad_window','new_field_bad_identity')
+        self._task_lane(version=4, adaptive_repair=new_field, cap=2 if case=='budget' else 3 if case=='exact_cap' else 5, fork_limit=1 if case=='depth1' else 2)
         from wqb.console_start import read_start_request
         config = read_start_request(self.run.parent)['preplanned_config']
         scope = {key:self.fixture.scope[key] for key in ('region','delay','universe')}
         deferred=['SELF_CORRELATION'] if case=='deferred_checks' else []
-        repairable=['CONCENTRATED_WEIGHT'] if case=='repairable' else []
+        repairable=['CONCENTRATED_WEIGHT'] if case=='repairable' or new_field else []
         parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=repairable, pending=deferred, measurement_scope=scope)
         source_calls, model_calls, posts = [], [], []
         def initial(config, metadata):
@@ -395,6 +397,11 @@ class TreeRuntimeTests(unittest.TestCase):
                     baseline=call('ts_delta',node,literal(5)), treatment=call('ts_delta',node,literal(22)),repair_recipe={})],
                 tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
+            if new_field:
+                proposed['designs'][0]['treatment']=call('add',call('ts_delta',node,literal(5)),field('other_field','fictional'))
+                if case!='new_field_no_rule':
+                    proposed['designs'][0]['repair_recipe']=dict(rules=[dict(edit='parameter',
+                        path=['args',0,'args',1],grid=[22],target_metric='fitness',target_direction='increase')])
             if case=='bad_parent':
                 proposed['designs'][0]['baseline']=node
             if case=='stop_plan':
@@ -412,9 +419,12 @@ class TreeRuntimeTests(unittest.TestCase):
         resources = Mock()
         def resource(path):
             if path.startswith('/data-fields?'):
-                return dict(results=[dict(id='pulse_field',dataset=dict(id='other' if case=='wrong_dataset' else 'fictional'),type='MATRIX')],count=1)
+                rows=[dict(id='pulse_field',dataset=dict(id='other' if case=='wrong_dataset' else 'fictional'),type='MATRIX')]
+                if new_field:
+                    rows.append(dict(id='other_field',dataset=dict(id='fictional'),type='MATRIX'))
+                return dict(results=rows,count=len(rows))
             if path == '/operators':
-                return [dict(name='ts_delta',definition='ts_delta(x,d)')]
+                return [dict(name='ts_delta',definition='ts_delta(x,d)')]+([dict(name='add',definition='add(x,y)')] if new_field else [])
             self.fail('unexpected resource '+path)
         resources.get_json.side_effect=resource
         client=WQBClient();client.authenticated=True
@@ -448,8 +458,8 @@ class TreeRuntimeTests(unittest.TestCase):
                     result=subject.continue_tree(self.run,config,'2026-10-24T00:00:00Z',enable_live_api=True,source_batch_runner=initial)
         self.assertEqual(len(source_calls),1)
         self.assertEqual(len(model_calls),0 if case in ('budget','depth1') else 1,result)
-        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks','repairable') else 0,result)
-        if case not in ('ok','exact_cap','deferred_checks','repairable'):
+        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks','repairable') or new_field else 0,result)
+        if case not in ('ok','exact_cap','deferred_checks','repairable') and not new_field:
             self.assertEqual(read_daily_budget(self.run)['task_used'],3 if case in ('unknown','partial') else 2)
             if case=='stop_during_model':
                 self.assertEqual(result['next_action'],'runtime-paused')
@@ -466,7 +476,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 self.assertFalse((self.run/'all_alphas.jsonl').exists())
             return
         self.assertIsInstance(posts[0],dict)
-        self.assertEqual(posts[0]['regular'],'ts_delta(pulse_field, 22)')
+        self.assertEqual(posts[0]['regular'],'add(ts_delta(pulse_field, 5), other_field)' if new_field else 'ts_delta(pulse_field, 22)')
         self.assertEqual(read_daily_budget(self.run)['task_used'],3)
         self.assertEqual(result['adaptive_scout']['status'],'finished')
         self.assertEqual(len(result['adaptive_scout']['rows']),3)
@@ -499,6 +509,26 @@ class TreeRuntimeTests(unittest.TestCase):
             selected=prepare_seed_selection(self.run,research_outcome(self.run)['rows'])
             self.assertEqual([r['alpha_id'] for r in selected['seed_rows']],[] if deferred else ['child-alpha'])
         self.assertEqual(tree_path.read_bytes(),tree_before)
+        if new_field:
+            from wqb.repair_search import prepare_persisted_search,verify_persisted_search
+            from wqb.retrieval_research_planning import TASK_PATH
+            measured=dict(selected['seed_rows'][0])
+            plan=prepare_persisted_search(self.run,measured,[],1)
+            self.assertEqual(verify_persisted_search(self.run,plan),plan)
+            if case!='new_field_no_rule':
+                self.assertEqual([r['expression'] for r in plan['variants']],['add(ts_delta(pulse_field, 22), other_field)'])
+            else:
+                self.assertEqual(plan['variants'],[])
+                self.assertEqual(plan['stop_reason'],'search_space_exhausted')
+            # Task evidence is bound to the sealed package, not an editable recipe.
+            task_path=self.run/'scout_rounds/round-2'/TASK_PATH
+            task_raw=task_path.read_bytes()
+            task=json.loads(task_raw)
+            task['result']['repair_search_policy']['resources']['field_rows'][0]['field_type']='VECTOR'
+            task_path.write_text(json.dumps(task))
+            with self.assertRaises(ValueError):
+                verify_persisted_search(self.run,plan)
+            task_path.write_bytes(task_raw)
         if not deferred:
             with (patch('wqb.research_seed_stage.preplanned_research_enabled',return_value=True),
                   patch('wqb.research_seed_stage.load_run_benchmark_rules',return_value=default_benchmark_rules()),
@@ -536,6 +566,74 @@ class TreeRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             subject.verify_tree_results(self.run)
         usage_path.write_bytes(usage_original)
+        if new_field:
+            from wqb.repair_runtime import RepairRuntimeExecutor
+            repair_client=WQBClient()
+            repair_client.authenticated=True
+            repair_posts=[]
+            def repair_dispatch(method,url,**kw):
+                if method=='POST':
+                    repair_posts.append(kw['json'])
+                    return Mock(status_code=201,headers={'Location':'https://api.worldquantbrain.com/simulations/repair'})
+                response=Mock(status_code=200,headers={})
+                if '/simulations/' in url:
+                    response.json.return_value=dict(status='COMPLETE',alpha='repair-alpha')
+                else:
+                    response.json.return_value=dict(id='repair-alpha',regular=dict(code='foreign_field' if case=='new_field_bad_identity' else repair_posts[0]['regular']),
+                        settings=repair_posts[0]['settings'], **{'is':{'startDate':self.fixture.period['start']}})
+                return response
+            repair_summary=Mock(alpha_id='repair-alpha',hard_pass=True,pending=[],failed=[],warnings=[],
+                metrics=dict(sharpe=1.6,fitness=1.4,turnover=.2,returns=.17,startDate=self.fixture.period['start'],endDate=self.fixture.period['end']))
+            if case=='new_field_bad_window':
+                repair_summary.metrics.pop('endDate')
+            with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+                  patch('wqb.research_seed_stage.preplanned_research_enabled',return_value=True),
+                  patch('wqb.research_seed_stage.load_run_benchmark_rules',return_value=default_benchmark_rules()),
+                  patch('wqb.benchmark.load_run_benchmark_rules',return_value=default_benchmark_rules()),
+                  patch('wqb.cli.require_readiness_gate'),
+                  patch('wqb.cli.build_client',return_value=repair_client),
+                  patch.object(repair_client,'authenticate'),patch.object(repair_client,'_dispatch',side_effect=repair_dispatch),
+                  patch('wqb.cli.fetch_check_summary',return_value=repair_summary)):
+                result_stage=advance_post_schedule_stage(self.run,'repair',repair_executor=RepairRuntimeExecutor(config,enable_live_api=True),
+                    repair_max_simulations=1)
+                if case in ('new_field_bad_window','new_field_bad_identity'):
+                    self.assertEqual(result_stage['status'],'paused',result_stage)
+                    self.assertEqual(len(repair_posts),1)
+                    self.assertEqual(len(subject.checked_research_rows(self.run)),3)
+                    self.assertEqual(read_daily_budget(self.run)['task_used'],4)
+                    # The submitted child remains recoverable by ID, not resubmitted.
+                    result_stage=advance_post_schedule_stage(self.run,'repair',repair_executor=RepairRuntimeExecutor(config,enable_live_api=True),
+                        repair_max_simulations=1)
+                    self.assertEqual(result_stage['status'],'paused',result_stage)
+                    self.assertEqual(len(repair_posts),1)
+                    return
+                self.assertEqual(result_stage['status'],'completed',result_stage)
+            repair_receipt=json.loads((self.run/'stages/repair/repair_execution.json').read_text())
+            self.assertEqual(len(repair_receipt['attempts']),1)
+            attempt=repair_receipt['attempts'][0]
+            if case!='new_field_no_rule':
+                self.assertEqual(len(repair_posts),1,result_stage)
+                self.assertEqual(attempt['experiment_trace']['outcome'],'accepted',attempt['experiment_trace'])
+                self.assertEqual(attempt['children'][0]['alpha_id'],'repair-alpha')
+                self.assertEqual(read_daily_budget(self.run)['task_used'],4)
+                self.assertEqual(len(subject.checked_research_rows(self.run)),4)
+                from wqb.repair_runtime import RepairRecoveryPending
+                cache,=list((self.run/'stages/repair/parents').glob('**/all_alphas.jsonl'))
+                cached=json.loads(cache.read_text())
+                cached['metrics'].pop('endDate')
+                cache.write_text(json.dumps(cached)+'\n')
+                with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+                      patch('wqb.cli.require_readiness_gate'),patch('wqb.cli.build_client',return_value=repair_client),
+                      patch.object(repair_client,'_dispatch',side_effect=repair_dispatch)):
+                    with self.assertRaises(RepairRecoveryPending):
+                        RepairRuntimeExecutor(config,enable_live_api=True)(self.run,measured,
+                            [{'repair_plan':attempt['plan']}],1)
+                self.assertEqual(len(repair_posts),1)
+            else:
+                self.assertEqual(repair_posts,[])
+                self.assertEqual(attempt['max_simulations'],0)
+                self.assertEqual(read_daily_budget(self.run)['task_used'],3)
+            return
         # A Stop changes current authority, not the already verified evidence.
         from wqb.research_group import stop_group,read_group
         group=Path(self.group['group_dir'])
@@ -568,6 +666,18 @@ class TreeRuntimeTests(unittest.TestCase):
 
     def test_incremental_repairable_incumbent_reaches_seed(self):
         self._incremental_case('repairable')
+
+    def test_incremental_new_field_repair_uses_sealed_child_context(self):
+        self._incremental_case('new_field_repair')
+
+    def test_incremental_new_field_without_rule_stops_finitely(self):
+        self._incremental_case('new_field_no_rule')
+
+    def test_incremental_repair_missing_measured_window_cannot_publish(self):
+        self._incremental_case('new_field_bad_window')
+
+    def test_incremental_repair_foreign_alpha_cannot_publish(self):
+        self._incremental_case('new_field_bad_identity')
 
     def test_incremental_unknown_child_never_replays(self):
         self._incremental_case('unknown')

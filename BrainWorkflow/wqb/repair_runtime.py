@@ -182,6 +182,21 @@ def _planned_variants(parent: dict[str, Any], actions: list[dict[str, Any]], max
     return rows
 
 
+
+def _adaptive_observation(root, parent, variant, row):
+    """Rebuild the actual measured context, including when reusing a checked journal."""
+    from wqb.research_seed_stage import normalize_measured_row
+    keys = ('expression','settings','expression_hash','parent_alpha_id','parent_expression_hash')
+    if (row.get('status') != 'CHECKED' or not row.get('alpha_id')
+            or any(row.get(key) != variant.get(key) for key in keys)):
+        raise RepairRecoveryPending('Repair checked Alpha does not match the sealed variant')
+    observed = normalize_measured_row({key:value for key,value in row.items()
+        if key not in ('test_period','measurement_period','measurement_scope')}, Path(root).name)
+    if (observed.get('test_period') is None or observed['test_period'] != parent.get('test_period')
+            or observed.get('measurement_scope') != parent.get('measurement_scope')):
+        raise RepairRecoveryPending('Repair actual measurement window differs from the selected parent or is missing')
+    return observed
+
 class RepairRuntimeExecutor:
     supports_durable_recovery = True
     supports_plan_preparation = True
@@ -317,8 +332,21 @@ class RepairRuntimeExecutor:
             record_unknown(subrun, parent['alpha_id'], parent['expression_hash'])
             raise RepairResultUnknown(str(subrun))
         client = cli.build_client({**self.config, 'max_retries': 0, 'request_timeout_seconds': 20})
+        from wqb.research_group import group_for_run
+        group = group_for_run(Path(root))
+        adaptive = bool(group and group.get('scout_review_version') == 4)
+        if adaptive:
+            # A later measured arm must satisfy the same identity/window contract
+            # as Scout. Never rely on the inherited parent period alone.
+            client.measurement_window_required = True
         checked = {row.get("expression_hash"): row for row in recorder.read_jsonl("all_alphas.jsonl")
                    if not _checks_need_recovery(row)}
+        if adaptive:
+            for variant in variants:
+                if variant['expression_hash'] in checked:
+                    row = checked[variant['expression_hash']]
+                    if _adaptive_observation(root,parent,variant,row) != row:
+                        raise RepairRecoveryPending('Repair stored measurement context changed')
         pending_variant = next((row for row in variants if row['expression_hash'] not in checked), None)
         if pending_variant is None:
             return [checked[row['expression_hash']] for row in variants]
@@ -417,6 +445,8 @@ class RepairRuntimeExecutor:
                    "metrics": summary.metrics, "failed": [item.name for item in summary.failed],
                    "pending": [item.name for item in summary.pending],
                    "warnings": [item.name for item in summary.warnings]}
+            if adaptive:
+                row = _adaptive_observation(root,parent,variant,row)
             if _checks_need_recovery(row):
                 from wqb.runtime_control import _read, _write
                 check_path = subrun / 'pending_checks' / (_digest([identity, alpha_id]) + '.json')

@@ -25,7 +25,7 @@ class ResearchTreeTests(unittest.TestCase):
         self.assertEqual(subject._platform_alternative(node, routes, [{**row, 'platform_validation': 'scope'}])['selected_node_ids'], [])
         self.assertIsNone(subject._platform_alternative(node, routes, [{**row, 'status': 'unknown'}]))
 
-    def setUp(self, make_lane=None):
+    def setUp(self, make_lane=None, policy_update=None):
         """Input: TestCase. Output: None; compile sourced pairs in an isolated owning Start."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -48,6 +48,9 @@ class ResearchTreeTests(unittest.TestCase):
             selected_scope=self.scope, start_snapshot=dict(selected_scope=self.scope,
                 research_policy=dict(exploration_scout=True, paired_scout=True,
                                      exploration_policy_version=1)))
+        self.manifest['start_snapshot']['research_policy'].update(policy_update or {})
+        if (policy_update or {}).get('expression_tool_version') == 1:
+            self.compiler_resources.update(expression_tool_version=1, technical_exploration_version=1)
         _write(self.run / 'run_manifest.json', self.manifest)
         # The real resource-only IO producer must run BEFORE any compiler result.
         cert = eligibility.certify_exploration_resources(
@@ -67,12 +70,24 @@ class ResearchTreeTests(unittest.TestCase):
             raw['feature_plan'] = deepcopy(features[a])
             raw['experiment_plan']['baseline'] = deepcopy(features[a])
             raw['experiment_plan']['treatments'][0]['feature'] = deepcopy(features[b])
-            normalized = validate_hypothesis_design(dict(summary='Offline tree.', designs=[raw]),
-                self.compiler_resources['evidence_pack'], SemanticPolicy())['designs'][0]
+            if (policy_update or {}).get('expression_tool_version') == 1:
+                from tests.test_expression_tools import call,field,literal
+                from wqb.expression_planning import normalize_design
+                def ast_for(index):
+                    node=field('pulse_field','fictional')
+                    return node if index==0 else call('ts_delta',node,literal((5,22,122,252)[index-1]))
+                normalized=normalize_design(dict(design_version=4,hypothesis='Offline tree '+name,
+                    baseline=ast_for(a),treatment=ast_for(b),repair_recipe={}))
+            else:
+                normalized = validate_hypothesis_design(dict(summary='Offline tree.', designs=[raw]),
+                    self.compiler_resources['evidence_pack'], SemanticPolicy())['designs'][0]
             self.receipts[name] = eligibility.validate_exploration(
                 normalized, self.compiler_resources, self.scope)
         snapshot = eligibility.build_exploration_snapshot(list(self.receipts.values()),
             resource_certificates=[cert] * len(self.receipts))
+        if (policy_update or {}).get('expression_tool_version') == 1:
+            from wqb.preplanned_start import _repair_policy
+            snapshot['repair_search_policy']=_repair_policy(self.compiler_resources,dict(rules=[]))
         snapshot['measurement_period'] = self.period
         snapshot['tree_comparison_policy'] = dict(schema_version=1, edit='feature',
             target_metric='fitness', target_direction='increase', turnover_max=.4)

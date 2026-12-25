@@ -1040,6 +1040,75 @@ def _tested_without_improvement(parent: dict, history: list, candidates: list) -
     return True
 
 
+def _adaptive_policy(run, snapshot, manifest_digest):
+    """Return the final measured Scout incumbent's finite, sealed Repair context.
+
+    Initial-branch incumbents keep the original policy, but still bind the
+    adaptive finish. Later incumbents use the exact accepted round package,
+    never today's catalogue or a rejected round's recipe.
+    """
+    from wqb.tree_runtime import verify_adaptive_import
+    from wqb.scout_rounds import _directory, _finish_path, _authority
+    from wqb.research_group import _digest as group_digest, _read
+    from wqb.semantic_compilation import _safe
+    from wqb.retrieval_research_planning import read_design_task
+    from wqb.live_research_resources import verify_resources
+    from wqb.exploration_eligibility import validate_exploration
+    from wqb.preplanned_start import _repair_policy
+    from wqb.expression_repair import validate_proposed_wrappers
+
+    _, view = verify_adaptive_import(run, require_publication=False)
+    _, _, _, config = _authority(run, readonly=True)
+    incumbent = view['incumbent']
+    context_digest = dict(manifest_sha256=manifest_digest,
+        finish_sha256=hashlib.sha256(_finish_path(run).read_bytes()).hexdigest(),
+        incumbent_identity=incumbent['expression_hash'])
+    if any(row['expression_hash']==incumbent['expression_hash'] for row in view['rows'][:2]):
+        return None, _digest(context_digest)
+    for index, result_hash in enumerate(view['rounds'], 2):
+        directory = _directory(run,index)
+        record = _read(_safe(directory,'results.json'))
+        if group_digest(record) != result_hash:
+            raise ValueError('adaptive Repair round evidence changed')
+        if record['child']['row'] != incumbent:
+            continue
+        package = _read(_safe(directory,'package.json'))
+        task = read_design_task(directory)
+        output = task['result']
+        if (record['comparison']['outcome'] != 'accepted' or group_digest(package) != record['package_sha256']
+                or task['state_sha256'] != package['task_sha256'] or task['status'] != 'completed'):
+            raise ValueError('adaptive Repair accepted package changed')
+        resources = output['resources']
+        scope = snapshot['selected_scope']
+        policy_flags = snapshot['research_policy']
+        if (policy_flags.get('expression_tool_version') != 1
+                or resources.get('expression_tool_version') != 1
+                or resources.get('technical_exploration_version',0) != policy_flags.get('technical_exploration_version',0)
+                or task['identity']['scope'] != scope or resources['settings'] != incumbent['settings']
+                or task['identity']['config'].get('repair_search_policy') != config.get('repair_search_policy')):
+            raise ValueError('adaptive Repair resource scope or original policy changed')
+        # The completed task carries the source bytes selected by the real broker.
+        # Recompile both arms to prove the finite recipe uses that same context.
+        verify_resources(resources, scope)
+        design, = output['answer']['designs']
+        if resources.get('expression_repair_recipes') != [design['repair_recipe']]:
+            raise ValueError('adaptive Repair recipe differs from selected design')
+        compiled = validate_exploration(design,resources,scope)['compiled']
+        pairs = output['review_resources']['compiled_pairs']
+        if len(pairs) != 1 or compiled != next(iter(pairs.values())):
+            raise ValueError('adaptive Repair resources differ from checked compilation')
+        treatment = next(arm for arm in compiled['experiment']['arms'] if arm['arm_id']=='treatment')
+        if treatment['binding']['bound_expression'] != incumbent['expression']:
+            raise ValueError('adaptive Repair incumbent expression changed')
+        policy = _repair_policy(resources,config.get('repair_search_policy'))
+        if policy != output['repair_search_policy']:
+            raise ValueError('adaptive Repair finite policy changed')
+        validate_proposed_wrappers(policy)
+        context_digest['round_package_sha256'] = record['package_sha256']
+        return _policy(policy), _digest(context_digest)
+    raise ValueError('adaptive Repair incumbent lacks a verified source package')
+
+
 def _frozen_policy(run: Path) -> tuple[dict, str]:
     """Input: owning run Path. Output: policy dict/manifest digest str; validate explicit frozen provenance."""
     from wqb.hypothesis_selection import validate_operational_resource_context
@@ -1056,6 +1125,14 @@ def _frozen_policy(run: Path) -> tuple[dict, str]:
     snapshot = manifest['start_snapshot']
     if snapshot.get('research_policy', {}).get('deterministic_repair') is not True:
         raise ValueError('deterministic Repair requires explicit frozen run policy')
+    from wqb.research_group import group_for_run
+    group = group_for_run(run)
+    if group and group.get('scout_review_version') == 4:
+        if successor:
+            raise ValueError('adaptive Repair cannot use a successor tree')
+        adaptive, manifest_digest = _adaptive_policy(run,snapshot,manifest_digest)
+        if adaptive is not None:
+            return adaptive, manifest_digest
     context = package['context'] if successor else validate_operational_resource_context(snapshot)
     if not successor and snapshot.get('research_policy', {}).get('exploration_scout') is True:
         from wqb.exploration_eligibility import validate_operational_exploration
