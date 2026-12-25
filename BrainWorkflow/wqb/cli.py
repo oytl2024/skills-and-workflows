@@ -1008,6 +1008,26 @@ def annotate_regular_peer_availability(
     return annotated_fields, missing_ids
 
 
+def read_compact_identity_history(run_root: str | Path) -> dict | None:
+    """Read and validate the private positive-only compact history, independently of run scans."""
+    from hashlib import sha256
+    path = Path(run_root) / 'simulation_identity_history.json'
+    if path.is_symlink() or path.is_junction():
+        raise ValueError('linked simulation identity history')
+    if not path.exists():
+        return None
+    history = json.loads(path.read_text(encoding='utf-8'))
+    identities = history.get('identities') if isinstance(history, dict) else None
+    if (not isinstance(history, dict) or type(history.get('schema_version')) is not int
+            or history['schema_version'] != 1 or not isinstance(identities, list)
+            or any(not isinstance(value, str) or not value for value in identities)
+            or identities != sorted(set(identities))
+            or history.get('identities_sha256') != sha256(
+                json.dumps(identities, separators=(',', ':')).encode()).hexdigest()):
+        raise ValueError('invalid simulation identity history; do not reset dedup')
+    return history
+
+
 def run_root_expression_hashes(run_root: str | Path) -> set[str]:
     """Input: run root path. Output: preserved compact identities plus current submitted/checked hashes."""
     root = Path(run_root)
@@ -1018,20 +1038,9 @@ def run_root_expression_hashes(run_root: str | Path) -> set[str]:
         hashes.update(run_root_expression_hashes(canonical))
     if not root.exists():
         return hashes
-    history_path = root / 'simulation_identity_history.json'
-    if history_path.exists():
-        from hashlib import sha256
-        if history_path.is_symlink() or history_path.is_junction():
-            raise ValueError('linked simulation identity history')
-        history = json.loads(history_path.read_text(encoding='utf-8'))
-        identities = history.get('identities') if isinstance(history, dict) else None
-        if (not isinstance(history, dict) or history.get('schema_version') != 1 or not isinstance(identities, list)
-                or any(not isinstance(value, str) or not value for value in identities)
-                or identities != sorted(set(identities))
-                or history.get('identities_sha256') != sha256(
-                    json.dumps(identities, separators=(',', ':')).encode()).hexdigest()):
-            raise ValueError('invalid simulation identity history; do not reset dedup')
-        hashes.update(identities)
+    history = read_compact_identity_history(root)
+    if history is not None:
+        hashes.update(history['identities'])
     for run_dir in root.iterdir():
         if not run_dir.is_dir():
             continue

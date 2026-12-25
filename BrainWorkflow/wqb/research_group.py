@@ -387,6 +387,13 @@ def _reserve_identities(group: Path, run_id: str, identities: list[str], *, subm
             return False
     path = directory / 'simulation_reservations.json'
     with json_lock_transition_guard(directory / 'identity_guard', 5.0, 0.05, 'group identity busy'):
+        if directory != group.parent:
+            # Inventory publication shares this lock. Recheck compact history only;
+            # the full historical run scan need not hold the account reservation lock.
+            from wqb.cli import read_compact_identity_history
+            history = read_compact_identity_history(directory.parent)
+            if history and set(identities) & set(history['identities']):
+                return False
         claims = _read(path) if path.exists() else {}
         owner = dict(group_id=group.name, run_id=run_id)
         for identity in identities:
