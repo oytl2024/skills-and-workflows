@@ -125,7 +125,7 @@ flag (or set it to `false`) to preserve normal automatic execution. This is an
 acceptance and measurement boundary; it does not itself implement iterative
 Scout or guarantee a valid/qualifying Alpha.
 
-## Incremental Scout preview (version 4, planning only)
+## Incremental Scout (version 4; preview by default)
 
 A new prepared Start may explicitly set `scout_review_version: 4`,
 `pause_after_seal: true`, and a bounded `task_simulation_cap`. In this preview
@@ -137,12 +137,12 @@ reverse. Validation rejects such future work before resource resolution.
 The group manifest freezes the total fork limit separately; old versions
 are unaffected and no correction model may be enabled for this preview.
 
-Version 4 does **not** launch workers yet: both Start admission and group
-resume refuse it until the measured-feedback continuation is implemented
-and verified. This allows inspection of the reduced initial planning contract
-without spending real simulations or falsely claiming iterative execution.
+Version 4 without the explicit launch version remains a planning-only preview.
+Its Start admission and group resume refuse workers. This allows inspection of
+the initial pair without spending real simulations. See the opt-in launch
+contract below.
 
-### Verified continuation engine (still preview)
+### Verified continuation engine
 
 The tree runtime now hands off a finished initial pair before publishing its
 canonical results. Each lane claims an exclusive `scout_rounds/round-N`
@@ -170,7 +170,7 @@ silently reopen the Scout on a later allowance change. Submission-only pending
 checks remain pending: they do not block comparable research measurements and
 are never interpreted as platform qualification.
 
-### Canonical publication and Seed (still preview)
+### Canonical publication and Seed
 
 Once the iterative Scout is finished, the runtime publishes a single canonical
 `all_alphas.jsonl` containing all verified unique measured arms. The import
@@ -186,11 +186,10 @@ Seed uses only the final verified incumbent, not the original tree projection
 or whichever historical arm happens to have the highest raw score. The existing
 benchmark and quality gates remain enforced. Stage and task reports record the
 number of measured forks, stop reason, and independent confirmation as untested.
-Cumulative results and Seed are now wired; adaptive Repair context and terminal
-retirement proof are not yet complete, so the production v4 worker admission
-guard remains disabled.
+Cumulative results and Seed are wired to the adaptive Repair and retirement
+proof described below.
 
-### Adaptive Repair (still preview)
+### Adaptive Repair
 
 The deterministic Repair provider now resolves the final Scout incumbent back
 to the accepted round's sealed resource and recipe package. It independently
@@ -211,11 +210,10 @@ window; a parent period copied onto a variant is not evidence of measurement.
 A changed cached checked window cannot be replayed. Unknown or incomplete
 measurement remains unresolved without a second POST.
 
-This does not yet release the production guard: legal deferred-check recovery
-must be connected to the immutable Scout import and Seed, and terminal
-retirement must preserve the complete adaptive and Repair evidence.
+Deferred-check recovery and retirement also preserve the adaptive and Repair
+evidence, as described below.
 
-### Deferred check recovery (still preview)
+### Deferred check recovery
 
 A finished adaptive Scout can now recover already measured Alpha checks
 at the Scout/Seed stage, rather than get stuck before the later backtest
@@ -236,11 +234,10 @@ A changed metric/window or foreign Alpha is paused, not qualified; timeout
 retries are paced and finite. Seed uses the authenticated recovered
 incumbent, preserving initial and round source evidence.
 
-The terminal retirement proof must still account for both the original
-canonical Scout bytes and the recovered checked prefix (and any subsequent
-Repair). The production v4 admission guard stays disabled.
+The terminal retirement proof accounts for both the original canonical Scout
+bytes and the recovered checked prefix (and any subsequent Repair).
 
-### Adaptive terminal retirement (still preview)
+### Adaptive terminal retirement
 
 Terminal proof now independently retains the original initial-tree decision,
 rebuilds the cumulative Scout and exact recovered checked prefix, and projects
@@ -271,5 +268,51 @@ permission.
 Offline sealed-package fixtures now cover weak/discarded Scout, recovered
 checks, recovered-prefix finite Repair, actual new-field Repair, no-rule
 finite stop and a recovered qualified Alpha with a refreshed PNL window.
-The production admission guard remains in place until normal Start-to-terminal
-entry, retry/restart and shared-lane authority are verified end to end.
+The normal independent-task Start-to-terminal offline acceptance also verifies
+this archive through the actual worker driver, not a hand-written running intent.
+
+
+### Explicit launch contract (version 1)
+
+Only a **new** independent task with the following additional top-level values
+in its local workflow configuration can launch iterative Scout. Existing
+preplanned/retrieval/expression/live-resource/execution-package settings and
+a valid selection/measurement period remain required.
+
+```json
+{
+  "independent_tasks_version": 1,
+  "scout_review_version": 4,
+  "scout_launch_version": 1,
+  "pause_after_seal": true
+}
+```
+
+Supply an explicitly authorized `task_simulation_cap` (at least two per
+requested lane), live API permission, and a cumulative `plan_depth` within
+the existing bounds. This is not a grant of new platform quota. Omit
+`scout_launch_version` to retain planning-only preview behavior. The flag
+is frozen in the original Start, preparation identity and group manifest;
+changing defaults or the mutable group intent cannot upgrade an old preview.
+The first Start still prepares and pauses; only a second explicit Start of
+that same independently owned task may dispatch workers. A terminal Stop
+cannot be resumed. The acknowledgment and running task are required for
+both initial and later requests.
+
+The shared atomic lifetime ledger reserves up to two not-yet-charged
+attempts per other lane before extra Scout/Repair spending. It counts failed
+and uncertain requests conservatively, not just successful Alpha measurements.
+The task cap is unchanged and the account/day budget still applies.
+A lost POST response remains unknown; same-revision re-entry cannot replay
+that slot. Completed retired lanes are read-only. No automatic dead-worker
+relaunch or cross-Stop task reopening is added.
+
+Offline acceptance: actual independent task registration, Console preparation
+and callback, explicit second Start, group worker dispatch (fake spawn),
+actual lane driver, real SDK and fake HTTP/model responses reach the verified
+terminal archive. Two rounds use three unique evaluations, and two lanes can
+use a shared cap of five (three plus two) or four (two plus two, no extension).
+Concurrent identity and task-budget reservations are tested locally. These
+are synthetic results, not evidence of real platform performance, real
+token consumption, independent uplift or a submit-ready Alpha. The normal
+real execution prerequisites and user-authorized budget still apply.

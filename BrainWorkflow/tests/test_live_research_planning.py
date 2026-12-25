@@ -92,12 +92,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
             spawn.assert_not_called()
             self.assertEqual(read_group(Path(group['group_dir']))['desired_state'], 'paused')
 
-    def test_incremental_independent_console_start_prepares_but_cannot_launch_preview(self):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
         from wqb.console_jobs import create_job, finish_job
-        from wqb.research_task_console import start_task, stop_task
+        from wqb.research_task_console import start_task, stop_task, project_tasks
         from wqb.research_tasks import read_task, task_paths
         from wqb.research_group import read_group
         from wqb.retrieval_research_planning import query_design_task
@@ -105,8 +105,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
         host.setUp()
         self.addCleanup(host.doCleanups)
         config = dict(host.config, independent_tasks_version=1, scout_review_version=4,
-            pause_after_seal=True, task_simulation_cap=8, parallel_workflows=1, plan_depth=4,
+            pause_after_seal=True, task_simulation_cap=cap, parallel_workflows=lanes, plan_depth=depth,
             initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=True)
+        if launch:
+            config['scout_launch_version'] = 1
         config['research_policy'] = dict(preplanned_tree_version=1, execution_package_version=1,
             retrieval_design_version=1, direct_knowledge_version=1, live_mcp_version=1)
         (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config), encoding='utf8')
@@ -114,18 +116,39 @@ class LiveResearchPlanningTests(unittest.TestCase):
             data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(node_id='r', parent_id=None,
                 parent_arm_id=None, design_index=0, targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
         client = Mock()
-        client.get_json.side_effect = [dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
-            [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)')]]
+        fields=[dict(id='signal',dataset=dict(id='d'),type='MATRIX')]
+        if lanes==2:
+            fields.append(dict(id='other',dataset=dict(id='e'),type='MATRIX'))
+        def resources(path):
+            if path.startswith('/data-fields?'):
+                return dict(results=fields,count=len(fields))
+            if path=='/operators':
+                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]
+            self.fail('unexpected fictional resource '+path)
+        client.get_json.side_effect=resources
         models, jobs = [], []
-        def factory(directory, _config, check):
-            def model(brief):
-                check()
-                models.append(directory)
-                self.assertEqual((brief['plan_depth'],brief['max_width'],brief['scout_fork_limit']),(1,1,4))
-                query_design_task(directory,'get_datafields',{})
-                query_design_task(directory,'get_operators',{})
-                return answer
-            return model
+        import subprocess
+        from wqb import codex_ai_worker
+        from wqb.retrieval_research_planning import read_design_task
+        from tests.test_model_schema_transport import wire_answer
+        def model_transport(argv,*args):
+            if '--output-last-message' not in argv:
+                codex_ai_worker.run_worker(Path(argv[-2]),Path(argv[-1]))
+                return subprocess.CompletedProcess(argv,0,'','')
+            index=len(models)
+            directory=next(jobs[0][0].runs_root.glob(f'start_preflight/preplanned/*/retrieval/lane-{index}'))
+            brief=read_design_task(directory)['brief']
+            models.append(directory)
+            self.assertEqual((brief['plan_depth'],brief['max_width'],brief['scout_fork_limit']),(1,1,depth))
+            from copy import deepcopy
+            planned=deepcopy(answer)
+            if index==1:
+                from tests.test_expression_tools import call,field,literal
+                planned['designs'][0]['baseline']=call('rank',field('other','e'))
+                planned['designs'][0]['treatment']=call('rank',call('ts_delta',field('other','e'),literal(22)))
+            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire_answer(brief['output_schema'],planned)))
+            return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
+                usage=dict(input_tokens=200,cached_input_tokens=50,output_tokens=40))),'')
         def background(scoped, form, action):
             job=create_job(scoped.job_root,action,['fictional-preparation'],scoped.workflow_root)
             request=console_start.register_start(scoped,form,job.job_id)
@@ -133,9 +156,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
             return job
         with (patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
               patch('wqb.client.WQBClient',return_value=client),
-              patch('wqb.retrieval_research_planning.create_retrieval_model_runner',side_effect=factory),
+              patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
+              patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
               patch('wqb.initial_model_worker.create_initial_model_runner',side_effect=AssertionError('legacy model')),
-              patch('wqb.research_group_driver.start_group_workers',side_effect=AssertionError('preview worker launch')) as launch,
+              patch('wqb.research_group_driver.start_group_workers',side_effect=AssertionError('preview worker launch')) as launcher,
               patch.object(console_server,'_record_async_console_job_context')):
             accepted=start_task(host.paths,dict(action='start',command_id='incremental-preview',
                 selected_option_id=host.case.option['option_id']))
@@ -149,16 +173,271 @@ class LiveResearchPlanningTests(unittest.TestCase):
             console_server._complete_start_job(scoped,completed)
             task=read_task(host.paths.runs_root,accepted['task_id'])
             self.assertEqual(task['status'],'prepared')
-            self.assertEqual(len(models),1)
+            self.assertEqual(len(models),lanes)
             group=read_group(Path(task['group_dir']))
             self.assertEqual(group['desired_state'],'paused')
-            self.assertEqual(console_start.read_start_request(scoped.runs_root)['group_dispatch']['status'],'prepared')
+            frozen=console_start.read_start_request(scoped.runs_root)
+            self.assertEqual(frozen['group_dispatch']['status'],'prepared')
+            projection=project_tasks(host.paths,{},'fictional-server',1,task['task_id'])
+            self.assertEqual(projection['start_mode'],'resume')
+            self.assertEqual(projection['allowed_actions']['start'],launch)
+            if launch:
+                self.assertEqual(frozen['preplanned_config']['scout_launch_version'],1)
+                self.assertEqual(group['scout_launch_version'],1)
+                preparation=next(scoped.runs_root.glob('start_preflight/preplanned/*/preparation.json'))
+                self.assertEqual(json.loads(preparation.read_text())['identity']['scout_launch_version'],1)
+                return host, scoped, task, group, client, models
+            self.assertNotIn('scout_launch_version',group)
+            # Editing defaults after preparation cannot upgrade the old preview.
+            (host.paths.workflow_root/'configs/workflow_local.json').write_text(
+                json.dumps(dict(config,scout_launch_version=1)),encoding='utf8')
             self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
             self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
             self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
-            launch.assert_not_called()
+            launcher.assert_not_called()
         self.assertEqual(len(models),1)
         self.assertFalse((Path(task['group_dir'])/'worker_start.json').exists())
+
+    def test_incremental_independent_console_start_prepares_but_cannot_launch_preview(self):
+        self._incremental_console_prepare()
+
+    def test_incremental_launch_opt_in_is_frozen_in_new_independent_start(self):
+        self._incremental_console_prepare(launch=True)
+
+    def test_incremental_launch_config_rejects_noninteger_or_missing_prerequisites(self):
+        from tests.test_console_start import PreplannedConsoleStartTests
+        from wqb.console_start import load_start_config
+        host=PreplannedConsoleStartTests()
+        host.setUp()
+        self.addCleanup(host.doCleanups)
+        path=host.paths.workflow_root/'configs/workflow_local.json'
+        original=dict(host.config,scout_launch_version=1,scout_review_version=4,
+            independent_tasks_version=1,pause_after_seal=True)
+        for change in (dict(scout_launch_version=True),dict(scout_launch_version=0),
+                       dict(scout_review_version=3),dict(independent_tasks_version=0),
+                       dict(pause_after_seal=False),dict(research_policy={})):
+            path.write_text(json.dumps(dict(original,**change)),encoding='utf8')
+            with self.assertRaisesRegex(ValueError,'Scout launch|pause_after_seal'):
+                load_start_config(host.paths)
+
+    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4):
+        from types import SimpleNamespace
+        from wqb import console_start, research_group_driver as driver
+        from wqb.research_group import read_group, resume_group
+        from wqb.research_task_console import start_task
+        from wqb.research_tasks import read_task
+        from wqb.orchestrator import OrchestratorPaths
+        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth)
+        path=Path(group['group_dir'])
+        paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
+        frozen=console_start.read_start_request(scoped.runs_root)
+        config=frozen['preplanned_config']
+        spawn=Mock(return_value=SimpleNamespace(pid=123456))
+        with self.assertRaises(ValueError):
+            resume_group(path,group['request_revision'])
+        with self.assertRaises(ValueError):
+            driver.start_group_workers(paths,path,expected_revision=group['request_revision'],config=config,spawn_runner=spawn)
+        spawn.assert_not_called()
+        # A changed local default is not a new grant and cannot alter the
+        # configuration passed through this original prepared dispatch.
+        defaults=host.paths.workflow_root/'configs/workflow_local.json'
+        updated=json.loads(defaults.read_text())
+        updated.pop('scout_launch_version')
+        defaults.write_text(json.dumps(updated),encoding='utf8')
+        real=driver.start_group_workers
+        def launch(*args,**kwargs):
+            return real(*args,**kwargs,spawn_runner=spawn)
+        with (patch.object(driver,'start_group_workers',side_effect=launch),
+              patch('wqb.research_task_console.watch_task')):
+            result=start_task(host.paths,dict(action='start',task_id=task['task_id']))
+            self.assertEqual(result['status'],'accepted',result)
+            self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
+        self.assertEqual(spawn.call_count,lanes)
+        current=read_group(path)
+        receipt=console_start.read_start_request(scoped.runs_root)
+        self.assertEqual(current['desired_state'],'running')
+        self.assertEqual(receipt['group_dispatch']['request_revision'],current['request_revision'])
+        self.assertEqual(receipt['group_dispatch']['status'],'acknowledged')
+        self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
+        self.assertEqual(len(models),lanes)
+        run=scoped.runs_root/current['lanes'][0]['run_id']
+        worker=json.loads((run/'runtime/group_worker.json').read_text())
+        self.assertEqual(worker['status'],'spawned')
+        self.assertEqual(worker['start_revision'],current['request_revision'])
+        return host,scoped,task,current,run,worker,client
+
+    def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
+        self._incremental_console_dispatch()
+
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False):
+        import os, subprocess
+        from contextlib import redirect_stdout
+        from urllib.parse import urlsplit
+        import requests
+        from wqb import cli, codex_ai_worker
+        from wqb.client import WQBClient
+        from wqb.research_group_driver import run_group_lane
+        from wqb.research_tree import _load
+        from wqb.research_task_console import refresh_task, stop_task
+        from wqb.orchestrator import OrchestratorPaths
+        from wqb.daily_simulation_budget import read_daily_budget
+        from wqb.retrieval_research_planning import read_design_task
+        from tests.test_expression_tools import call, field, literal
+        from tests.test_model_schema_transport import wire_answer
+        from tests.test_preplanned_research_acceptance import OfflineResearchTransport
+        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth)
+        runs=[scoped.runs_root/lane['run_id'] for lane in group['lanes']]
+        metrics={}
+        expected={}
+        for index,member in enumerate(runs):
+            tree,snapshot=_load(member)
+            node=tree['tree']['nodes'][0]
+            baseline,treatment=(node['expected'][key] for key in ('baseline','treatment'))
+            period=baseline['period']
+            name,dataset=('signal','d') if index==0 else ('other','e')
+            child_expression=f'rank(ts_delta({name}, 44))'
+            expected[member]=(baseline,treatment,name,dataset)
+            metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
+                treatment['simulation_identity']:dict(sharpe=.3,fitness=.2,turnover=.2,returns=.02),
+                cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=.4,fitness=.3,turnover=.2,returns=.03)})
+        transport=OfflineResearchTransport(metrics)
+        original=transport.request
+        errors=[]
+        unknown_posts=[]
+        def request(method,url,**kwargs):
+            path=urlsplit(url).path
+            try:
+                if path=='/authentication' and method=='POST':
+                    response=requests.Response();response.status_code=201;response._content=b'{}'
+                    return response
+                if path=='/data-fields' and method=='GET':
+                    response=requests.Response();response.status_code=200
+                    fields=[dict(id='signal',dataset=dict(id='d'),type='MATRIX')]
+                    if lanes==2:
+                        fields.append(dict(id='other',dataset=dict(id='e'),type='MATRIX'))
+                    response._content=json.dumps(dict(results=fields,count=len(fields))).encode()
+                    return response
+                if path=='/operators' and method=='GET':
+                    response=requests.Response();response.status_code=200
+                    response._content=json.dumps([dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]).encode()
+                    return response
+                if path.startswith('/alphas/') and method=='GET' and not path.endswith('/check'):
+                    details=transport.details[path.split('/')[2]]
+                    details['is'].update(startDate=period['start'],endDate=period['end'])
+                if unknown_child and path=='/simulations' and method=='POST' and len(transport.posted)==2:
+                    unknown_posts.append(kwargs['json'])
+                    raise requests.Timeout('fictional lost response')
+                return original(method,url,**kwargs)
+            except Exception as exc:
+                errors.append(type(exc).__name__+': '+str(exc))
+                raise
+        transport.session.request.side_effect=request
+        transport.session.post.side_effect=lambda url,**kwargs:request('POST',url,**kwargs)
+        def client(*args,**kwargs):
+            value=WQBClient(*args,session=transport.session,**kwargs)
+            value.authenticated=True
+            return value
+        model_calls=[]
+        def model_transport(argv,*args):
+            if '--output-last-message' not in argv:
+                codex_ai_worker.run_worker(Path(argv[-2]),Path(argv[-1]))
+                return subprocess.CompletedProcess(argv,0,'','')
+            directory=run/'scout_rounds/round-2'
+            claim=json.loads((directory/'claim.json').read_text())
+            parent=claim['parent']['row']['expression']
+            self.assertIn(parent,argv[-1])
+            baseline,treatment,name,dataset=expected[run]
+            self.assertIn(baseline['simulation_identity'],transport.posted)
+            self.assertIn(treatment['simulation_identity'],transport.posted)
+            model_calls.append(parent)
+            base=call('rank',field(name,dataset)) if parent==baseline['expression'] else call('rank',call('ts_delta',field(name,dataset),literal(22)))
+            proposed=dict(summary='Test distinct horizon after measured result.',selection=[],history_selection=[],data_characteristics=[],
+                designs=[dict(design_version=4,hypothesis='Does extending horizon help?',baseline=base,
+                    treatment=call('rank',call('ts_delta',field(name,dataset),literal(44))),repair_recipe={})],
+                tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
+                    targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
+            schema=read_design_task(directory)['brief']['output_schema']
+            if stop_during_model:
+                self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
+            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire_answer(schema,proposed)))
+            return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
+        paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
+        with (patch('wqb.client.WQBClient',side_effect=client),patch('wqb.cli.WQBClient',side_effect=client),
+              patch.dict(os.environ,WQB_USERNAME='fictional',WQB_PASSWORD='fictional'),
+              patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
+              patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
+              patch('wqb.research_group_driver.SOURCE_MULTI_CHUNK_SLEEP_SECONDS',0),redirect_stdout(io.StringIO())):
+            for run in runs:
+                worker=json.loads((run/'runtime/group_worker.json').read_text())
+                cfg=json.loads((Path(worker['evidence_dir'])/'config.json').read_text())['config']
+                result=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
+                if stop_during_model:
+                    from wqb.research_task_console import start_task
+                    self.assertNotEqual(result.get('status'),'completed')
+                    self.assertEqual(len(transport.posted),2)
+                    self.assertEqual(len(model_calls),1)
+                    self.assertEqual(read_daily_budget(run)['task_used'],2)
+                    self.assertEqual(refresh_task(host.paths,task['task_id'])['status'],'stopped')
+                    self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
+                    return
+                if unknown_child:
+                    self.assertNotEqual(result.get('status'),'completed')
+                    self.assertEqual(len(transport.posted),2)
+                    self.assertEqual(len(unknown_posts),1)
+                    self.assertEqual(len(model_calls),1)
+                    self.assertEqual(read_daily_budget(run)['task_used'],3)
+                    # Only the original same-revision control is present, never
+                    # a second Start or a fabricated new owner. No retry.
+                    replay=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
+                    self.assertNotEqual(replay.get('status'),'completed')
+                    self.assertEqual(len(unknown_posts),1)
+                    self.assertEqual(len(model_calls),1)
+                    ledger=json.loads((host.paths.runs_root/'research_groups/simulation_reservations.json').read_text())
+                    self.assertEqual([r['submission_status'] for r in ledger.values()].count('unknown'),1)
+                    ended=stop_task(host.paths,task['task_id'])
+                    self.assertEqual(ended['message'],'stopped')
+                    self.assertFalse((run/'scout_rounds/finish.json').exists())
+                    return
+                self.assertEqual(result.get('status'),'completed',dict(result=result,errors=errors,posted=transport.posted))
+                seen=list(transport.posted)
+                count=len(model_calls)
+                reentered=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
+                self.assertEqual(reentered.get('status'),'retired',reentered)
+                self.assertTrue(reentered.get('read_only'))
+                self.assertEqual(transport.posted,seen)
+                self.assertEqual(len(model_calls),count)
+        self.assertEqual(len(transport.posted),cap)
+        self.assertEqual(len(set(transport.posted)),cap)
+        self.assertEqual(len(model_calls),cap-2*lanes)
+        self.assertEqual(read_daily_budget(run)['task_used'],cap)
+        ended=refresh_task(host.paths,task['task_id'])
+        self.assertEqual(ended['status'],'completed_no_candidate',ended)
+        self.assertTrue(ended['report_path'])
+        report=Path(ended['report_path']).read_text()
+        self.assertIn('adaptive_scout',report)
+        self.assertNotIn('unverified_incremental_scout',report)
+        self.assertIn(f'"measured_input_plus_output_tokens": {lanes*240+(cap-2*lanes)*120}',report)
+        self.assertIn('"independent_confirmation": "untested"',report)
+        from wqb.execution_package_lifecycle import load_retired_summary
+        for run in runs:
+            summary=load_retired_summary(run)
+            self.assertIn(summary['adaptive_scout']['stop_reason'],('budget','depth_limit'))
+        self.assertFalse(any(path.endswith('/submit') for _,path in transport.calls))
+
+    def test_incremental_normal_start_drives_actual_worker_to_terminal_using_fake_http(self):
+        self._incremental_normal_driver()
+
+    def test_incremental_two_normal_lanes_share_exact_task_budget(self):
+        self._incremental_normal_driver(lanes=2,cap=5,depth=2)
+
+    def test_incremental_first_lane_cannot_spend_second_lanes_initial_pair(self):
+        self._incremental_normal_driver(lanes=2,cap=4,depth=4)
+
+    def test_incremental_normal_worker_does_not_replay_unknown_child(self):
+        self._incremental_normal_driver(unknown_child=True)
+
+    def test_incremental_normal_worker_honors_task_stop_during_late_model(self):
+        self._incremental_normal_driver(stop_during_model=True)
 
     def test_validate_reports_exact_shared_root_before_seal(self):
         from copy import deepcopy

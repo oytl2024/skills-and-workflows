@@ -160,7 +160,16 @@ def _task_balance(run: Path, ledger: dict) -> dict:
     if type(cap) is not int or cap < 1:
         raise ValueError('invalid frozen task simulation cap')
     used = sum(ledger['run_totals'].get(lane['run_id'], 0) for lane in group['lanes'])
-    return dict(task_limit=cap, task_used=used, task_remaining=max(0, cap - used))
+    result = dict(task_limit=cap, task_used=used, task_remaining=max(0, cap - used))
+    if group.get('scout_launch_version') == 1 and len(group['lanes']) > 1:
+        # Every new adaptive lane starts with two charged evaluations. Preserve
+        # that minimum attempt capacity for its peers before spending on extra
+        # Scout forks or Repair. Counts are from the same locked lifetime
+        # ledger as the task cap, including uncertain or failed attempts.
+        reserved = sum(max(0, 2 - ledger['run_totals'].get(lane['run_id'], 0))
+                       for lane in group['lanes'] if lane['run_id'] != run.name)
+        result['task_lane_remaining'] = max(0, result['task_remaining'] - reserved)
+    return result
 
 
 def _snapshot(policy: dict, ledger: dict, run: Path, now: str | None) -> dict:
@@ -259,6 +268,9 @@ def charge_daily_budget(run_dir: Path, count: int, charge_id: str | None = None,
         if 'task_remaining' in result and count > result['task_remaining']:
             from wqb.runtime_control import RuntimePaused
             raise RuntimePaused('task simulation attempt budget exhausted')
+        if 'task_lane_remaining' in result and count > result['task_lane_remaining']:
+            from wqb.runtime_control import RuntimePaused
+            raise RuntimePaused('task simulation budget reserved for peer initial Scout pairs')
         prefix = charge_id.partition(':')[0]
         try:
             dated = datetime.strptime(prefix, '%Y-%m-%d').date().isoformat() == prefix
@@ -314,7 +326,7 @@ def remaining_submission_allowance(run_dir: Path, now: str | None = None) -> int
         raise ValueError('invalid submission budget authority')
     if control.get('simulation_budget_mode') == 'daily':
         daily = read_daily_budget(run, now)
-        return min(daily['remaining'], daily.get('task_remaining', daily['remaining']))
+        return min(daily['remaining'], daily.get('task_lane_remaining', daily.get('task_remaining', daily['remaining'])))
     limit, used = control.get('max_simulations'), control.get('simulation_attempts', 0)
     if not _nonnegative(limit) or not _nonnegative(used):
         raise ValueError('invalid legacy submission budget')

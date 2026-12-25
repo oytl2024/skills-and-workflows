@@ -63,3 +63,42 @@ Verification: 125 targeted regression tests passed in 96.207s; final code includ
 - Ruling: preserve the existing v4 preview admission guard until the whole normal Start-to-terminal fake run, two-lane budget/identity contention and same-revision restart are verified. Do not add a parallel resume mechanism to the terminal independent task interface. A later release should freeze an explicit launch opt-in at the original Start; old preview tasks must not acquire it retroactively. Verify the same group/receipt at both entry and execution; use actual task callback and worker dispatch with fake transport, not manual running intent.
 
 Verification: 215 targeted backend tests passed in 373.307 seconds across tree runtime, live/retrieval planning, research group and worker driver, Console Start, independent task Console and preplanned driver acceptance. The added direct SDK assertion verified no authentication, reservation, debit or transport call before dispatch acknowledgment. Compilation and diff checks passed. All resources/transport/model responses were fictional; the v4 production launch guard is intact.
+
+### Explicit new-task launch and production-entry offline acceptance
+
+The release is now opt-in for newly prepared independent tasks only:
+`scout_launch_version=1` is required in the original v4 Start config,
+preparation identity and frozen group manifest. An old preview cannot acquire
+it through defaults or mutable group intent. The public second Start writes
+the existing unknown dispatch receipt; group resume requires the owning
+prepared task, unchanged original config, expected revision and write-ahead
+worker-start receipt. Actual SDK calls still require acknowledged Start
+and running task. The legacy Console path and v4 preview stay blocked.
+
+Actual normal independent Console Start -> genuine retrieval worker with fake
+Codex subprocess output -> real preparation callback -> second Start ->
+real group worker dispatch with fake spawn -> actual group lane driver ->
+real CLI and SDK fake HTTP -> Seed/check/terminal/archive passes. Both
+planning checkpoints have measured fictional usage receipts (240 + 120 =
+360 synthetic input-plus-output tokens for a two-round three-evaluation run).
+Two lanes use five unique evaluations under cap five (3+2) or four under cap
+four (2+2, no late model). A first lane cannot consume a peer's still-unused
+two initial attempt slots; this reservation is computed and enforced inside
+the same atomic task/day ledger and observed by Scout and Repair. Concurrent
+identity and extra-attempt races admit only one owner/charge at exhaustion.
+This is an attempt reservation, not a promise of successful results or a
+reservation of account-day capacity from other tasks.
+
+Unknown child POST (lost response) and actual task Stop during the subsequent
+model cause no repeated POST, model, or new owner. The completed lane re-entry
+returns retired/read-only without new evaluation; a dead worker with unresolved
+work is not automatically relaunched. Terminal independent task Stop stays
+terminal. No cross-Stop continuation grant or automatic replay is added.
+
+Verification: 268 targeted regression tests in 374.612 seconds across ten
+backend modules, all passed; final 103 tests (normal-entry cases, Console API,
+group, daily budget, independent task Console) passed in 27.199 seconds, with
+an additional 52 group/fairness/budget tests (one pre-existing platform skip),
+and 56 Console API/application/projection tests passed. All tests were offline,
+using fake HTTP/model responses, with no actual WQ request, real model, live
+simulation, Alpha submission, or independent performance confirmation.

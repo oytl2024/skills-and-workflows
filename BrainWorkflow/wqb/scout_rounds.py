@@ -2,8 +2,8 @@
 
 The old tree owns the first measured pair; this module references that evidence,
 never replays the chosen parent, and uses the existing broker and POST fence.
-Version 4 remains an execution preview until final publication/Seed retirement
-integration is complete.
+Version 4 defaults to preview; only a newly sealed independent task with an
+explicit launch grant and acknowledged second Start enters the group driver.
 """
 from datetime import datetime, timezone
 from pathlib import Path
@@ -166,6 +166,7 @@ def _authority(run, *, readonly=False):
             or not start.get('request_id') or start.get('group_dispatch',{}).get('status') != 'acknowledged'
             or not start['group_dispatch'].get('request_revision')
             or config.get('scout_review_version') != 4 or config.get('task_simulation_cap') != group['task_simulation_cap']
+            or config.get('scout_launch_version') != group.get('scout_launch_version')
             or config.get('ai_executor') != 'codex' or config.get('plan_depth', config.get('research_policy',{}).get('plan_depth',2)) != group['scout_fork_limit']):
         raise ValueError('incremental Scout original Start authority changed')
     if not readonly:

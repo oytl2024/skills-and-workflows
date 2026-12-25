@@ -91,6 +91,39 @@ class DailySimulationBudgetTests(unittest.TestCase):
             self.assertEqual(sorted(pool.map(charge, ('lane-x', 'lane-y'))), [False, True])
         self.assertEqual(api.read_daily_budget(self.root / 'lane-x', NOW)['task_used'], 3)
 
+    def test_incremental_pair_reserve_and_shared_extra_attempt_are_atomic(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from wqb.research_group import create_group
+        from wqb.research_tasks import create_task
+        from wqb.runtime_control import RuntimePaused
+        task=create_task(self.root,'fictional-launch',{})
+        runs=Path(task['runs_root'])
+        create_group(runs,[dict(run_id='lane-x',plan_digest='a'*64),
+            dict(run_id='lane-y',plan_digest='b'*64)],
+            dict(enable_live_api=True,max_runtime_seconds=600,max_recoveries=1),
+            task_simulation_cap=5,scout_review_version=4,scout_fork_limit=4,scout_launch_version=1)
+        api=self.api()
+        api.ensure_daily_policy(self.root)
+        x,y=runs/'lane-x',runs/'lane-y'
+        self.assertEqual(api.read_daily_budget(x,NOW)['task_lane_remaining'],3)
+        api.charge_daily_budget(x,2,'initial-x',NOW)
+        self.assertEqual(api.read_daily_budget(x,NOW)['task_lane_remaining'],1)
+        with self.assertRaisesRegex(RuntimePaused,'reserved for peer'):
+            api.charge_daily_budget(x,2,'must-not-spend-peer',NOW)
+        api.charge_daily_budget(y,2,'initial-y',NOW)
+        start=Barrier(2,timeout=5)
+        def charge(run):
+            start.wait()
+            try:
+                api.charge_daily_budget(run,1,run.name,NOW)
+                return True
+            except RuntimePaused:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(charge,(x,y))),[False,True])
+        self.assertEqual(api.read_daily_budget(x,NOW)['task_used'],5)
+
     def test_two_runs_share_balance_and_multichild_replay(self):
         api = self.api()
         api.ensure_daily_policy(self.root)

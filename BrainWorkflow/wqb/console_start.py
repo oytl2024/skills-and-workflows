@@ -31,7 +31,7 @@ START_CONFIG_FIELDS = (
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor',
     'request_timeout_seconds', 'max_retries', 'base_backoff_seconds', 'max_alphas_per_round',
     'max_rounds', 'runtime_max_steps', 'runtime_no_progress_limit', 'max_runtime_seconds',
-    'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'scout_review_version', 'pause_after_seal',
+    'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'scout_review_version', 'scout_launch_version', 'pause_after_seal',
     'retrieval_max_queries', 'retrieval_max_validations', 'retrieval_max_returned_bytes', 'expression_tool_version', 'independent_tasks_version', 'live_mcp_version',
 )
 START_POLICY_FIELDS = ('preplanned_tree_version', 'paired_scout', 'exploration_scout',
@@ -72,6 +72,12 @@ def load_start_config(paths) -> dict:
     if 'pause_after_seal' in clean and (type(clean['pause_after_seal']) is not bool
             or (clean['pause_after_seal'] and version != 1)):
         raise ValueError('pause_after_seal requires bool and a preplanned Start')
+    if 'scout_launch_version' in clean:
+        if (type(clean['scout_launch_version']) is not int or clean['scout_launch_version'] != 1
+                or type(clean.get('scout_review_version')) is not int or clean['scout_review_version'] != 4
+                or type(clean.get('independent_tasks_version')) is not int or clean['independent_tasks_version'] != 1
+                or clean.get('pause_after_seal') is not True or version != 1):
+            raise ValueError('Scout launch requires explicit version 1, v4, independent task and prepared Start')
     clean['research_policy'] = {key: policy[key] for key in START_POLICY_FIELDS if key in policy}
     from wqb.live_research_resources import live_mode
     if live_mode(config):

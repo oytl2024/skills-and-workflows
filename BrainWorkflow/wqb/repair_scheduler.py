@@ -283,7 +283,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                 if _read(root / 'runtime_control.json').get('simulation_budget_mode') == 'daily':
                     from wqb.daily_simulation_budget import read_daily_budget
                     budget = read_daily_budget(root)
-                    allowance = min(allowance, budget.get('task_remaining', allowance))
+                    allowance = min(allowance, budget.get('task_lane_remaining', budget.get('task_remaining', allowance)))
                     if not allowance:
                         raise RuntimePaused('task simulation attempt budget exhausted')
                     import os

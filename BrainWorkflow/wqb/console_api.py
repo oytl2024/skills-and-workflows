@@ -408,8 +408,11 @@ def project_group(group: Path) -> dict:
         result['allowed_actions']['start'] = row['desired_state'] == 'paused'
         if row.get('scout_review_version') == 4:
             result['group']['scout_fork_limit'] = row['scout_fork_limit']
-            result['allowed_actions']['start'] = False
-            result['blocker'] = 'Incremental Scout continuation not enabled; initial fork preview only'
+            if row.get('scout_launch_version') == 1:
+                result['group']['scout_launch_version'] = 1
+            else:
+                result['allowed_actions']['start'] = False
+                result['blocker'] = 'Incremental Scout continuation not enabled; initial fork preview only'
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
         result['blocker'] = 'Group lane/Start evidence unavailable: ' + str(exc)
     return result

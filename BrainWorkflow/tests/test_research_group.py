@@ -15,6 +15,53 @@ def plans(count):
 
 
 class ResearchGroupTests(unittest.TestCase):
+    def test_mutable_group_intent_cannot_add_incremental_launch_grant(self):
+        from wqb.research_tasks import create_task
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            runs=Path(create_task(root,'fictional-preview',{})['runs_root'])
+            group=create_group(runs,plans(1),self.authority(),task_simulation_cap=3,
+                scout_review_version=4,scout_fork_limit=2)
+            path=Path(group['group_dir'])
+            intent=path/'group_intent.json'
+            row=json.loads(intent.read_text())
+            for change in (dict(scout_launch_version=1),dict(task_simulation_cap=300),
+                           dict(authority=dict(enable_live_api=True))):
+                intent.write_text(json.dumps(dict(row,**change)))
+                with self.assertRaisesRegex(ValueError,'launch grant'):
+                    read_group(path)
+            intent.write_text(json.dumps(row))
+            self.assertNotIn('scout_launch_version',read_group(path))
+
+    def test_incremental_lanes_racing_same_identity_retain_one_unknown_owner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from wqb.research_tasks import create_task
+        from wqb.research_group import reserve_payloads
+        from wqb.runtime_control import RuntimePaused
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            runs=Path(create_task(root,'fictional-launch',{})['runs_root'])
+            create_group(runs,plans(2),self.authority(),task_simulation_cap=5,
+                scout_review_version=4,scout_fork_limit=2,scout_launch_version=1)
+            start=Barrier(2,timeout=5)
+            payload=dict(regular='rank(fictional)',settings={})
+            def reserve(lane):
+                start.wait()
+                try:
+                    return reserve_payloads(runs/lane,payload)
+                except RuntimePaused:
+                    return []
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                claims=list(pool.map(reserve,('lane-0','lane-1')))
+            self.assertEqual(sorted(map(len,claims)),[0,1])
+            ledger=json.loads((root/'research_groups/simulation_reservations.json').read_text())
+            self.assertEqual(len(ledger),1)
+            self.assertEqual(next(iter(ledger.values()))['submission_status'],'unknown')
+            for lane in ('lane-0','lane-1'):
+                with self.assertRaises(RuntimePaused):
+                    reserve_payloads(runs/lane,payload)
+
     def test_known_batch_400_allows_only_own_single_fallback(self):
         from types import SimpleNamespace
         from wqb.research_group import _reserve_identities,record_payload_outcome

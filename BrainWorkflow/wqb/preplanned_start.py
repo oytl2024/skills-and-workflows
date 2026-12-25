@@ -513,6 +513,8 @@ def _unchanged_group(state: dict) -> dict:
     group = read_group(Path(state['group_dir']))
     if group['request_revision'] != state['request_revision'] or group['desired_state'] != 'paused':
         raise ValueError('group Stop or intent changed; preparation cannot resume or replace authority')
+    if group.get('scout_launch_version') != state['identity'].get('scout_launch_version'):
+        raise ValueError('group Scout launch grant changed')
     return group
 
 
@@ -556,6 +558,14 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
             raise ValueError('scout_fork_limit is derived from original plan_depth, never supplied separately')
         if type(review) is not int or review not in (0, 1, 2, 3, 4):
             raise ValueError('scout_review_version requires integer 0 through 4')
+        launch = config.get('scout_launch_version')
+        if 'scout_launch_version' in config:
+            from wqb.research_tasks import task_for_root
+            if (type(launch) is not int or launch != 1 or review != 4
+                    or type(config.get('independent_tasks_version')) is not int or config['independent_tasks_version'] != 1
+                    or config.get('pause_after_seal') is not True or authority.get('enable_live_api') is not True
+                    or not task_for_root(Path(paths.run_root))):
+                raise ValueError('Scout launch requires an explicit independent prepared v4 Start')
         fork_limit = None
         if review == 4:
             # The user's depth is a cumulative Scout round cap, not an upfront tree depth.
@@ -598,6 +608,8 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                     or type(task_cap) is not int or task_cap < 2 * policy['parallel_workflows']):
                 raise ValueError('incremental Scout preview requires pause_after_seal, no extra correction model and full initial-pair budget')
             identity['scout_fork_limit'] = fork_limit
+            if launch is not None:
+                identity['scout_launch_version'] = launch
         if review:
             if not (retrieval and generic and live_mode(config) and task_cap and config.get('retrieval_owner')):
                 raise ValueError('Scout review requires capped, owned live expression planning')
@@ -675,6 +687,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                 prepared = prepare_group_lanes(paths, resources, scope, selected_option, authority,
                     task_simulation_cap=task_cap, scout_review_version=review,
                     **({'scout_fork_limit': fork_limit} if review == 4 else {}),
+                    **({'scout_launch_version': launch} if launch is not None else {}),
                     plan_depth=policy['plan_depth'], initial_hypotheses=policy['initial_hypotheses'],
                     **({'execution_package_version': PACKAGE_VERSION} if use_package else {}),
                     **({'direct_knowledge_version': 1} if direct else {}),

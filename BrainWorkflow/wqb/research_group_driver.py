@@ -278,7 +278,8 @@ def start_group_workers(paths, group, *, expected_revision, config, spawn_runner
     clean = sanitize_worker_config(config)
     current = read_group(group)
     if current.get('scout_review_version') == 4:
-        raise ValueError('incremental Scout continuation not enabled; preview remains paused')
+        from wqb.research_group import require_incremental_dispatch
+        require_incremental_dispatch(group, current, expected_revision, config)
     receipt_path = _safe(group / 'worker_start.json')
     prior = _read(receipt_path) if receipt_path.exists() else {}
     replay = (prior.get('expected_revision') == expected_revision
@@ -289,6 +290,8 @@ def start_group_workers(paths, group, *, expected_revision, config, spawn_runner
     initialize_group_runtime(paths, group)
     with _guard_dispatch(group):
         row, lanes = _prepared(paths, group)
+        if row.get('scout_review_version') == 4:
+            require_incremental_dispatch(group, row, expected_revision, config)
         receipt_path = _safe(group / 'worker_start.json')
         prior = _read(receipt_path) if receipt_path.exists() else {}
         replay = (prior.get('expected_revision') == expected_revision
@@ -451,6 +454,8 @@ def run_group_lane(paths, group, run_dir, *, config, step=None) -> dict:
     if run not in [item[0] for item in lanes]:
         raise ValueError('lane is not a prepared member of this group')
     if row.get('scout_review_version') == 4:
+        if row.get('scout_launch_version') != 1:
+            raise ValueError('incremental Scout continuation not enabled; preview remains paused')
         _await_incremental_dispatch(run, group, row['request_revision'])
     control = _validate_control(run, row)
     bound = {**sanitize_worker_config(config), 'bound_group_lane': str(run),
