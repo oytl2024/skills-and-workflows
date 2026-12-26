@@ -414,8 +414,18 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
         verify_required_fields(required_fields(identity['config']),answer['designs'][0])
     from wqb.expression_planning import expression_mode, selected_fields
     generic=expression_mode(identity['config'])
+    expansion = None
     if generic:
         answer=dict(answer,selection=selected_fields(answer['designs']))
+        # Every new Scout contrast must extend an economic hypothesis, not
+        # spend its fork budget on tuning the same function. Completed historical
+        # plans remain readable, not an alternative submission path.
+        if identity['config'].get('scout_fork_limit') is not None and task.get('status') != 'completed':
+            from wqb.scout_hypothesis import require_economic_extension, exact_fields
+            design = answer['designs'][0]
+            kind = require_economic_extension(design['baseline'], design['treatment'])
+            added = sorted(exact_fields(design['treatment']) - exact_fields(design['baseline']))
+            expansion = dict(kind=kind, added_fields=[list(pair) for pair in added], economic_meaning='proposed_unverified')
     selection = _identities(answer)
     _check_parallel_selection(identity['config'], selection)
     resources, annotation, repair = _resolved_context(task, selection, [] if generic else _design_source_refs(answer['designs']),
@@ -481,9 +491,12 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
         notes = design_advisories(answer['designs'], resources['operator_rows'], identity['scope'])
     if draft:
         return dict(valid=True, validated_kind='tree', expressions=[], annotation_context=base_annotation,
-                    diagnostics=[], authority='offline_only', **(dict(usage_advisories=notes) if notes else {}))
+                    diagnostics=[], authority='offline_only', **(dict(usage_advisories=notes) if notes else {}),
+                    **(dict(scout_expansion=expansion) if expansion else {}))
     if notes and task.get('status') != 'completed':
         selected_context['operator_usage_advisories'] = notes
+    if expansion is not None:
+        selected_context['scout_expansion'] = expansion
     return dict(resources=resources, answer=actual_answer, repair_search_policy=repair,
                 selected_context=selected_context, **(dict(review_tree=tree, review_resources=tree_resources) if review else {}))
 
@@ -498,6 +511,8 @@ def _operator_names(value) -> set:
         if isinstance(node, dict):
             if node.get('kind') == 'call' and isinstance(node.get('operator'), str):
                 found.add(node['operator'])
+            if node.get('edit') == 'operator' and isinstance(node.get('grid'), list):
+                found.update(item for item in node['grid'] if isinstance(item,str))
             for item in node.values():
                 visit(item, depth + 1)
         elif isinstance(node, list):
@@ -858,8 +873,8 @@ def create_retrieval_model_runner(directory: Path, config: dict, check_cancelled
         task = authenticated_design_task(directory)
         if task['brief'] != brief:
             raise ValueError('retrieval model brief changed')
-        from wqb.scout_field_contract import preregistered_answer
-        declared=preregistered_answer(task['identity']['config'])
+        from wqb.scout_field_contract import preregistered_answer, validate_new_preregistered_contrast
+        declared=validate_new_preregistered_contrast(task['identity']['config'])
         if declared is not None:
             if (declared!=preregistered_answer(config) or not task['identity']['config'].get('retrieval_owner')
                     or task['identity']['config'].get('retrieval_review_owner')):

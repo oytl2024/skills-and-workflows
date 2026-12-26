@@ -63,6 +63,16 @@ def preregistered_answer(config):
             targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
 
 
+def validate_new_preregistered_contrast(config):
+    """Reject a same-hypothesis tuning plan before any live retrieval or CLI call."""
+    answer=preregistered_answer(config)
+    if answer is not None:
+        from wqb.scout_hypothesis import require_economic_extension
+        design=answer['designs'][0]
+        require_economic_extension(design['baseline'],design['treatment'])
+    return answer
+
+
 def verified_preregistered_initials(root):
     """Task-bound completed explicit contrast sources, not model receipts or cost claims."""
     from pathlib import Path

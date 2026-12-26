@@ -283,7 +283,7 @@ class TreeRuntimeTests(unittest.TestCase):
             return runs / 'lane'
 
         self.fixture = ResearchTreeTests()
-        self.fixture.setUp(make_lane, policy_update=dict(deterministic_repair=True, expression_tool_version=1, technical_exploration_version=1) if adaptive_repair else None)
+        self.fixture.setUp(make_lane, policy_update=dict(expression_tool_version=1,technical_exploration_version=1,**(dict(deterministic_repair=True) if adaptive_repair else {})),scout_economic=True)
         self.addCleanup(self.fixture.doCleanups)
         self.run = lane = self.fixture.run
         group = self.group
@@ -389,18 +389,19 @@ class TreeRuntimeTests(unittest.TestCase):
             self.assertIn(parent['expression'], argv[-1])
             directory = self.run / 'scout_rounds/round-2'
             node = field('pulse_field','other' if case in ('wrong_dataset','wrong_dataset_model') else 'fictional')
-            proposed = dict(summary='Evaluate longer signal horizon.', selection=[], history_selection=[], data_characteristics=[],
-                designs=[dict(design_version=4,hypothesis='Test persistence of the impulse.',
-                    baseline=call('ts_delta',node,literal(5)), treatment=call('ts_mean',call('ts_delta',node,literal(5)),literal(22)),repair_recipe={})],
+            base=call('trade_when',dict(kind='binary',operator='>',left=node,right=literal(0)),call('ts_delta',node,literal(5)),literal(-1))
+            proposed = dict(summary='Evaluate an additional economic condition.', selection=[], history_selection=[], data_characteristics=[],
+                designs=[dict(design_version=4,hypothesis='Test whether a distinct state gate filters the impulse.',
+                    baseline=base, treatment=call('if_else',dict(kind='binary',operator='<',left=node,right=literal(0)),base,literal(0)),repair_recipe={})],
                 tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
             if new_field:
-                proposed['designs'][0]['treatment']=call('add',call('ts_delta',node,literal(5)),field('other_field','fictional'))
+                proposed['designs'][0]['treatment']=call('add',base,field('other_field','fictional'))
                 if case not in ('new_field_no_rule','retire_no_rule','retire_recovered_repair'):
                     proposed['designs'][0]['repair_recipe']=dict(rules=[dict(edit='parameter',
-                        path=['args',0,'args',1],grid=[22],target_metric='fitness',target_direction='increase')])
+                        path=['args',0,'args',1,'args',1],grid=[22],target_metric='fitness',target_direction='increase')])
             if case=='parameter_only':
-                proposed['designs'][0]['treatment']=call('ts_delta',node,literal(22))
+                proposed['designs'][0]['treatment']=call('trade_when',dict(kind='binary',operator='>',left=node,right=literal(1)),call('ts_delta',node,literal(5)),literal(-1))
             if case=='bad_parent':
                 proposed['designs'][0]['baseline']=node
             if case=='stop_plan':
@@ -425,7 +426,7 @@ class TreeRuntimeTests(unittest.TestCase):
                     rows.append(dict(id='other_field',dataset=dict(id='fictional'),type='MATRIX'))
                 return dict(results=rows,count=len(rows))
             if path == '/operators':
-                return [dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)')]+([dict(name='add',definition='add(x,y)')] if new_field else [])
+                return [dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='add',definition='add(x,y)')] if new_field else [])
             self.fail('unexpected resource '+path)
         resources.get_json.side_effect=resource
         client=WQBClient();client.authenticated=True
@@ -493,7 +494,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 self.assertFalse((self.run/'all_alphas.jsonl').exists())
             return
         self.assertIsInstance(posts[0],dict)
-        self.assertEqual(posts[0]['regular'],'add(ts_delta(pulse_field, 5), other_field)' if new_field else 'ts_mean(ts_delta(pulse_field, 5), 22)')
+        self.assertEqual(posts[0]['regular'],'add(trade_when(pulse_field > 0, ts_delta(pulse_field, 5), -1), other_field)' if new_field else 'if_else(pulse_field < 0, trade_when(pulse_field > 0, ts_delta(pulse_field, 5), -1), 0)')
         self.assertEqual(read_daily_budget(self.run)['task_used'],3)
         self.assertEqual(result['adaptive_scout']['status'],'finished')
         self.assertEqual(len(result['adaptive_scout']['rows']),3)
@@ -670,7 +671,7 @@ class TreeRuntimeTests(unittest.TestCase):
             plan=prepare_persisted_search(self.run,measured,[],1)
             self.assertEqual(verify_persisted_search(self.run,plan),plan)
             if case!='new_field_no_rule':
-                self.assertEqual([r['expression'] for r in plan['variants']],['add(ts_delta(pulse_field, 22), other_field)'])
+                self.assertEqual([r['expression'] for r in plan['variants']],['add(trade_when(pulse_field > 0, ts_delta(pulse_field, 22), -1), other_field)'])
             else:
                 self.assertEqual(plan['variants'],[])
                 self.assertEqual(plan['stop_reason'],'search_space_exhausted')

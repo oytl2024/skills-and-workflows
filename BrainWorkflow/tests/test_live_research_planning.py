@@ -37,6 +37,28 @@ def _fictional_field_page(path, parent_case=None, lanes=1, *, continuation=False
     return dict(results=rows[offset:offset+limit],count=len(rows))
 
 
+def _economic_design(name='signal',dataset='d'):
+    """A fictional initial regime gate, not a same-variable smoothing trial."""
+    from tests.test_expression_tools import call,field,literal
+    result=design(); x=field(name,dataset); base=call('rank',x)
+    result.update(baseline=base,treatment=call('trade_when',
+        dict(kind='binary',operator='>',left=x,right=literal(0)),base,literal(-1)))
+    return result
+
+
+def _decision_extension(base,name,dataset,third=False):
+    from tests.test_expression_tools import call,field,literal
+    x=field(name,dataset)
+    return (call('trade_when',dict(kind='binary',operator='>',left=x,right=literal(1)),base,
+                 dict(kind='binary',operator='<',left=x,right=literal(-1))) if third else
+            call('if_else',dict(kind='binary',operator='<',left=x,right=literal(0)),base,literal(0)))
+
+
+def _decision_expression(base,name,third=False):
+    return (f'trade_when({name} > 1, {base}, {name} < -1)' if third else
+            f'if_else({name} < 0, {base}, 0)')
+
+
 class LiveResearchPlanningTests(unittest.TestCase):
     def test_hump_scale_advisories_survive_draft_and_completed_plan_without_syntax_rejection(self):
         from wqb.config import DEFAULT_CONFIG
@@ -79,6 +101,42 @@ class LiveResearchPlanningTests(unittest.TestCase):
             verify_resources(result['resources'], SCOPE)
             self.assertEqual(client.get_json.call_count, 2)
 
+    def test_initial_scout_rejects_pure_function_tuning_but_accepts_a_new_condition(self):
+        from copy import deepcopy
+        from wqb.config import DEFAULT_CONFIG
+        from wqb.retrieval_research_planning import prepare_retrieval_design, query_design_task
+        from tests.test_expression_tools import call, field, literal
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary); directory = root/'planning'
+            config = dict(DEFAULT_CONFIG, **SCOPE, live_mcp_version=1, expression_tool_version=1,
+                independent_tasks_version=1, direct_knowledge_version=1, scout_fork_limit=1,
+                plan_depth=1,initial_hypotheses=1,measurement_period=dict(start='2014-01-01',end='2023-12-29'))
+            pair = design(); base = call('rank',field()); pair['baseline'] = base
+            pair['treatment'] = call('ts_mean',base,literal(5))
+            answer = dict(summary='One economic contrast.',designs=[pair],selection=[],history_selection=[],data_characteristics=[],
+                tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
+                    targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
+            client = Mock()
+            client.get_json.side_effect = [dict(results=[dict(id='signal',dataset=dict(id='d'),type='MATRIX')],count=1),
+                [dict(name='rank',definition='rank(x)'),dict(name='ts_mean',definition='ts_mean(x,d)'),
+                 dict(name='trade_when',definition='trade_when(x,y,z)')]]
+            def model(_):
+                query_design_task(directory,'get_datafields',{}); query_design_task(directory,'get_operators',{})
+                rejected=query_design_task(directory,'validate',dict(answer=answer))
+                self.assertFalse(rejected['valid'],rejected)
+                self.assertIn('Repair',rejected['diagnostics'][0]['message'])
+                gated=deepcopy(answer)
+                gated['designs'][0]['treatment']=call('trade_when',dict(kind='binary',operator='>',left=field(),right=literal(0)),base,literal(-1))
+                validated=query_design_task(directory,'validate',dict(answer=gated))
+                self.assertTrue(validated['valid'])
+                self.assertEqual(validated['scout_expansion'],dict(kind='new_economic_decision_logic',added_fields=[],economic_meaning='proposed_unverified'))
+                return gated
+            with patch('wqb.client.WQBClient',return_value=client):
+                result=prepare_retrieval_design(directory,root/'knowledge',SCOPE,dict(option_id='test'),config,
+                    model_runner=model,check_cancelled=lambda:None)
+            self.assertEqual(result['status'],'completed',result)
+            self.assertEqual(result['selected_context']['scout_expansion']['kind'],'new_economic_decision_logic')
+
     def test_incremental_start_seals_only_first_fork_and_retains_total_depth(self):
         from copy import deepcopy
         from types import SimpleNamespace
@@ -119,12 +177,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
             session.request.return_value = response
             advance_inventory(paths.run_root,inventory,generation='fictional-history',page_limit=50,
                               max_requests=1,expires_at=time.time()+120)
-            answer = dict(summary='One controlled experiment.', designs=[design()], selection=[], history_selection=[],
+            answer = dict(summary='One controlled experiment.', designs=[_economic_design()], selection=[], history_selection=[],
                 data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(node_id='r', parent_id=None,
                     parent_arm_id=None, design_index=0, targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
             client = Mock()
             client.get_json.side_effect = [dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
-                [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)')]]
+                [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)'), dict(name='trade_when',definition='trade_when(x,y,z)')]]
             calls = []
             def model(directory, brief):
                 calls.append(directory)
@@ -209,7 +267,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 treatment=[['d','signal'],['new','missing' if required_case=='missing' else 'novel']])
             config['retrieval_max_queries']=4 if required_case=='no_lookups' else 5
         if deterministic:
-            value=design()
+            value=_economic_design()
             config.update(planning_hypothesis=value['hypothesis'],planning_required_fields=dict(
                 baseline=[['d','signal']],treatment=[['d','signal']]),
                 planning_contrast={key:value[key] for key in ('baseline','treatment','repair_recipe')})
@@ -218,7 +276,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         config['research_policy'] = dict(preplanned_tree_version=1, execution_package_version=1,
             retrieval_design_version=1, direct_knowledge_version=1, live_mcp_version=1)
         (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config), encoding='utf8')
-        answer = dict(summary='One controlled experiment.', designs=[design()], selection=[], history_selection=[],
+        answer = dict(summary='One controlled experiment.', designs=[_economic_design()], selection=[], history_selection=[],
             data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(node_id='r', parent_id=None,
                 parent_arm_id=None, design_index=0, targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
         client = Mock()
@@ -226,7 +284,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             if path.startswith('/data-fields?'):
                 return _fictional_field_page(path,parent_case or ('hidden' if required_case else None),lanes)
             if path=='/operators':
-                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]+([dict(name='add',definition='add(x,y)')] if required_case else [])
+                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='add',definition='add(x,y)')] if required_case else [])
             self.fail('unexpected fictional resource '+path)
         client.get_json.side_effect=resources
         models, jobs = [], []
@@ -265,8 +323,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     planned['designs'][0]['treatment']=call('rank',call('add',call('ts_delta',field('signal','d'),literal(22)),field('novel','new')))
             if index==1:
                 from tests.test_expression_tools import call,field,literal
-                planned['designs'][0]['baseline']=call('rank',field('other','e'))
-                planned['designs'][0]['treatment']=call('rank',call('ts_delta',field('other','e'),literal(22)))
+                planned['designs'][0]=_economic_design('other','e')
             Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(scout_wire_answer(brief['output_schema'],planned)))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
                 usage=dict(input_tokens=200,cached_input_tokens=50,output_tokens=40))),'')
@@ -462,7 +519,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             baseline,treatment=(node['expected'][key] for key in ('baseline','treatment'))
             period=baseline['period']
             name,dataset=('signal','d') if index==0 else ('other','e')
-            child_expression=(f'rank(add(ts_delta({name}, 22), novel))' if parent_case else f'ts_mean(rank(ts_delta({name}, 22)), 5)')
+            child_expression=(f"add({treatment['expression']}, novel)" if parent_case else _decision_expression(treatment['expression'],name))
             expected[member]=(baseline,treatment,name,dataset)
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=.3,fitness=.2,turnover=.2,returns=.02),
@@ -476,15 +533,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
             baseline,treatment,name,dataset=expected[runs[0]]
             metrics[baseline['simulation_identity']].update(sharpe=-1.,fitness=-.53,returns=-.0721,turnover=.2563)
             metrics[treatment['simulation_identity']].update(sharpe=-1.71,fitness=-.75,returns=-.1149,turnover=.5942)
-            metrics[cli.simulation_identity_hash(f'ts_mean(rank({name}), 5)',baseline['settings'])]=dict(
+            metrics[cli.simulation_identity_hash(_decision_expression(baseline['expression'],name),baseline['settings'])]=dict(
                 sharpe=.4,fitness=.3,turnover=.2,returns=.03)
         if economic_feedback:
             self.assertEqual((lanes,cap,depth),(1,4,3))
             baseline,treatment,name,dataset=expected[runs[0]]
             # First extension fails; retain actual incumbent, not the failed branch.
-            metrics[cli.simulation_identity_hash(f'ts_mean(rank(ts_delta({name}, 22)), 5)',baseline['settings'])].update(
+            metrics[cli.simulation_identity_hash(_decision_expression(treatment['expression'],name),baseline['settings'])].update(
                 sharpe=.05,fitness=.01,returns=.001)
-            metrics[cli.simulation_identity_hash(f'rank(add(ts_delta({name}, 22), novel))',baseline['settings'])]=dict(
+            metrics[cli.simulation_identity_hash(f"add({treatment['expression']}, novel)",baseline['settings'])]=dict(
                 sharpe=.5,fitness=.4,turnover=.2,returns=.04)
         if large_feedback:
             self.assertEqual(lanes,1)
@@ -492,7 +549,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             for row in metrics.values():
                 row.update(drawdown=.03,margin=.004,fictional_audit='raw-only-'+'x'*3500)
             baseline,treatment,name,dataset=expected[runs[0]]
-            metrics[cli.simulation_identity_hash(f'ts_std(ts_mean(rank(ts_delta({name}, 22)), 5), 5)',baseline['settings'])]=dict(
+            metrics[cli.simulation_identity_hash(_decision_expression(_decision_expression(treatment['expression'],name),name,third=True),baseline['settings'])]=dict(
                 sharpe=.5,fitness=.4,turnover=.2,returns=.04,drawdown=.02,
                 margin=.005,fictional_audit='raw-only-'+'y'*3500)
         transport=OfflineResearchTransport(metrics)
@@ -515,7 +572,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     return response
                 if path=='/operators' and method=='GET':
                     response=requests.Response();response.status_code=200
-                    response._content=json.dumps([dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)'),dict(name='ts_std',definition='ts_std(x,d)')]+([dict(name='add',definition='add(x,y)')] if parent_case or economic_feedback else [])).encode()
+                    response._content=json.dumps([dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)'),dict(name='ts_mean',definition='ts_mean(x,d)'),dict(name='ts_std',definition='ts_std(x,d)')]+([dict(name='add',definition='add(x,y)')] if parent_case or economic_feedback else [])).encode()
                     return response
                 if path.startswith('/alphas/') and method=='GET' and not path.endswith('/check'):
                     details=transport.details[path.split('/')[2]]
@@ -558,11 +615,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertIn(baseline['simulation_identity'],transport.posted)
             self.assertIn(treatment['simulation_identity'],transport.posted)
             model_calls.append(parent)
-            base=call('rank',field(name,dataset)) if parent==baseline['expression'] else call('rank',call('ts_delta',field(name,dataset),literal(22)))
+            from wqb.expression_tools import expression_ast
+            base=expression_ast(parent,dict(field_rows=[dict(dataset_id=d,field_id=f) for d,f,_ in claim['parent']['fields']]))
             if large_feedback:
-                first=call('rank',call('ts_delta',field(name,dataset),literal(22)))
-                self.assertEqual(parent,f'rank(ts_delta({name}, 22))' if round_index==2 else f'ts_mean(rank(ts_delta({name}, 22)), 5)')
-                base=first if round_index==2 else call('ts_mean',first,literal(5))
+                self.assertEqual(parent,treatment['expression'] if round_index==2 else _decision_expression(treatment['expression'],name))
                 feedback=claim['feedback']
                 self.assertNotIn('version',feedback)
                 self.assertEqual(feedback['parent']['fields'],[[dataset,name,'MATRIX']])
@@ -601,7 +657,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertEqual(latest['outcome'],'accepted')
                 else:
                     self.assertEqual(origin['hypothesis'],design()['hypothesis'])
-                    self.assertEqual(latest['hypothesis'],'Does smoothing reduce transitory noise?')
+                    self.assertEqual(latest['hypothesis'],'Does a distinct state filter isolate transient pressure?')
                     self.assertEqual(latest['round'],2)
                     self.assertEqual(latest['outcome'],'rejected')
                     self.assertEqual(latest['baseline_identity'],treatment['simulation_identity'])
@@ -632,9 +688,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
                             _history(run,round_index)
                     finally:
                         previous.write_bytes(original_task)
-            proposed=dict(summary='Test distinct horizon after measured result.',selection=[],history_selection=[],data_characteristics=[],
-                designs=[dict(design_version=4,hypothesis='Does smoothing reduce transitory noise?',baseline=base,
-                    treatment=call('ts_std' if large_feedback and round_index==3 else 'ts_mean',base,literal(5)),repair_recipe={})],
+            proposed=dict(summary='Test a distinct condition after measured result.',selection=[],history_selection=[],data_characteristics=[],
+                designs=[dict(design_version=4,hypothesis='Does a distinct state filter isolate transient pressure?',baseline=base,
+                    treatment=_decision_extension(base,name,dataset,third=large_feedback and round_index==3),repair_recipe={})],
                 tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
             schema=read_design_task(directory)['brief']['output_schema']
@@ -644,7 +700,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual([(r['dataset']['id'],r['id']) for r in page['items']],[('new','novel')])
                 proposed['designs'][0].update(
                     hypothesis='A distinct factor may offset a transitory effect; competing explanation is noise. Test positive increment; reject on lower fitness.',
-                    treatment=call('rank',call('add',call('ts_delta',field(name,dataset),literal(22)),field('novel','new'))))
+                    treatment=call('add',base,field('novel','new')))
             if parent_case:
                 self.assertIn(parent_case,('hidden',),'Missing or changed parent must not start a model')
                 facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
@@ -655,8 +711,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 from wqb.retrieval_research_planning import query_design_task
                 page=query_design_task(directory,'get_datafields',dict(dataset_id='new',search='novel',limit=1),origin='mcp')
                 self.assertEqual([(row['dataset']['id'],row['id']) for row in page['items']],[('new','novel')])
-                proposed['designs'][0]['treatment']=call('rank',call('add',
-                    call('ts_delta',field(name,dataset),literal(22)),field('novel','new')))
+                proposed['designs'][0]['treatment']=call('add',base,field('novel','new'))
             if stop_during_model:
                 self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
             Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(scout_wire_answer(schema,proposed)))
@@ -1089,20 +1144,18 @@ class LiveResearchPlanningTests(unittest.TestCase):
             config = dict(DEFAULT_CONFIG, live_mcp_version=1, expression_tool_version=1, direct_knowledge_version=1,
                 independent_tasks_version=1, plan_depth=2, initial_hypotheses=4, parallel_workflows=1,
                 measurement_period=dict(start='2014-01-01', end='2023-12-29'), **SCOPE)
-            answer = dict(summary='Test a sentiment-change hypothesis.', designs=[design()], selection=[],
+            answer = dict(summary='Test a sentiment-change hypothesis.', designs=[_economic_design()], selection=[],
                 history_selection=[], data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(
                     node_id='r', parent_id=None, parent_arm_id=None, design_index=0,
                     targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
             from tests.test_expression_tools import call
-            treatment = answer['designs'][0]['treatment']
-            answer['designs'][0]['treatment'] = call('rank', call('rank', treatment))
             client = Mock()
             def get(path):
                 """Input: relative API path str. Output: explicit offline scoped response, never real requests."""
                 if path.startswith('/data-fields?'):
                     return dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX', description='Sentiment')], count=1)
                 if path == '/operators':
-                    return [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)')]
+                    return [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)')]
                 self.fail('unexpected resource read: ' + path)
             client.get_json.side_effect = get
 

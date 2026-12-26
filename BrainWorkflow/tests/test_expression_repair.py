@@ -93,6 +93,28 @@ class ExpressionRepairTests(unittest.TestCase):
         self.assertEqual(result['variants'],[])
         self.assertEqual(result['status'],'exhausted',result)
 
+    def test_finite_operator_replacement_preserves_exact_variables_and_rejects_logic_swap(self):
+        from wqb.expression_repair import compile_policy
+        from wqb.repair_search import prepare_search
+        parent, resources, recipe = repair_fixture()
+        recipe['rules'] = [dict(edit='operator', path=[], grid=['ts_mean','rank','missing','trade_when'],
+            target_metric='fitness',target_direction='increase')]
+        from wqb.retrieval_research_planning import _operator_names
+        self.assertEqual(_operator_names(recipe),{'ts_mean','rank','missing','trade_when'})
+        result = prepare_search(Path('.'), parent, [], 8, compile_policy(resources, [recipe]))
+        self.assertEqual(result['status'],'validated',result)
+        self.assertEqual([variant['expression'] for variant in result['variants']], ['ts_mean(signal, 22)'])
+        self.assertEqual(result['variants'][0]['repair_action'],'deterministic_operator')
+        self.assertEqual(len(result['skipped']),3)
+
+    def test_new_decision_gate_is_not_a_repair_wrapper(self):
+        from wqb.expression_repair import compile_policy, validate_proposed_wrappers
+        parent, resources, recipe = repair_fixture()
+        recipe['rules']=[dict(edit='wrap',template=call('trade_when',literal(1),dict(kind='parent'),literal(-1)),
+            grid=[1],target_metric='fitness',target_direction='increase')]
+        with self.assertRaisesRegex(ValueError,'Scout'):
+            validate_proposed_wrappers(compile_policy(resources,[recipe]))
+
     def test_field_replacement_is_not_a_parameter_edit(self):
         from wqb.expression_repair import compile_policy
         from wqb.repair_search import prepare_search

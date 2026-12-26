@@ -615,11 +615,12 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
             from wqb.scout_token_budget import token_limit
             planning_budget = token_limit(config, policy['parallel_workflows'])
             identity['planning_token_budget'] = planning_budget
-            from wqb.scout_field_contract import required_fields, preregistered_hypothesis, preregistered_answer
+            from wqb.scout_field_contract import required_fields, preregistered_hypothesis
             if 'planning_contrast' in config:
                 if policy['parallel_workflows']!=1:
                     raise ValueError('one preregistered typed contrast requires one distinct lane')
-                preregistered_answer(config)
+                from wqb.scout_field_contract import validate_new_preregistered_contrast
+                validate_new_preregistered_contrast(config)
                 identity['planning_contrast']=deepcopy(config['planning_contrast'])
             if 'planning_hypothesis' in config:
                 identity['planning_hypothesis']=preregistered_hypothesis(config)

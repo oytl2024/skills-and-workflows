@@ -70,8 +70,8 @@ def load_start_config(paths) -> dict:
         from wqb.scout_field_contract import required_fields
         clean['planning_required_fields']=required_fields(config)
     if 'planning_contrast' in config:
-        from wqb.scout_field_contract import preregistered_answer
-        preregistered_answer(config)
+        from wqb.scout_field_contract import validate_new_preregistered_contrast
+        validate_new_preregistered_contrast(config)
         clean['planning_contrast']=deepcopy(config['planning_contrast'])
     policy = config.get('research_policy', {})
     if not isinstance(policy, dict):

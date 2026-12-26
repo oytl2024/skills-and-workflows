@@ -52,8 +52,14 @@ class ResearchGroupTests(unittest.TestCase):
                     return reserve_payloads(runs/lane,payload)
                 except RuntimePaused:
                     return []
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                claims=list(pool.map(reserve,('lane-0','lane-1')))
+            from tests.test_expression_tools import call,field,literal
+            baseline=call('rank',field()); treatment=call('trade_when',
+                dict(kind='binary',operator='>',left=field(),right=literal(0)),baseline,literal(-1))
+            fake_attachment=dict(tree=dict(nodes=[dict(pair_receipt=dict(experiment=dict(arms=[
+                dict(arm_id='baseline',feature=baseline),dict(arm_id='treatment',feature=treatment)])))]))
+            with patch('wqb.research_tree._load',return_value=(fake_attachment,{})):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    claims=list(pool.map(reserve,('lane-0','lane-1')))
             self.assertEqual(sorted(map(len,claims)),[0,1])
             ledger=json.loads((root/'research_groups/simulation_reservations.json').read_text())
             self.assertEqual(len(ledger),1)

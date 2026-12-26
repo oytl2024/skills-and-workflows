@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 import math
+import re
 
 from wqb.expression_tools import compile_expression, expression_ast, expression_digest
 from wqb.repair_trace import TARGET_DIRECTIONS
@@ -34,7 +35,7 @@ def compile_policy(resources: dict, recipes: list, base_policy: dict | None = No
         rule.update(priority=item.get('priority',0),target_metric=item.get('target_metric','fitness'),
             target_direction=item.get('target_direction','increase'),parameter_direction=item.get('parameter_direction','any'),
             rationale=item.get('rationale',''),requires={},evidence_refs=[],basis='project_hypothesis',
-            effect='planned_ast_edit' if item.get('edit') in ('wrap','parameter') else 'planned_setting_edit')
+            effect='planned_ast_edit' if item.get('edit') in ('wrap','parameter','operator') else 'planned_setting_edit')
         rule['rule_id']='expression_rule_'+expression_digest(rule)
         if not any(other['rule_id']==rule['rule_id'] for other in rules): rules.append(rule)
     context=dict(scope=deepcopy(resources.get('scope',resources.get('evidence_pack',{}).get('scope'))),
@@ -47,8 +48,9 @@ def compile_policy(resources: dict, recipes: list, base_policy: dict | None = No
     if resources.get('call_shape_version') == 1:
         context['call_shape_version'] = 1
         raw = {row['operator']: row for row in resources['operator_rows']}
+        source_keys=('raw_definition','raw_description') + (('operator_scope',) if any(rule['edit']=='operator' for rule in rules) else ())
         for row in context['operator_rows']:
-            row.update({k: raw[row['operator']][k] for k in ('raw_definition','raw_description') if k in raw[row['operator']]})
+            row.update({k: raw[row['operator']][k] for k in source_keys if k in raw[row['operator']]})
     return validate_policy(dict(schema_version=POLICY_VERSION,expression_tool_version=1,rulebook_id='frozen-expression-search-v1',
         rules=rules,traits={},resources=context))
 
@@ -64,7 +66,7 @@ def validate_policy(policy: dict) -> dict:
     result=deepcopy(policy)
     seen=set()
     for rule in result['rules']:
-        if (rule.get('edit') not in SETTING_EDITS|{'wrap','parameter'} or
+        if (rule.get('edit') not in SETTING_EDITS|{'wrap','parameter','operator'} or
                 rule.get('target_metric') not in TARGET_DIRECTIONS or
                 rule.get('target_direction')!=TARGET_DIRECTIONS[rule['target_metric']] or
                 type(rule.get('priority')) is not int or rule.get('parameter_direction') not in ('increase','decrease','any') or
@@ -76,6 +78,11 @@ def validate_policy(policy: dict) -> dict:
         if rule['edit']=='parameter' and (not isinstance(rule.get('path'),list) or not rule['path'] or
                 any(type(key) not in (int,str) for key in rule['path'])):
             raise ValueError('parameter edit requires a structural literal path')
+        if rule['edit']=='operator' and (not isinstance(rule.get('path'),list)
+                or any(type(key) not in (int,str) for key in rule['path'])
+                or rule['parameter_direction']!='any' or any(not isinstance(value,str)
+                    or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}', value) for value in rule['grid'])):
+            raise ValueError('operator edit requires a call-node path and finite operator-name grid')
         if 'trigger' in rule:
             from wqb.repair_search import _metric_rule
             _metric_rule(rule)
@@ -97,6 +104,10 @@ def _wrap(template, parent, value):
                 counts[kind]+=1
                 return deepcopy(parent) if kind=='parent' else dict(kind='literal',value=value)
             if kind=='field': raise ValueError('Repair wrapper cannot introduce a field')
+            if kind=='call':
+                from wqb.scout_hypothesis import DECISION_GATES
+                if node.get('operator') in DECISION_GATES:
+                    raise ValueError('new decision logic belongs to Scout, not a Repair wrapper')
             return {key:replace(part,depth+1) for key,part in node.items()}
         if isinstance(node,list): return [replace(part,depth+1) for part in node]
         return deepcopy(node)
@@ -137,6 +148,26 @@ def _parameter(parent, path, value):
     return result
 
 
+def _operator(parent, path, value, operator_rows):
+    """Replace one function, not its argument AST or an economic decision gate."""
+    from wqb.scout_hypothesis import DECISION_GATES, PREDICATE_CALLS
+    from wqb.live_research_resources import explicit_non_regular
+    result = deepcopy(parent)
+    node = result
+    for key in path:
+        node = node[key]
+    if not isinstance(node,dict) or node.get('kind')!='call':
+        raise ValueError('operator path must select an existing call')
+    decision_operators=set(DECISION_GATES)|PREDICATE_CALLS|{'and','or','not'}
+    if node.get('operator') in decision_operators or value in decision_operators:
+        raise ValueError('changing decision logic belongs to Scout')
+    matches = [row for row in operator_rows if row.get('operator')==value]
+    if len(matches)!=1 or explicit_non_regular(matches[0].get('operator_scope')):
+        raise ValueError('replacement operator not established in the frozen REGULAR catalog')
+    node['operator'] = value
+    return result
+
+
 def prepare_search(parent: dict, history: list, allowance: int, policy: dict) -> dict:
     """Input: measured incumbent/history/allowance/frozen policy. Output: existing deterministic plan schema; no IO/model/API."""
     from wqb.cli import simulation_identity_hash
@@ -158,6 +189,8 @@ def prepare_search(parent: dict, history: list, allowance: int, policy: dict) ->
             return dict(result,status='exhausted',stop_reason='search_space_exhausted',remaining_candidates=0)
         context=frozen['resources']
         source=expression_ast(parent['expression'],context)
+        from wqb.scout_hypothesis import exact_fields
+        source_fields=exact_fields(source)
         for rule in frozen['rules']:
             if not isinstance(parent.get('metrics'),dict) or not isinstance(parent['metrics'].get(rule['target_metric']),(int,float)):
                 result['skipped'].append(dict(rule_id=rule['rule_id'],reason='target_unmeasured')); continue
@@ -175,6 +208,8 @@ def prepare_search(parent: dict, history: list, allowance: int, policy: dict) ->
                         direction=rule['parameter_direction']
                         if direction!='any' and not (value>current if direction=='increase' else value<current): continue
                         node=_parameter(source,rule['path'],value)
+                    elif rule['edit']=='operator':
+                        node=_operator(source,rule['path'],value,context['operator_rows'])
                     else:
                         node=source
                         current=settings.get(rule['edit'])
@@ -182,13 +217,15 @@ def prepare_search(parent: dict, history: list, allowance: int, policy: dict) ->
                         if direction!='any' and not (value>current if direction=='increase' else value<current): continue
                         settings[rule['edit']]=value
                         _settings(settings,context['scope'])
+                    if exact_fields(node)!=source_fields:
+                        raise ValueError('Repair must preserve the complete economic field set')
                     compiled=compile_expression(node,context,context['scope'])
                     if not compiled['valid']: raise ValueError(json.dumps(compiled['diagnostics']))
                     expression=compiled['expression']
                     identity=simulation_identity_hash(expression,settings)
                     if identity in used: continue
                     used.add(identity)
-                    edit='transform' if rule['edit'] in ('wrap','parameter') else rule['edit']
+                    edit='transform' if rule['edit'] in ('wrap','parameter','operator') else rule['edit']
                     decision=dict(action='test',edit=edit,value=value if type(value) in (int,float) or edit!='transform' else ordinal,
                         parameter_value=value,rule_id=rule['rule_id'],effect=rule['effect'],target_metric=rule['target_metric'],
                         target_direction=rule['target_direction'],basis='project_hypothesis',rationale=rule['rationale'],

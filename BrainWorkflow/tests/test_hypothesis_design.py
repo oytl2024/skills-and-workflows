@@ -520,7 +520,7 @@ def source_backed_compiler_fixture():
     return design, resources, scope
 
 
-def compiler_fixture(kind='level', treatment=False):
+def compiler_fixture(kind='level', treatment=False, scout_economic=False):
     """Input: feature kind str/pair bool. Output: normalized design/resources/scope dicts."""
     import json
     answer, pack = fixture()
@@ -556,6 +556,11 @@ def compiler_fixture(kind='level', treatment=False):
             parameters.append(dict(name='d', type='INTEGER', required=True))
         operators.append(dict(operator=name, definition=dict(description=description,
             input_types=inputs, output_type='MATRIX', parameters=parameters)))
+    if scout_economic:
+        operators.append(dict(operator='trade_when',definition=dict(description='Fictional stateful value selector.',
+            input_types=['MATRIX','MATRIX','FLOAT'],output_type='MATRIX',parameters=[
+                dict(name='x',type='MATRIX',required=True),dict(name='y',type='MATRIX',required=True),
+                dict(name='z',type='FLOAT',required=True)])))
     path = 'raw/platform/fictional/compiler.json'
     text = json.dumps(dict(fields=[dict(field=dict(id=row['field_id'],
         description=row['field_description'], type=row['field_type'],

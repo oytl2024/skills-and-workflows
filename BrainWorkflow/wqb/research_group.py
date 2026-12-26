@@ -441,6 +441,17 @@ def reserve_payloads(run: Path, payload) -> list[str]:
     if not payloads or any(not isinstance(p, dict) or not isinstance(p.get('regular'), str)
                            or not p['regular'] or not isinstance(p.get('settings'), dict) for p in payloads):
         raise ValueError('group simulation requires expression/settings identity')
+    # The POST reservation, not historical reading or polling, enforces the
+    # current Scout research boundary even for an older sealed initial plan.
+    if row.get('scout_fork_limit') is not None:
+        from wqb.research_tree import _load
+        from wqb.scout_hypothesis import require_pair_extension
+        try:
+            attachment, _ = _load(run)
+            node, = attachment['tree']['nodes']
+            require_pair_extension(node['pair_receipt']['experiment'])
+        except (ValueError, OSError, TypeError, KeyError) as error:
+            raise RuntimePaused('current Scout hypothesis boundary: '+str(error)) from error
     identities = [simulation_identity_hash(p['regular'], p['settings']) for p in payloads]
     if not _reserve_identities(Path(row['group_dir']), run.name, identities, submission=True):
         from wqb.cli import read_compact_identity_history

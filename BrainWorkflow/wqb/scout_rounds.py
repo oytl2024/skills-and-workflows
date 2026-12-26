@@ -351,56 +351,9 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False):
 
 
 def require_structural_extension(node):
-    """A single local AST insertion preserves the incumbent's original signal.
-
-    A new exact field or named operator must occur in the treatment; changing
-    only literals, substituting an existing signal, or padding with duplicate
-    operators cannot establish a new Scout experiment. This is a structural
-    test, not a proof of economic meaning or statistical improvement.
-    """
-    arms = {arm['arm_id']: arm['feature'] for arm in node['pair_receipt']['experiment']['arms']}
-    base, child = arms['baseline'], arms['treatment']
-
-    def children(ast):
-        kind = ast['kind']
-        if kind == 'call':
-            return [(('args', i), v) for i, v in enumerate(ast['args'])] + [
-                (('kwargs', k), v) for k, v in sorted(ast['kwargs'].items())]
-        if kind == 'unary':
-            return [(('input',), ast['input'])]
-        if kind == 'binary':
-            return [((k,), ast[k]) for k in ('left', 'right')]
-        return []
-
-    def same(a, b):
-        return _digest(a) == _digest(b)
-
-    def walk(ast):
-        yield ast
-        for _, part in children(ast):
-            yield from walk(part)
-
-    def resources(ast):
-        return {('field', part['dataset_id'], part['field_id']) if part['kind'] == 'field'
-                else ('operator', part['operator']) for part in walk(ast)
-                if part['kind'] in ('field', 'call')}
-
-    def insertion(a, b):
-        # The entire old subtree can be nested inside one new component.
-        if any(same(a, sub) for _, part in children(b) for sub in walk(part)):
-            return True
-        ac, bc = children(a), children(b)
-        if not ac or [key for key, _ in ac] != [key for key, _ in bc]:
-            return False
-        def shape(x):
-            return {k: v for k, v in x.items() if k not in ('args', 'kwargs', 'input', 'left', 'right')}
-        if not same(shape(a), shape(b)):
-            return False
-        differences = [(x, y) for (_, x), (_, y) in zip(ac, bc) if not same(x, y)]
-        return len(differences) == 1 and insertion(*differences[0])
-
-    if not resources(child) - resources(base) or not insertion(base, child):
-        raise ValueError('Scout structural extension requires one insertion retaining the parent signal and adding a new field or named operator; parameter search belongs to Repair')
+    """Require a real variable or decision-logic expansion of the preserved signal."""
+    from wqb.scout_hypothesis import require_pair_extension
+    return require_pair_extension(node['pair_receipt']['experiment'])
 
 
 def validate_parent_plan(task, tree, resources):

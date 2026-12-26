@@ -22,21 +22,36 @@ upgrading an old execution record; do not replay its unknown requests.
    let the model consider the measured contrast and one new hypothesis. A
    later fork must reuse the exact measured parent under identical scope,
    settings, evaluation identity and period; only the novel arm is sent.
-4. For each later fork, the AST gate requires one local insertion that retains
-   the old subtree at that point and adds an exact new field or a named operator
-   absent from the parent. Everything outside the inserted subtree stays the
-   same. For example `rank(ts_delta(x,20))` to
-   `rank(add(ts_delta(x,20),y))` passes structural validation, while changing 20
-   to 21 or replacing x with y alone does not. The gate runs during draft/final
-   validation, before execution and when verifying round results. The compiler
-   separately checks resource binding and technical syntax/types. Structural
-   novelty does not prove a distinct economic mechanism, PIT, predictive quality
-   or mathematical nonequivalence; the hypothesis and WQ evidence matter.
+4. The hypothesis space is distinct from the function-tuning space. Every Scout
+   contrast requires a local AST insertion preserving the baseline signal and
+   either (a) expanding the exact dataset/field set (the economic model omitted
+   a variable or interaction, `f(a,b)` to `f(a,b,c)`), or (b) introducing a new
+   observable data-dependent decision logic governing that retained signal. For
+   example `rank(ts_delta(x,20))` to `rank(add(ts_delta(x,20),y))` is a new
+   variable. Introducing `trade_when` with a dynamic entry/exit predicate or
+   `if_else` with distinct value branches can be new decision logic even when
+   the field set is unchanged. Adding a distinct data-dependent AND/OR predicate
+   to an existing gate while retaining its signal and old predicate is also
+   permitted; re-expressing the same predicate with another threshold is not. Identical branches, constant or trivial
+   self-comparison conditions, mere added operators, changes to existing gate
+   thresholds, parameter-only edits, and replacement of the original signal
+   are not Scout expansions. State the omitted economic variable/condition,
+   interaction, direction, competing explanation and falsifier. The gate runs
+   during draft/final validation for the initial pair and later forks, before
+   new actual POST reservation, and for the measured later pair. Previously
+   measured history remains data; stale nonconforming seals cannot submit
+   new simulations. Structural evidence is not proof of economic meaning,
+   PIT, mathematical nonequivalence or predictive quality. The compiler
+   independently checks resource binding and technical syntax/types.
 5. Stop at the cumulative fork limit, no worthwhile hypothesis, qualified
    incumbent, insufficient budget or unresolved evidence. Each claimed round
    consumes a slot, including unsuccessful planning; no automatic replay.
-   Seed selects verified results. Finite Repair may tune literals/settings or
-   wrappers using the accepted branch's actual resources. Report same-window
+   Seed selects verified results. Finite Repair tunes settings, existing literal paths (including gate thresholds),
+   wrappers or replaces a named operator at a call-node path with a finite grid
+   of actual catalog names, preserving the accepted branch's exact field set.
+   It cannot add fields or introduce/replace decision gates. Operator edits
+   preserve arguments, compile through the same validator and skip invalid or
+   duplicate alternatives. A new conditional hypothesis returns to Scout. Report same-window
    improvement as exploratory, not independent confirmation.
 
 ## Normal configuration

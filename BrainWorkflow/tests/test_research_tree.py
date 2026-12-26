@@ -25,7 +25,7 @@ class ResearchTreeTests(unittest.TestCase):
         self.assertEqual(subject._platform_alternative(node, routes, [{**row, 'platform_validation': 'scope'}])['selected_node_ids'], [])
         self.assertIsNone(subject._platform_alternative(node, routes, [{**row, 'status': 'unknown'}]))
 
-    def setUp(self, make_lane=None, policy_update=None):
+    def setUp(self, make_lane=None, policy_update=None, scout_economic=False):
         """Input: TestCase. Output: None; compile sourced pairs in an isolated owning Start."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -34,7 +34,7 @@ class ResearchTreeTests(unittest.TestCase):
         if not make_lane:
             self.run.mkdir()
         self.vault = self.root / 'knowledge'
-        design, self.compiler_resources, self.scope = compiler_fixture(treatment=True)
+        design, self.compiler_resources, self.scope = compiler_fixture(treatment=True,scout_economic=scout_economic)
         self.period = {'start': '2020-01-01', 'end': '2025-12-31'}
         for relative, text in self.compiler_resources['source_texts'].items():
             path = self.vault / relative
@@ -75,6 +75,11 @@ class ResearchTreeTests(unittest.TestCase):
                 from wqb.expression_planning import normalize_design
                 def ast_for(index):
                     node=field('pulse_field','fictional')
+                    if scout_economic:
+                        impulse=call('ts_delta',node,literal(5))
+                        if index==0: return impulse
+                        if index==1:
+                            return call('trade_when',dict(kind='binary',operator='>',left=node,right=literal(0)),impulse,literal(-1))
                     return node if index==0 else call('ts_delta',node,literal((5,22,122,252)[index-1]))
                 normalized=normalize_design(dict(design_version=4,hypothesis='Offline tree '+name,
                     baseline=ast_for(a),treatment=ast_for(b),repair_recipe={}))

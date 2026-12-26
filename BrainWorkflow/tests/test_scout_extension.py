@@ -38,7 +38,35 @@ class ScoutExtensionTests(unittest.TestCase):
         base = call('rank', core)
         child = call('rank', call('add', core, field('y','d')))
         self.assertEqual(self.check(base, child), 'a'*64)
-        self.assertEqual(self.check(base, call('ts_mean', base, literal(5))), 'a'*64)
+        with self.assertRaisesRegex(ValueError, 'Repair'):
+            self.check(base, call('ts_mean', base, literal(5)))
+
+    def test_same_field_new_conditional_trading_logic_is_a_scout_hypothesis(self):
+        base = call('rank', call('reverse', call('ts_sum', field('returns','pv'), literal(5))))
+        signal = call('subtract', base, literal(.5))
+        def gate(threshold):
+            return call('trade_when', dict(kind='binary',operator='>',left=call('abs',signal),right=literal(threshold)),
+                        signal, dict(kind='binary',operator='<',left=call('abs',signal),right=literal(.1)))
+        self.assertEqual(self.check(base, gate(.2)), 'a'*64)
+        with self.assertRaisesRegex(ValueError, 'Repair'):
+            self.check(gate(.2), gate(.3))
+        with self.assertRaisesRegex(ValueError, 'Repair'):
+            self.check(base, call('trade_when',literal(1),base,literal(-1)))
+        with self.assertRaisesRegex(ValueError, 'Repair'):
+            self.check(base, call('signed_power',base,literal(2)))
+        condition=dict(kind='binary',operator='>',left=field('returns','pv'),right=literal(0))
+        with self.assertRaisesRegex(ValueError, 'Repair'):
+            self.check(base, call('if_else',condition,base,base))
+        tautology=dict(kind='binary',operator='==',left=field('returns','pv'),right=field('returns','pv'))
+        with self.assertRaisesRegex(ValueError, 'Repair'):
+            self.check(base, call('trade_when',tautology,base,literal(-1)))
+        old_condition=dict(kind='binary',operator='>',left=field('returns','pv'),right=literal(.2))
+        old_gate=call('trade_when',old_condition,base,literal(-1))
+        new_condition=dict(kind='binary',operator='>',left=call('ts_rank',field('returns','pv'),literal(20)),right=literal(.8))
+        self.assertEqual(self.check(old_gate,call('trade_when',call('and',old_condition,new_condition),base,literal(-1))), 'a'*64)
+        threshold_only=dict(old_condition,right=literal(.3))
+        with self.assertRaisesRegex(ValueError,'Repair'):
+            self.check(old_gate,call('trade_when',call('and',old_condition,threshold_only),base,literal(-1)))
 
     def test_multiple_changes_or_duplicate_only_wrapping_refused(self):
         base = call('rank', call('ts_delta', field('x','d'), literal(20)))
@@ -46,6 +74,19 @@ class ScoutExtensionTests(unittest.TestCase):
                       call('rank',base)):
             with self.subTest(child=child), self.assertRaisesRegex(ValueError,'structural extension'):
                 self.check(base,child)
+
+    def test_old_same_field_tuning_root_cannot_reserve_new_actual_payload(self):
+        from wqb.research_group import reserve_payloads
+        from wqb.runtime_control import RuntimePaused
+        base=call('rank',field()); child=call('ts_mean',base,literal(5))
+        node=dict(pair_receipt=dict(experiment=dict(arms=[dict(arm_id='baseline',feature=base),
+            dict(arm_id='treatment',feature=child)])))
+        attachment=dict(tree=dict(nodes=[node],roots=['r']))
+        group=dict(group_dir='fictional',scout_fork_limit=1)
+        with patch('wqb.research_group.group_for_run',return_value=group),              patch('wqb.research_tree._load',return_value=(attachment,{})),              patch('wqb.research_group._reserve_identities') as reserve:
+            with self.assertRaisesRegex(RuntimePaused,'Repair'):
+                reserve_payloads(Path('fictional/lane'),dict(regular='rank(signal)',settings={}))
+            reserve.assert_not_called()
 
     def test_normal_live_console_defaults_to_one_scout_policy_without_version_switch(self):
         import json
