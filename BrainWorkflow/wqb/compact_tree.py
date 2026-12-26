@@ -70,7 +70,7 @@ def scout_wire_schema(canonical: dict) -> dict:
     return dict(type='object',properties=properties,required=list(properties),additionalProperties=False)
 
 
-def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool) -> dict:
+def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, formula_resolver=None, parent_ast=None) -> dict:
     """Strict wire -> canonical single-node plan, with no model-authored routes or identity."""
     from wqb.full_semantic_model_worker import normalize_worker_answer
     from wqb.expression_planning import DESIGN_VERSION
@@ -86,12 +86,45 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool) 
         return result
     if not value['hypothesis'].strip() or value['baseline'] is None or value['treatment'] is None:
         raise ValueError('Scout fork requires a hypothesis and both expressions')
+    # A returned JSON-encoded formula string is not a scalar Alpha AST.
+    # Only the task-owned, source-bound parser may normalize explicit formulas;
+    # unreturned/ambiguous identifiers and unsupported syntax remain failures.
+    for arm in ('baseline','treatment'):
+        if isinstance(value[arm],str):
+            if formula_resolver is None:
+                raise ValueError(f'{arm}: expected a structured AST, not a formula string')
+            value[arm]=formula_resolver(value[arm])
     result['designs']=[dict(design_version=DESIGN_VERSION,**{
         key:value[key] for key in ('hypothesis','baseline','treatment','repair_recipe')})]
     result['tree']=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,
         design_index=0,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})])
     # Exact dataset/field pairs only: numeric aliases are not a Scout wire.
-    return expand_answer(result,[])
+    expanded=expand_answer(result,[])
+    def measured_reference(node,depth=0):
+        if depth>MAX_AST_DEPTH or not isinstance(node,dict):
+            raise ValueError('invalid measured-parent reference')
+        kind=node.get('kind')
+        if kind=='parent':
+            if not incremental or parent_ast is None or set(node)!={'kind'}:
+                raise ValueError('parent reference requires an actual measured Scout parent')
+            return deepcopy(parent_ast)
+        if kind=='parameter':
+            raise ValueError('parameter hole is only for finite Repair recipes')
+        result=deepcopy(node)
+        if kind=='call':
+            result['args']=[measured_reference(part,depth+1) for part in node['args']]
+            result['kwargs']={k:measured_reference(part,depth+1) for k,part in node['kwargs'].items()}
+        elif kind=='binary':
+            for key in ('left','right'):
+                result[key]=measured_reference(node[key],depth+1)
+        elif kind=='unary':
+            result['input']=measured_reference(node['input'],depth+1)
+        return result
+    for arm in ('baseline','treatment'):
+        expanded['designs'][0][arm]=measured_reference(expanded['designs'][0][arm])
+        if len(json.dumps(expanded['designs'][0][arm],allow_nan=False).encode())>64000:
+            raise ValueError('expanded measured-parent AST exceeds expression size budget')
+    return expanded
 
 
 def planning_context(task: dict, query) -> tuple[str, list]:
@@ -372,7 +405,7 @@ def instructions_for(task: dict) -> str:
         'repair_recipe is a JSON string: {} unless a justified finite settings/literal/operator/wrapper search on the same variables and logic. '
         'Wrap: template with ["parent"] and optional ["parameter"]; parameter: path to literal; operator: path to existing call (root=[]), grid of documented operator names, no new decision gates. Each rule specifies edit, grid, target_metric and target_direction. '
         'data_characteristics may be empty unless documenting trait hypotheses. Python constructs graph, derives fields, compiles and validates once; no tree or later forks. '
-        + ('Reuse the exact measured parent as baseline and preserve its AST: extend one local subtree by adding a new exact field or new data-dependent decision gate/independent condition; do not simply add an operator or tune parameters. Explain the omitted variable/condition and its economic interaction. '
+        + ('Use ["parent"] as the baseline and wherever you retain its full signal in the treatment; Python restores the verified exact parent AST. For local subtree insertion you may give the exact structural AST. Preserve the measured signal: extend one local subtree by adding a new exact field or new data-dependent decision gate/independent condition; do not simply add an operator or tune parameters. Explain the omitted variable/condition and its economic interaction. '
            'If no worthwhile new hypothesis, action=stop with concise summary, empty hypothesis, baseline/treatment strings containing JSON null, {} repair_recipe and [] data_characteristics. ' if incremental else '')
         + ('Feedback metrics not present are unknown; prior expression_prefix is partial text, not executable. Use exact parent expression and bindings. '
            'Prior hypotheses are proposed contrasts, not proof of economic causation. Assess the latest measured outcome and metric changes; distinguish rejected contrast from parent origin. '

@@ -674,9 +674,11 @@ def _failure_evidence(parent: dict) -> set:
         if not isinstance(items, list):
             raise ValueError('Expected explicit failed/pending lists')
         names = set()
+        from wqb.checker import SUBMISSION_ONLY_CHECKS
+        permitted=REPAIRABLE_CHECKS | SUBMISSION_ONLY_CHECKS if key=='pending' else REPAIRABLE_CHECKS
         for item in items:
             name = item.get('name') if isinstance(item, dict) else item
-            if (not isinstance(name, str) or name not in REPAIRABLE_CHECKS
+            if (not isinstance(name, str) or name not in permitted
                     or isinstance(item, dict) and item.get('result') != expected):
                 raise ValueError('Malformed or unknown ' + key + ' check evidence')
             names.add(name)
@@ -1221,7 +1223,8 @@ def prepare_persisted_search(run: Path, parent: dict, history: list, allowance: 
             return verify_persisted_search(run, json.loads(path.read_text(encoding='utf-8')))
         result = prepare_search(run, parent, history, 1, policy)
         if result['status'] == 'blocked':
-            raise ValueError('deterministic Repair blocked: ' + result['stop_reason'])
+            raise ValueError('deterministic Repair blocked: ' + result['stop_reason'] +
+                             (': '+str(result['reason'])[:300] if result.get('reason') else ''))
         variants = result['variants']
         receipt = dict(result, evidence_digest=digest, status='validated', receipt_path=str(path),
                        decision=variants[0]['decision'] if variants else dict(action='stop', edit='none', value=0))

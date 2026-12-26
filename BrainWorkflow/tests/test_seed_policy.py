@@ -46,6 +46,17 @@ def frozen_feature(parent, child):
     return result['tree']['nodes'][0]
 
 
+def measured_turnover_bottleneck():
+    row=measured()
+    row['metrics'].update(sharpe=1.9,fitness=.82,returns=.15,turnover=.82)
+    row['failed']=['LOW_FITNESS','HIGH_TURNOVER']
+    row['metrics']['checks']=[dict(name='LOW_SHARPE',result='PASS',value=1.9,limit=1.58),
+        dict(name='LOW_FITNESS',result='FAIL',value=.82,limit=1.),
+        dict(name='HIGH_TURNOVER',result='FAIL',value=.82,limit=.7),
+        dict(name='HT_AFTER_COST_SHARPE',result='WARNING',value=.2,limit=1.)]
+    return row
+
+
 class SeedPolicyTests(unittest.TestCase):
     def test_deferred_correlations_do_not_block_research_or_qualify_submission(self):
         row = measured()
@@ -71,6 +82,47 @@ class SeedPolicyTests(unittest.TestCase):
             row['metrics'][metric] = value
             with self.subTest(metric=metric, value=value):
                 self.assertEqual(bool(select_seeds([row], {})['selected']), eligible)
+
+    def test_documented_high_turnover_bottleneck_admits_research_only_repair(self):
+        row=measured_turnover_bottleneck();original=copy.deepcopy(row)
+        result=select_seeds([row],{})
+        self.assertEqual(len(result['selected']),1,result)
+        entry=result['selected'][0]
+        self.assertEqual(entry['benchmark_label'],'repairable_signal')
+        self.assertEqual(entry['repair_admission']['kind'],'measured_high_turnover_bottleneck')
+        self.assertFalse(entry['submission_qualified']);self.assertFalse(result['submission_qualified'])
+        self.assertEqual(row,original)
+        self.assertFalse(select_seeds([row],{'turnover_max':.3})['selected'])
+        for wrong in ('missing','contradiction','other_failure','weak_sharpe'):
+            invalid=copy.deepcopy(row)
+            if wrong=='missing': invalid['metrics'].pop('checks')
+            if wrong=='contradiction': invalid['metrics']['checks'][2]['value']=.35
+            if wrong=='other_failure': invalid['failed'].append('CONCENTRATED_WEIGHT')
+            if wrong=='weak_sharpe': invalid['metrics']['sharpe']=1.2
+            self.assertFalse(select_seeds([invalid],{})['selected'],wrong)
+
+    def test_actual_cost_repair_can_progress_without_claiming_submission_quality(self):
+        parent=measured_turnover_bottleneck();child=copy.deepcopy(parent)
+        child.update(alpha_id='c',expression_hash='c-hash',parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'])
+        child['settings']['decay']=8
+        child['simulation_identity']=simulation_identity_hash(child['expression'],child['settings'])
+        child['failed']=['LOW_FITNESS']
+        child['metrics'].update(sharpe=1.75,fitness=.98,turnover=.62,returns=.16)
+        child['metrics']['checks']=[dict(name='LOW_SHARPE',result='PASS',value=1.75,limit=1.58),
+            dict(name='LOW_FITNESS',result='FAIL',value=.98,limit=1.),dict(name='HIGH_TURNOVER',result='PASS',value=.62,limit=.7),
+            dict(name='HT_AFTER_COST_SHARPE',result='WARNING',value=.6,limit=1.)]
+        policy=dict(edit='decay',value=8,target_metric='turnover',target_direction='decrease',turnover_max=.4)
+        result=compare_versions(parent,child,policy)
+        self.assertEqual(result['outcome'],'accepted',result)
+        self.assertEqual(result['research_tradeoff']['kind'],'measured_turnover_repair_progress')
+        self.assertFalse(result['submission_qualified'])
+        for wrong in ('cost','sharpe','fitness','new_fail'):
+            bad=copy.deepcopy(child)
+            if wrong=='cost': bad['metrics']['checks'][-1]['value']=.1
+            if wrong=='sharpe': bad['metrics']['sharpe']=1.5;bad['metrics']['checks'][0]['value']=1.5
+            if wrong=='fitness': bad['metrics']['fitness']=.7
+            if wrong=='new_fail': bad['failed'].append('CONCENTRATED_WEIGHT')
+            self.assertEqual(compare_versions(parent,bad,policy)['outcome'],'rejected',wrong)
 
     def test_every_baseline_metric_must_be_present_finite_and_numeric(self):
         for key in ('sharpe', 'fitness', 'returns', 'turnover'):

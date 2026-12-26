@@ -183,6 +183,73 @@ def _measurement_errors(row: dict) -> list[str]:
     return [] if row.get('simulation_identity') == identity else ['invalid_simulation_identity']
 
 
+
+def _numeric_check(row, name, statuses, metric=None):
+    """Only actual finite platform-reported values and thresholds, never guessed limits."""
+    from wqb.candidate_evidence import _checks
+    metrics=row.get('metrics',{})
+    checks=_checks({'is':metrics}) or []
+    matches=[item for item in checks if item.get('name')==name and item.get('result') in statuses]
+    if len(matches)!=1:
+        return None
+    item=matches[0]; value=item.get('value')
+    limit=next((item[key] for key in ('limit','threshold','cutoff') if item.get(key) is not None),None)
+    if not _finite(value) or not _finite(limit) or limit<=0:
+        return None
+    if metric and (not _finite(metrics.get(metric)) or not math.isclose(value,metrics[metric],rel_tol=.0001,abs_tol=.0001)):
+        return None
+    return dict(name=name,value=value,limit=limit,result=item['result'])
+
+
+def measured_turnover_bottleneck(row):
+    """Narrow repair-only exception for a real high-predictive-signal cost bottleneck."""
+    from wqb.benchmark import SIGNAL_FITNESS_FLOOR
+    if _research_errors(row) or row.get('hard_pass'):
+        return None
+    failures=_check_names(row['failed'],'FAIL') - SUBMISSION_ONLY_CHECKS
+    research_failures=_check_names(research_failed_view(row),'FAIL') - SUBMISSION_ONLY_CHECKS
+    metrics=row['metrics']
+    if ('HIGH_TURNOVER' not in failures or research_failures-{'HIGH_TURNOVER','LOW_FITNESS'}
+            or metrics['sharpe']<=DEFAULT_SEED_POLICY['sharpe_floor'] or metrics['fitness']<SIGNAL_FITNESS_FLOOR
+            or metrics['returns']<=0 or metrics['turnover']<DEFAULT_SEED_POLICY['turnover_max']):
+        return None
+    turnover=_numeric_check(row,'HIGH_TURNOVER',{'FAIL'},'turnover')
+    sharpe=_numeric_check(row,'LOW_SHARPE',{'PASS'},'sharpe')
+    fitness=_numeric_check(row,'LOW_FITNESS',{'PASS','WARNING','FAIL'},'fitness')
+    if not turnover or not sharpe or not fitness or turnover['value']<=turnover['limit'] or sharpe['value']<sharpe['limit']:
+        return None
+    return dict(kind='measured_high_turnover_bottleneck',turnover=turnover,sharpe=sharpe,fitness=fitness)
+
+
+def _measured_cost_tradeoff(parent,child,policy):
+    """Accept measured in-window Repair progress only with retained official Sharpe and better cost/Fitness."""
+    if (policy['edit'] not in ('decay','neutralization','truncation','transform')
+            or policy['target_metric'] not in ('turnover','fitness')
+            or policy['turnover_max']!=DEFAULT_SEED_POLICY['turnover_max']):
+        return None
+    evidence=measured_turnover_bottleneck(parent)
+    if not evidence:
+        return None
+    a,b=parent['metrics'],child['metrics']
+    child_sharpe=_numeric_check(child,'LOW_SHARPE',{'PASS'},'sharpe')
+    child_turnover=_numeric_check(child,'HIGH_TURNOVER',{'PASS','FAIL','WARNING'},'turnover')
+    child_fitness=_numeric_check(child,'LOW_FITNESS',{'PASS','FAIL','WARNING'},'fitness')
+    ac=_numeric_check(parent,'HT_AFTER_COST_SHARPE',{'PASS','WARNING','FAIL'})
+    bc=_numeric_check(child,'HT_AFTER_COST_SHARPE',{'PASS','WARNING','FAIL'})
+    if (not all((child_sharpe,child_turnover,child_fitness,ac,bc))
+            or any(item['limit']!=evidence[key]['limit'] for key,item in (
+                ('sharpe',child_sharpe),('turnover',child_turnover),('fitness',child_fitness)))
+            or ac['limit']!=bc['limit'] or not bc['value']>ac['value']
+            or not b['sharpe']>=child_sharpe['limit'] or b['sharpe']<=DEFAULT_SEED_POLICY['sharpe_floor']
+            or not 0<=b['turnover']<a['turnover'] or not b['fitness']>a['fitness'] or b['returns']<=0):
+        return None
+    if (_check_names(research_failed_view(child),'FAIL')-_check_names(research_failed_view(parent),'FAIL')-SUBMISSION_ONLY_CHECKS):
+        return None
+    return dict(kind='measured_turnover_repair_progress',parent=evidence,
+                child_turnover=child_turnover,child_sharpe=child_sharpe,child_fitness=child_fitness,
+                after_cost_sharpe=dict(before=ac,after=bc),submission_qualified=False)
+
+
 def select_seeds(rows: list[dict], policy: dict, *, benchmark_rules: list[BenchmarkRule] | None = None) -> dict:
     """Input: checked rows/list[dict], frozen policy/dict. Output: ranked research-only envelope/dict.
 
@@ -222,8 +289,12 @@ def select_seeds(rows: list[dict], policy: dict, *, benchmark_rules: list[Benchm
         reasons = []
         if metrics['sharpe'] <= resolved['sharpe_floor']:
             reasons.append('sharpe_not_above_floor')
+        admission=None
         if not 0 <= metrics['turnover'] < resolved['turnover_max']:
-            reasons.append('turnover_out_of_bounds')
+            if resolved['turnover_max']==DEFAULT_SEED_POLICY['turnover_max']:
+                admission=measured_turnover_bottleneck(row)
+            if not admission:
+                reasons.append('turnover_out_of_bounds')
         if reasons:
             rejected.append({'identity': identity, 'reasons': reasons})
             continue
@@ -234,6 +305,8 @@ def select_seeds(rows: list[dict], policy: dict, *, benchmark_rules: list[Benchm
         entry = {'identity': identity, 'score': benchmark.score,
                  'benchmark_label': benchmark.label, 'metrics': deepcopy(metrics),
                  'reasons': list(benchmark.reasons), 'submission_qualified': False}
+        if admission:
+            entry['repair_admission']=admission
         if benchmark.score < resolved['minimum_score']:
             rejected.append(entry | {'reasons': ['score_below_minimum'] + entry['reasons']})
         elif benchmark.label not in ('hard_pass', 'repairable_signal'):
@@ -449,9 +522,14 @@ def compare_versions(parent: dict, child: dict, policy: dict, *, frozen_node: di
         reasons.append('new_baseline_failures')
     if not 0 <= child['metrics']['turnover'] < policy['turnover_max']:
         reasons.append('turnover_out_of_declared_bounds')
-    accepted = not reasons
+    tradeoff=None
+    if improved and not failures and reasons:
+        tradeoff=_measured_cost_tradeoff(parent,child,policy)
+    accepted = not reasons or tradeoff is not None
+    if tradeoff:
+        result['research_tradeoff']=tradeoff
     result.update(outcome='accepted' if accepted else 'rejected',
                   incumbent=_identity(child if accepted else parent),
-                  reasons=reasons or ['objective_improved_without_baseline_regression'],
+                  reasons=['measured_cost_and_fitness_improved_with_official_sharpe_retained'] if tradeoff else reasons or ['objective_improved_without_baseline_regression'],
                   new_baseline_failures=sorted(failures), metric_regressions=regressions)
     return result

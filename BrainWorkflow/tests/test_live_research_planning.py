@@ -101,6 +101,41 @@ class LiveResearchPlanningTests(unittest.TestCase):
             verify_resources(result['resources'], SCOPE)
             self.assertEqual(client.get_json.call_count, 2)
 
+    def test_formula_normalization_uses_only_unambiguous_task_returned_fields_and_operators(self):
+        from wqb.live_research_resources import LiveResearchResources
+        from wqb.retrieval_research_planning import LIVE_RESPONSES_PATH, resolve_scout_formula
+        from copy import deepcopy
+        with TemporaryDirectory() as temporary:
+            directory=Path(temporary)
+            client=Mock()
+            client.get_json.side_effect=[dict(results=[dict(id='signal',dataset=dict(id='d'),type='MATRIX'),
+                dict(id='news',dataset=dict(id='n'),type='MATRIX')],count=2),
+                [dict(name='rank',definition='rank(x)'),dict(name='add',definition='add(x,y)')]]
+            reader=LiveResearchResources(client,SCOPE)
+            reader.query('get_datafields',{});reader.query('get_operators',{})
+            task=dict(identity=dict(scope=SCOPE,task_directory=str(directory),config=dict(live_mcp_version=1)),input_sha256='a'*64)
+            path=directory/LIVE_RESPONSES_PATH;path.parent.mkdir(parents=True,exist_ok=True)
+            evidence=dict(input_sha256=task['input_sha256'],responses=list(reader.cache.values()))
+            path.write_text(json.dumps(evidence))
+            node=resolve_scout_formula(task,'add(rank(signal),news)')
+            self.assertEqual(node['args'][1],dict(kind='field',dataset_id='n',field_id='news'))
+            for formula in ('add(rank(signal),invented)','unknown(signal)','signal.real','rank(signal);rank(news)'):
+                with self.subTest(formula=formula),self.assertRaises(ValueError):
+                    resolve_scout_formula(task,formula)
+            from hashlib import sha256
+            ambiguous=deepcopy(evidence)
+            response=ambiguous['responses'][0];response['payload']['results'].append(dict(id='news',dataset=dict(id='n2'),type='MATRIX'))
+            response['payload']['count']=3
+            raw=json.dumps(response['payload'],ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
+            response['source']['sha256']=sha256(raw).hexdigest()
+            path.write_text(json.dumps(ambiguous))
+            with self.assertRaisesRegex(ValueError,'ambiguous'):
+                resolve_scout_formula(task,'add(rank(signal),news)')
+            path.write_text(json.dumps(dict(evidence,input_sha256='b'*64)))
+            with self.assertRaises(ValueError):
+                resolve_scout_formula(task,'rank(signal)')
+            self.assertEqual(client.get_json.call_count,2)
+
     def test_initial_scout_rejects_pure_function_tuning_but_accepts_a_new_condition(self):
         from copy import deepcopy
         from wqb.config import DEFAULT_CONFIG
@@ -489,7 +524,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, deterministic=False,theme_case=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, deterministic=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -524,6 +559,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=.3,fitness=.2,turnover=.2,returns=.02),
                 cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=.4,fitness=.3,turnover=.2,returns=.03)})
+        if cost_case:
+            baseline,treatment,name,dataset=expected[runs[0]]
+            metrics[baseline['simulation_identity']].update(sharpe=1.9,fitness=.82,returns=.15,turnover=.82,after_cost=.2)
+            metrics[treatment['simulation_identity']].update(sharpe=1.85,fitness=.8,returns=.14,turnover=.84,after_cost=-.1)
+            for decay in (1,2,3,4,5,8,10,16,22,32):
+                if decay!=baseline['settings']['decay']:
+                    metrics[cli.simulation_identity_hash(baseline['expression'],dict(baseline['settings'],decay=decay))]=dict(
+                        sharpe=1.75,fitness=.98,turnover=.62,returns=.16,after_cost=.6)
         if theme_case:
             baseline,treatment,name,dataset=expected[runs[0]]
             metrics[baseline['simulation_identity']].update(sharpe=1.15,fitness=.58,returns=.1001,turnover=.3966)
@@ -577,6 +620,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 if path.startswith('/alphas/') and method=='GET' and not path.endswith('/check'):
                     details=transport.details[path.split('/')[2]]
                     details['is'].update(startDate=period['start'],endDate=period['end'])
+                    if cost_case:
+                        m=details['is']; m['checks']=[
+                            dict(name='LOW_SHARPE',result='PASS',value=m['sharpe'],limit=1.58),
+                            dict(name='LOW_FITNESS',result='FAIL',value=m['fitness'],limit=1.),
+                            dict(name='HIGH_TURNOVER',result='FAIL' if m['turnover']>.7 else 'PASS',value=m['turnover'],limit=.7),
+                            dict(name='HT_AFTER_COST_SHARPE',result='WARNING',value=m['after_cost'],limit=1.),
+                            *[dict(name=name,result='PENDING') for name in ('SELF_CORRELATION','PROD_CORRELATION','DATA_DIVERSITY','REGULAR_SUBMISSION')]]
                     if theme_case:
                         details['is']['checks']=[
                             dict(name='LOW_SHARPE',result='WARNING',value=details['is']['sharpe'],limit=1.58),
@@ -714,7 +764,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 proposed['designs'][0]['treatment']=call('add',base,field('novel','new'))
             if stop_during_model:
                 self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
-            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(scout_wire_answer(schema,proposed)))
+            if invalid_feedback:
+                proposed['designs'][0]['treatment']=call('ts_mean',base,literal(5))
+            wire=scout_wire_answer(schema,proposed)
+            if invalid_feedback:
+                wire['baseline']=json.dumps(parent)
+                wire['treatment']=json.dumps(f'ts_mean({parent}, 5)')
+            if raw_feedback:
+                self.assertEqual(parent_case,'hidden')
+                wire['baseline']=json.dumps(parent)
+                wire['treatment']=json.dumps(f'add({parent}, novel)')
+            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
         with (patch('wqb.client.WQBClient',side_effect=client),patch('wqb.cli.WQBClient',side_effect=client),
@@ -834,7 +894,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 seen=list(transport.posted)
                 count=len(model_calls)
                 reentered=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
-                self.assertEqual(reentered.get('status'),'retired',reentered)
+                mismatch={}
+                if cost_case and reentered.get('status')!='retired':
+                    seed=json.loads((run/'stages/scout_seed/seed_selection.json').read_text())['seed_rows'][0]
+                    plan_path=next((run/'runtime/repair_decisions').glob('*.input.json'))
+                    p=json.loads(plan_path.read_text())['parent']
+                    mismatch={k:[seed.get(k),p.get(k)] for k in seed.keys()|p.keys() if seed.get(k)!=p.get(k)}
+                self.assertEqual(reentered.get('status'),'retired',dict(first=result,result=reentered,mismatch=mismatch))
                 self.assertTrue(reentered.get('read_only'))
                 if negative_pair:
                     from wqb.execution_package_lifecycle import load_retired_summary
@@ -848,6 +914,24 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertFalse(archived['candidate_evidence'])
                 self.assertEqual(transport.posted,seen)
                 self.assertEqual(len(model_calls),count)
+        if deterministic and cost_case:
+            self.assertEqual(len(transport.posted),3)
+            self.assertEqual(len(set(transport.posted)),3)
+            self.assertEqual(len(model_calls),1 if invalid_feedback else 0)
+            self.assertEqual(read_daily_budget(run)['task_used'],3)
+            ended=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(ended['status'],'completed_no_candidate',ended)
+            report=Path(ended['report_path']).read_text()
+            self.assertIn('measured_high_turnover_bottleneck',report)
+            self.assertIn('measured_turnover_repair_progress',report)
+            from wqb.execution_package_lifecycle import load_retired_summary
+            archived=load_retired_summary(run)
+            self.assertEqual(archived['repair']['task_budget_stop']['task_used'],3)
+            self.assertEqual(archived['repair']['task_budget_stop']['task_remaining'],0)
+            if invalid_feedback:
+                self.assertIn('draft_rejected',report)
+                self.assertIn('rejection_sha256',archived['adaptive_scout'])
+            return
         if deterministic:
             self.assertEqual(len(transport.posted),2)
             self.assertEqual(model_calls,[])
@@ -881,7 +965,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(sum(len(summary['checked_rows']) for summary in summaries),expected_count)
             self.assertEqual(refresh_task(host.paths,task['task_id'])['status'],'completed_no_candidate')
             return
-        self.assertEqual(len(transport.posted),cap)
+        self.assertEqual(len(transport.posted),cap, [p.read_text() for p in scoped.runs_root.rglob('planning_feedback.json')] if raw_feedback else '')
         self.assertEqual(len(set(transport.posted)),cap)
         self.assertEqual(len(model_calls),cap-2*lanes)
         self.assertEqual(read_daily_budget(run)['task_used'],cap)
@@ -956,6 +1040,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_late_parent_outside_sample_is_fetched_and_new_factor_remains_searchable(self):
         self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden')
 
+    def test_explicit_encoded_formula_draft_from_actual_feedback_uses_returned_new_field(self):
+        self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden',raw_feedback=True)
+
     def test_late_parent_missing_or_changed_stops_before_model(self):
         for case in ('missing','changed'):
             with self.subTest(case=case):
@@ -966,6 +1053,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_realistic_duplicate_theme_and_threshold_warning_pair_retires_without_check_retry(self):
         self._incremental_normal_driver(cap=2,depth=1,deterministic=True,theme_case=True)
+
+    def test_rejected_feedback_keeps_strong_incumbent_and_one_remaining_repair(self):
+        self._incremental_normal_driver(cap=3,depth=2,deterministic=True,cost_case=True,invalid_feedback=True)
+
+    def test_measured_high_turnover_signal_reaches_bounded_repair_via_normal_worker(self):
+        self._incremental_normal_driver(cap=3,depth=1,deterministic=True,cost_case=True)
 
     def test_explicit_typed_preregistered_pair_drives_actual_worker_without_model(self):
         self._incremental_normal_driver(cap=2,depth=1,deterministic=True)

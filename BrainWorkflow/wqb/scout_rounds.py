@@ -443,6 +443,53 @@ def _verified_stop(run,index, *, readonly=False):
                 rounds=history['rounds'],stop_reason=package['stop_reason'])
 
 
+def _verified_rejected(run,index, *, readonly=False):
+    """Bind a known returned invalid draft to its actual measured parent and owner."""
+    from wqb.scout_draft_rejection import verified_returned_rejection
+    forks=[]
+    directory=_directory(run,index)
+    history=_history(run,index,readonly=readonly,hypothesis_forks=forks)
+    claim=_read(_safe(directory,'claim.json'))
+    group,task,start,config=_authority(run,readonly=readonly)
+    _verify_feedback(claim,history,index,group['scout_fork_limit'],forks)
+    parent=history['parent']['row']
+    if (claim['history_sha256']!=_digest(history) or claim['parent']!=history['parent'] or claim['round']!=index
+            or not 2<=index<=group['scout_fork_limit'] or claim['fork_limit']!=group['scout_fork_limit']
+            or claim['manifest_sha256']!=group['manifest_sha256'] or claim['config_sha256']!=_digest(config)
+            or claim['group_revision']!=start['group_dispatch']['request_revision']
+            or claim['request_id']!=start['request_id'] or claim['run_id']!=run.name or claim['task_id']!=task['task_id']
+            or claim['scope']!=parent['scope'] or claim['settings']!=parent['settings']
+            or claim['period']!=parent['measurement_period'] or claim['scope']!=config.get('selected_scope')):
+        raise ValueError('Scout rejected draft parent or original authority changed')
+    from wqb.retrieval_research_planning import read_design_task
+    identity=read_design_task(directory)['identity']
+    if (identity['scope']!=claim['scope'] or identity['objective'].get('scout_review')!=claim['feedback']
+            or identity['config'].get('measurement_period')!=claim['period']
+            or identity['config'].get('retrieval_review_owner')!=dict(mode='incremental_scout',runs_root=str(run.parent),
+                    claim_sha256=_digest(claim),settings=claim['settings'])):
+        raise ValueError('Scout rejected draft input context changed')
+    proof=verified_returned_rejection(directory,_digest(claim))
+    return history, _digest(proof)
+
+
+def _finish_rejected_if_known(run,index,history=None):
+    """Only a proven completed, unexecuted invalid draft may close Scout normally."""
+    try:
+        actual,proof=_verified_rejected(run,index)
+        if history is not None and history!=actual:
+            raise ValueError('Scout parent changed after rejected draft')
+        # Before writing the derived terminal receipt, there must be no other
+        # lane reservations outside the verified measured history. Later Repair
+        # reservations are checked by their own frozen runtime on retirement.
+        group=group_for_run(run)
+        owned={key:row for key,row in _ledger(run).items() if row.get('group_id')==group['group_id'] and row.get('run_id')==run.name}
+        if set(owned)!={row['expression_hash'] for row in actual['rows']} or any(row.get('submission_status')!='sent' for row in owned.values()):
+            raise ValueError('Scout rejected draft has unaccounted simulation reservations')
+    except (ValueError,OSError,KeyError,TypeError,AttributeError):
+        return None
+    return _finish(run,actual,index,'draft_rejected',rejection_sha=proof)
+
+
 def _finish_path(run):
     return _safe(run,'scout_rounds/finish.json')
 
@@ -458,16 +505,20 @@ def _finished_view(run, *, readonly=False):
             or receipt['request_id']!=start['request_id'] or receipt['config_sha256']!=_digest(config)
             or receipt['group_revision']!=start['group_dispatch']['request_revision']
             or type(index) is not int or not 2<=index<=group['scout_fork_limit']+1
-            or reason not in ('depth_limit','budget','qualified','resource_budget','context_bound','model_stop','token_budget','token_usage_unknown')):
+            or reason not in ('depth_limit','budget','qualified','resource_budget','context_bound','model_stop','token_budget','token_usage_unknown','draft_rejected')):
         raise ValueError('incremental Scout finish receipt changed')
     history=_history(run,index,readonly=readonly)
     if receipt['history_sha256']!=_digest(history) or receipt['incumbent_sha256']!=_digest(history['parent']):
         raise ValueError('incremental Scout final history changed')
-    if any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index+(reason=='model_stop'))}
+    if any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index+(reason in ('model_stop','draft_rejected')))}
            for p in _finish_path(run).parent.iterdir()):
         raise ValueError('unexpected incremental Scout round after finish')
     if reason=='model_stop':
         return _verified_stop(run,index,readonly=readonly)
+    if reason=='draft_rejected':
+        verified,proof=_verified_rejected(run,index,readonly=readonly)
+        if verified!=history or receipt.get('rejection_sha256')!=proof:
+            raise ValueError('Scout returned rejection evidence changed')
     if reason=='depth_limit' and index!=group['scout_fork_limit']+1:
         raise ValueError('incremental Scout depth finish changed')
     if reason=='qualified' and not history['parent']['row']['hard_pass']:
@@ -485,7 +536,7 @@ def _finished_view(run, *, readonly=False):
     return dict(status='finished',rows=history['rows'],incumbent=history['parent']['row'],rounds=history['rounds'],stop_reason=reason)
 
 
-def _finish(run,history,index,reason,*,cost=None):
+def _finish(run,history,index,reason,*,cost=None,rejection_sha=None):
     import json
     group,task,start,config=_authority(run)
     path=_finish_path(run);path.parent.mkdir(exist_ok=True)
@@ -495,6 +546,8 @@ def _finish(run,history,index,reason,*,cost=None):
         history_sha256=_digest(history),incumbent_sha256=_digest(history['parent']))
     if cost is not None:
         receipt['budget_evidence']=cost
+    if rejection_sha is not None:
+        receipt['rejection_sha256']=rejection_sha
     try:
         with path.open('x',encoding='utf8') as stream:
             json.dump(dict(receipt,receipt_sha256=_digest(receipt)),stream,sort_keys=True,allow_nan=False)
@@ -528,6 +581,10 @@ def advance_incremental(run):
             if outcome.is_file() and _read(outcome).get('status')=='stopped':
                 _verified_stop(run,index)
                 return _finish(run,_history(run,index),index,'model_stop')
+            if outcome.is_file() and _read(outcome).get('status')=='blocked':
+                finished=_finish_rejected_if_known(run,index)
+                if finished is not None:
+                    return finished
             return _unresolved_round(_directory(run,index),index)
         index+=1
     round_root=_finish_path(run).parent
@@ -589,6 +646,10 @@ def advance_incremental(run):
         _verified_stop(run,index)
         return _finish(run,history,index,'model_stop')
     if package['status']!='sealed':
+        if package['status']=='blocked':
+            finished=_finish_rejected_if_known(run,index,history)
+            if finished is not None:
+                return finished
         result = _unresolved_round(directory,index)
         result.setdefault('planning_status',package['status'])
         return result

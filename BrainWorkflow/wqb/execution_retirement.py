@@ -312,10 +312,17 @@ def _adaptive_round_refs(run, finish, refs):
     decisions=[]
     if type(finish.get('next_round')) is not int or not 2<=finish['next_round']<=17:
         raise ValueError('adaptive_finish_round_bound')
-    for index in range(2,finish['next_round']+(finish['reason']=='model_stop')):
+    for index in range(2,finish['next_round']+(finish['reason'] in ('model_stop','draft_rejected'))):
         directory=_directory(run,index)
-        for name in ('claim.json','package.json','outcome.json',TASK_PATH):
+        returned_rejection=index==finish['next_round'] and finish['reason']=='draft_rejected'
+        for name in ('claim.json','outcome.json',TASK_PATH):
             _read(directory,name,refs)
+        package=_read(directory,'package.json',refs,optional=returned_rejection)
+        if returned_rejection and package is not None:
+            raise ValueError('adaptive_rejected_round_has_execution_package')
+        if returned_rejection:
+            _read(directory,'stages/ai/ai_checkpoints.jsonl',refs,lines=True)
+            _read(directory,'stages/ai/ai_checkpoint_events.jsonl',refs,lines=True)
         for name in ('execution.json','checked.json','results.json','unresolved.json'):
             row=_read(directory,name,refs,optional=True)
             if name=='unresolved.json' and row is not None:
@@ -339,6 +346,12 @@ def _adaptive_round_refs(run, finish, refs):
                 path=_path(directory,(parent/name).relative_to(directory).as_posix())
                 if name=='planning_token_usage.json' and path.is_file():
                     _read(directory,path.relative_to(directory).as_posix(),refs)
+                    if returned_rejection:
+                        for file in ('input.json','output.json','planning_last_draft.json','planning_feedback.json'):
+                            _read(directory,(path.parent/file).relative_to(directory).as_posix(),refs,array=file=='planning_feedback.json')
+                        for absent in ('planning_fault.json','codex_last_message.json'):
+                            if _read(directory,(path.parent/absent).relative_to(directory).as_posix(),refs,optional=True) is not None:
+                                raise ValueError('adaptive_rejected_round_has_conflicting_worker_evidence')
                     usage_count+=1
         if not usage_count:
             raise ValueError('adaptive_round_usage_missing')
@@ -386,7 +399,8 @@ def _adaptive_prefix(run, projection, refs):
             round_decisions=decisions,original_checked_rows=view['rows'],checked_prefix_sha256=hashlib.sha256(prefix).hexdigest(),
             check_recovery_sha256=refs[str(run/CHECK_RECOVERY_RECEIPT)]['sha256'],
             independent_confirmation='untested',same_window_selection=True,
-            reservation_snapshot=reservations))
+            reservation_snapshot=reservations,
+            **(dict(rejection_sha256=finish['rejection_sha256']) if finish['reason']=='draft_rejected' else {})))
     if _adaptive_reservations(run)!=reservations:
         raise ValueError('adaptive_terminal_reservations_changed_during_proof')
     return projection,checked
@@ -698,7 +712,12 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
         saved = repair.get('incumbents', {}).get(key[1])
         if saved is not None and saved != dict(alpha_id=parent['alpha_id'], expression_hash=parent['expression_hash']):
             raise ValueError('repair_incumbent_changed')
-    if set(parents) - stopped - qualified and reserved < repair['max_simulations']:
+    budget_stop=repair.get('task_budget_stop')
+    if budget_stop is not None:
+        from wqb.repair_scheduler import task_budget_closure
+        if task_budget_closure(run)!=budget_stop:
+            raise ValueError('repair_task_budget_closure_changed')
+    if set(parents) - stopped - qualified and reserved < repair['max_simulations'] and budget_stop is None:
         raise ValueError('repair_selected_seed_closure_missing')
     return selection, repair
 

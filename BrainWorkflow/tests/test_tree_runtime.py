@@ -482,14 +482,29 @@ class TreeRuntimeTests(unittest.TestCase):
             if case=='stop_during_model':
                 self.assertEqual(result['next_action'],'runtime-paused')
                 return
-            self.assertEqual(result['adaptive_scout']['status'],'finished' if case in ('budget','depth1','stop_plan') else 'unresolved')
+            rejected_draft=case in ('parameter_only','bad_parent','wrong_dataset_model')
+            self.assertEqual(result['adaptive_scout']['status'],'finished' if case in ('budget','depth1','stop_plan') or rejected_draft else 'unresolved')
             self.assertFalse((self.run/'scout_rounds/round-3').exists())
             if case=='stop_plan':
                 self.assertIn('No additional',result['adaptive_scout']['stop_reason'])
-            if case in ('budget','depth1','stop_plan'):
+            if case in ('budget','depth1','stop_plan') or rejected_draft:
                 self.assertTrue(result.get('tree_complete'))
                 self.assertEqual(len(subject.checked_research_rows(self.run)),2)
                 subject.verify_tree_results(self.run)
+                if rejected_draft:
+                    self.assertEqual(result['adaptive_scout']['stop_reason'],'draft_rejected')
+                    directory=self.run/'scout_rounds/round-2'
+                    self.assertFalse((directory/'execution.json').exists())
+                    self.assertFalse((directory/'package.json').exists())
+                    draft,=directory.rglob('planning_last_draft.json')
+                    original=draft.read_bytes()
+                    draft.write_bytes(original+b' ')
+                    try:
+                        with self.assertRaises(ValueError):
+                            subject.verify_tree_results(self.run)
+                    finally:
+                        draft.write_bytes(original)
+                    subject.verify_tree_results(self.run)
             else:
                 self.assertFalse((self.run/'all_alphas.jsonl').exists())
             return

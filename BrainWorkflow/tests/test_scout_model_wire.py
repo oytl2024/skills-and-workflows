@@ -46,6 +46,31 @@ class ScoutWireTests(unittest.TestCase):
             with self.subTest(unexpected=unexpected),self.assertRaises(ValueError):
                 normalize_scout_wire(self.canonical,{**wire,unexpected:[]},incremental=True)
 
+    def test_encoded_formula_is_not_mistaken_for_a_scalar_literal(self):
+        proposal=dict(self.fork,baseline='rank(f)',treatment='add(rank(f), news)')
+        wire=wire_answer(self.schema,proposal)
+        with self.assertRaisesRegex(ValueError,'formula|AST'):
+            normalize_scout_wire(self.canonical,wire,incremental=True)
+        from wqb.expression_tools import expression_ast
+        resources=dict(field_rows=[dict(field_id='f',dataset_id='d'),dict(field_id='news',dataset_id='n')])
+        result=normalize_scout_wire(self.canonical,wire,incremental=True,
+            formula_resolver=lambda formula:expression_ast(formula,resources))
+        self.assertEqual(result['designs'][0]['baseline']['args'][0],dict(kind='field',dataset_id='d',field_id='f'))
+        self.assertEqual(result['designs'][0]['treatment']['args'][1],dict(kind='field',dataset_id='n',field_id='news'))
+
+    def test_measured_parent_placeholder_reuses_exact_ast_without_rewriting_baseline(self):
+        from tests.test_expression_tools import call,field
+        parent=call('rank',field('f','d'))
+        proposal=dict(self.fork,baseline=['parent'],treatment=['add',['parent'],['$','n','news']],
+            repair_recipe=dict(rules=[dict(edit='wrap',template=['ts_mean',['parent'],['parameter']])]))
+        wire=wire_answer(self.schema,proposal)
+        result=normalize_scout_wire(self.canonical,wire,incremental=True,parent_ast=parent)
+        self.assertEqual(result['designs'][0]['baseline'],parent)
+        self.assertEqual(result['designs'][0]['treatment']['args'][0],parent)
+        self.assertEqual(result['designs'][0]['repair_recipe']['rules'][0]['template']['args'][0],dict(kind='parent'))
+        with self.assertRaises(ValueError):
+            normalize_scout_wire(self.canonical,wire,incremental=False)
+
     def test_stop_is_late_only_and_never_discards_submitted_plan(self):
         stop=dict(summary='No supported novel hypothesis.',action='stop',hypothesis='',
             baseline=None,treatment=None,repair_recipe={},data_characteristics=[])

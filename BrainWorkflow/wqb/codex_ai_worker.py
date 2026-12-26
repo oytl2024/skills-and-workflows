@@ -559,8 +559,17 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             try:
                 if scout_wire:
                     from wqb.compact_tree import normalize_scout_wire
+                    from wqb.retrieval_research_planning import resolve_scout_formula
+                    incremental=(retrieval_config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
+                    parent_ast=None
+                    if incremental:
+                        from wqb.expression_tools import expression_ast
+                        parent=retrieval_task['identity']['objective']['scout_review']['parent']
+                        parent_ast=expression_ast(parent['expression'],dict(field_rows=[
+                            dict(dataset_id=dataset,field_id=field) for dataset,field,_ in parent['fields']]))
                     normalized = normalize_scout_wire(retrieval_task['brief']['output_schema'],proposed,
-                        incremental=(retrieval_config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout')
+                        incremental=incremental,parent_ast=parent_ast,
+                        formula_resolver=lambda text: resolve_scout_formula(retrieval_task,text))
                 else:
                     normalized = normalize_worker_answer(retrieval_task['brief']['output_schema'], proposed)
                     if compact_fields is not None:

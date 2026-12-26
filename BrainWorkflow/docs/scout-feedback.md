@@ -182,3 +182,50 @@ do not block research retirement or repeatedly poll them for an already
 below-threshold result. Original platform status, pending checks, candidate
 proofs and strict Seed thresholds remain unchanged. The analysis view is not
 a fabricated platform FAIL or a new submission guarantee.
+
+## Returned-draft handling and cost-bottleneck Repair
+
+The preferred wire remains a compact structural AST with exact dataset/field
+references. In measured feedback, `['parent']` can stand for the authenticated
+parent in the baseline or any preserved treatment component; Python reconstructs
+its exact AST. Repair template holes remain separate. If a returned JSON source
+value is instead an explicit FASTEXPR string, the local parser can normalize
+it to that same AST only against the owning task's previously returned, source
+hash-verified scope/fields/operator catalog. Measured parent identifiers keep
+their verified dataset bindings; ambiguous or unreturned new fields/operators,
+unsupported syntax and literal roots remain rejected. There are no extra HTTP
+queries, guessed aliases, executions or additional model calls for normalization.
+The ordinary structural economic extension and typed/identity/ownership gates
+still apply.
+
+If a feedback model completes and its only returned draft is rejected, measured
+parent evidence must not disappear. A narrowly verified terminal route binds
+the completed checkpoint, measured input-bound usage, raw returned JSON,
+validation diagnostics, canonical incomplete-plan sentinel, unchanged claim,
+parent and blocked outcome. It also verifies no new execution package, result
+or extra lane reservation exists before closing Scout. The resulting
+`draft_rejected` stop reason consumes that claimed fork without replay and
+publishes only the previously verified measurements for Seed. Unknown provider
+outcomes, missing/corrupt receipts, source changes, stop and partial/unknown
+simulation attempts are not this route. Retirement rechecks the evidence hashes.
+
+A strong signal with an actual documented turnover bottleneck can enter a finite
+**research-only Repair** even above the ordinary Seed 40% turnover screen. The
+exception requires a verified numeric platform HIGH_TURNOVER failure, positive
+returns, strong Sharpe with a numeric official PASS, no other research-baseline
+failure except low Fitness, the usual benchmark score/identity/window evidence,
+and complete required checks; tighter user screens remain strict. It does not
+mark the row qualified or relax official checks. For a same-hypothesis Repair,
+measured turnover reduction, Fitness and after-cost Sharpe improvement, positive
+returns, retained official Sharpe limit and no new required failures may count
+as in-window progress even if the ordinary 40% screen is not yet reached or gross
+Sharpe is slightly lower. Unknown cost/threshold evidence does not get this
+exception. Submission qualification is always separate.
+
+Deferred submission-only checks remain pending during finite Repair, never
+invented as failed triggers. The initial repair parent is bound to the measured
+row without its mutable research benchmark label. When the authenticated task's
+lifetime simulation cap is fully spent and all attempts are reconciled, Repair
+closes with a revalidated task-budget receipt instead of waiting for an impossible
+new comparison; a daily reset, peer reservation, or uncertain result cannot
+substitute for that terminal proof.

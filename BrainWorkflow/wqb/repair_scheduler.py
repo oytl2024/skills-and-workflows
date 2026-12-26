@@ -15,6 +15,26 @@ from wqb.repair_identity import verified_platform_alias, matching_simulation_row
 REPAIR_STALL_NOTICE_SECONDS = 1800
 
 
+
+def task_budget_closure(root: Path):
+    """Prove the immutable lifetime task cap is spent, not merely today's cap or a peer reserve."""
+    from wqb.runtime_control import _read
+    from wqb.research_group import group_for_run
+    from wqb.daily_simulation_budget import read_daily_budget
+    root=Path(root)
+    if _read(root/'runtime_control.json').get('simulation_budget_mode')!='daily':
+        return None
+    group=group_for_run(root)
+    if group is None or group.get('scout_fork_limit') is None:
+        return None
+    budget=read_daily_budget(root)
+    cap=group['task_simulation_cap']
+    if budget.get('task_limit')!=cap or budget.get('task_used')!=cap or budget.get('task_remaining')!=0:
+        return None
+    return dict(group_id=group['group_id'],group_manifest_sha256=group['manifest_sha256'],
+                task_limit=cap,task_used=cap,task_remaining=0)
+
+
 def _exhaustion_trace(parent: dict, plan: dict, attempts: list) -> dict:
     """Input: incumbent/empty plan/prior attempts. Output: factual finite-search termination trace dict."""
     planner_reason = plan.get('stop_reason', 'search_space_exhausted')
@@ -230,7 +250,11 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         parent = next((r for r in known if [r.get('alpha_id'), r.get('expression_hash')] == key), None)
         if parent is None:
             return {'blocker': 'Repair parent evidence changed'}
-        parents.append(parent)
+        # The stored broad benchmark label can differ from the current
+        # research-only classification (e.g. submission-only pending checks).
+        # Bind the original measured seed without this mutable classification,
+        # exactly as the independent retirement verifier does.
+        parents.append({k:v for k,v in parent.items() if k!='benchmark_label'})
     receipt.setdefault('stopped_parents', [])
     receipt.setdefault('planning_waits', {})
     for attempt in receipt['attempts']:
@@ -285,6 +309,8 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                     budget = read_daily_budget(root)
                     allowance = min(allowance, budget.get('task_lane_remaining', budget.get('task_remaining', allowance)))
                     if not allowance:
+                        if task_budget_closure(root) is not None:
+                            continue
                         raise RuntimePaused('task simulation attempt budget exhausted')
                     import os
                     if not budget['remaining'] or os.environ.get(DAILY_RECONCILE_ENV) == '1':
@@ -478,13 +504,17 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         raise daily_wait
     for key in ('rate_limit_retry_at', 'rate_limit_source_run_dir', 'progress_retry_at', 'progress_source_run_dir'):
         receipt.pop(key, None)
+    budget_closed=(task_budget_closure(root) if not blockers and not waits and not receipt['unknown_result_count']
+                   and all(a.get('phase')=='checked' for a in receipt['attempts']) else None)
+    if budget_closed:
+        receipt['task_budget_stop']=budget_closed
     if blockers:
         receipt.update(status='paused', recovery_eligible=False, blocker='; '.join(blockers)[:2000])
     elif waits:
         wake, source_dir = min(waits)
         receipt.update(status='paused', recovery_eligible=True, blocker='Repair independent simulations are processing',
                        progress_retry_at=wake, progress_source_run_dir=source_dir)
-    elif reserved < maximum and any([p['alpha_id'], p['expression_hash']] not in receipt['stopped_parents']
+    elif not budget_closed and reserved < maximum and any([p['alpha_id'], p['expression_hash']] not in receipt['stopped_parents']
             and not any(a.get('phase') == 'result_unknown' for a in receipt['attempts']
                         if _root_parent_key(a) == [p['alpha_id'], p['expression_hash']])
             and not any(c.get('hard_pass') for a in receipt['attempts'] if _root_parent_key(a) == [p['alpha_id'], p['expression_hash']]

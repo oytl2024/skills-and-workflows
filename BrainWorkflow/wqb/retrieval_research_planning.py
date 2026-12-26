@@ -501,6 +501,63 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
                 selected_context=selected_context, **(dict(review_tree=tree, review_resources=tree_resources) if review else {}))
 
 
+
+def resolve_scout_formula(task: dict, formula: str) -> dict:
+    """Normalize explicit formula syntax using only returned, exact, scoped resources.
+
+    This is a read-only input adapter to the same AST compiler, not an
+    alternative execution route. No resource lookup, alias guessing, evaluation
+    or inferred dataset binding is permitted.
+    """
+    import ast
+    from wqb.expression_tools import expression_ast
+    from wqb.template_binding import parse_kernel
+    from wqb.brain_expression_syntax import protect_literal_braces
+    from wqb.live_research_resources import live_mode, selected_resources
+    from wqb.data_catalog import _payload_rows_and_count
+    identity=task['identity']
+    if not live_mode(identity['config']) or not isinstance(formula,str) or len(formula.encode('utf-8'))>4096:
+        raise ValueError('formula normalization requires a bounded live Scout expression')
+    root,_=parse_kernel(protect_literal_braces(formula),set())
+    calls={id(node.func):node.func.id for node in ast.walk(root) if isinstance(node,ast.Call)}
+    names={node.id for node in ast.walk(root) if isinstance(node,ast.Name) and id(node) not in calls}
+    if not names:
+        raise ValueError('formula must reference actual scoped data fields')
+    saved=json.loads(_safe(Path(identity['task_directory']),LIVE_RESPONSES_PATH).read_text(encoding='utf-8'))
+    if saved['input_sha256']!=task['input_sha256']:
+        raise ValueError('formula resource owner changed')
+    pairs=set()
+    for response in saved['responses']:
+        if response['tool']=='get_datafields':
+            for row in _payload_rows_and_count(response['payload'])[0]:
+                ds=row.get('dataset',{})
+                if row.get('id') in names and isinstance(ds,dict) and isinstance(ds.get('id'),str):
+                    pairs.add((ds['id'], row['id']))
+    # A previously measured parent supplies an independently authenticated
+    # exact binding for its own identifiers. Its names cannot be repurposed
+    # as new same-name variables in formula syntax; that requires explicit AST.
+    if (identity['config'].get('retrieval_review_owner') or {}).get('mode')=='incremental_scout':
+        parent_pairs={}
+        for dataset,field,_ in identity['objective']['scout_review']['parent']['fields']:
+            if field in parent_pairs and parent_pairs[field]!=dataset:
+                raise ValueError('ambiguous measured parent field binding')
+            parent_pairs[field]=dataset
+        for field in names & parent_pairs.keys():
+            expected=(parent_pairs[field],field)
+            if expected not in pairs:
+                raise ValueError('measured parent formula field not returned in its exact scope')
+            pairs={pair for pair in pairs if pair[1]!=field or pair==expected}
+    if {field for _,field in pairs}!=names or len(pairs)!=len(names):
+        raise ValueError('formula has missing or ambiguous task-returned field identity')
+    # Recheck source hashes, exact scope and potentially conflicting observations
+    # before any binding. Only requested actual catalog operators are accepted.
+    operators=set(calls.values())
+    resources=selected_resources(saved['responses'],sorted(pairs),identity['scope'],{},operators=operators)
+    if {row['operator'] for row in resources['operator_rows']}!=operators:
+        raise ValueError('formula contains an operator not returned by the owning task')
+    return expression_ast(formula,resources)
+
+
 def _operator_names(value) -> set:
     """Input: structural designs/recipes. Output: operator-name set, including finite Repair wrappers."""
     found = set()
