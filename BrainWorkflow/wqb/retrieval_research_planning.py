@@ -678,6 +678,19 @@ def _task_contract(task: dict, arguments: dict) -> dict:
     value = (dict(scope=brief['scope'], objective=brief['objective'], plan_depth=brief['plan_depth'],
         max_width=brief['max_width'], measurement_period=brief['measurement_period'], sections=list(CONTRACT_SECTIONS))
         if section == 'overview' else brief[section])
+    if 'scout_fork_limit' in brief:
+        from wqb.compact_tree import scout_wire_schema, instructions_for
+        from wqb.full_semantic_model_worker import strict_worker_schema
+        if section=='output_schema':
+            value=strict_worker_schema(scout_wire_schema(brief['output_schema']))
+        elif section=='composition_contract':
+            value=instructions_for(task).removesuffix('Task facts:\n')
+        elif section=='tool_contracts':
+            value=deepcopy(value)
+            if 'validate' in value:
+                value['validate']=dict(arguments=dict(selection='[{dataset_id,field_id}]',
+                    design='optional one full structural AST hypothesis (not the compact final wire)'),
+                    purpose='Optional field traits or draft design validation. The worker expands and validates the final one-fork wire.')
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'))
     end = min(start + length, len(text))
     return dict(kind='task_contract', section=section, text=text[start:end], start=start,

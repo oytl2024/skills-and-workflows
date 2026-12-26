@@ -94,3 +94,16 @@ measurement evidence is still blocked. The independently reconstructed import
 and retirement proof apply the same terminal rule. Drive normal preplanned
 Scout before entering Seed, so the missing initial publication is not reported
 as a Seed failure.
+
+The current live Scout model wire is a flat, strict object: action, summary,
+hypothesis, baseline, treatment, repair_recipe, and optional content in the
+required data_characteristics array. The code constructs the single root,
+all empty routes, graph IDs, selected field identities and canonical AST; a
+model cannot supply a graph, future nodes, or reverse declarations. Explicit
+stop is only valid after a measured parent and contains no proposed contrast.
+The broker's output-schema and composition contract expose the same wire;
+canonical internal task seals and independent compiler/ownership checks are
+unchanged. This cuts the strict output schema from 3,810 to 1,358 serialized
+UTF-8 bytes in the standard expression contract. The provider's actual billed
+input tokens include other context; byte savings do not prove proportional
+token savings.

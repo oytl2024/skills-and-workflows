@@ -182,7 +182,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         import subprocess
         from wqb import codex_ai_worker
         from wqb.retrieval_research_planning import read_design_task
-        from tests.test_model_schema_transport import wire_answer
+        from tests.test_model_schema_transport import scout_wire_answer
         def model_transport(argv,*args):
             if '--output-last-message' not in argv:
                 # Exercise the worker's actual exit contract, including failures.
@@ -194,13 +194,18 @@ class LiveResearchPlanningTests(unittest.TestCase):
             brief=read_design_task(directory)['brief']
             models.append(directory)
             self.assertEqual((brief['plan_depth'],brief['max_width'],brief['scout_fork_limit']),(1,1,depth))
+            from wqb.compact_tree import scout_wire_schema
+            from wqb.full_semantic_model_worker import strict_worker_schema
+            actual_schema=json.loads(Path(argv[argv.index('--output-schema')+1]).read_text())
+            self.assertEqual(actual_schema,strict_worker_schema(scout_wire_schema(brief['output_schema'])))
+            self.assertNotIn('tree',actual_schema['properties'])
             from copy import deepcopy
             planned=deepcopy(answer)
             if index==1:
                 from tests.test_expression_tools import call,field,literal
                 planned['designs'][0]['baseline']=call('rank',field('other','e'))
                 planned['designs'][0]['treatment']=call('rank',call('ts_delta',field('other','e'),literal(22)))
-            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire_answer(brief['output_schema'],planned)))
+            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(scout_wire_answer(brief['output_schema'],planned)))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
                 usage=dict(input_tokens=200,cached_input_tokens=50,output_tokens=40))),'')
         def background(scoped, form, action):
@@ -347,7 +352,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         from wqb.daily_simulation_budget import read_daily_budget
         from wqb.retrieval_research_planning import read_design_task
         from tests.test_expression_tools import call, field, literal
-        from tests.test_model_schema_transport import wire_answer
+        from tests.test_model_schema_transport import scout_wire_answer
         from tests.test_preplanned_research_acceptance import OfflineResearchTransport
         host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=200 if token_case=="overshoot" else 300 if token_case=="late" else 500 if token_case=="shared" else None)
         runs=[scoped.runs_root/lane['run_id'] for lane in group['lanes']]
@@ -547,7 +552,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     call('ts_delta',field(name,dataset),literal(22)),field('novel','new')))
             if stop_during_model:
                 self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
-            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire_answer(schema,proposed)))
+            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(scout_wire_answer(schema,proposed)))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
         with (patch('wqb.client.WQBClient',side_effect=client),patch('wqb.cli.WQBClient',side_effect=client),

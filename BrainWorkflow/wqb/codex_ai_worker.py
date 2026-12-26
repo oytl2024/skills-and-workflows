@@ -503,8 +503,14 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
     schema_path = source.parent / "output_schema.json"
     if initial:
         schema = initial_task['brief']['output_schema']
+    scout_wire = bool(retrieval and 'scout_fork_limit' in retrieval_task['brief'])
+    if scout_wire and compact_fields is None:
+        raise ValueError('Scout model wire requires task-owned compact expression resources')
     if retrieval:
         schema = retrieval_task['brief']['output_schema']
+        if scout_wire:
+            from wqb.compact_tree import scout_wire_schema
+            schema = scout_wire_schema(schema)
     if initial or retrieval:
         from wqb.full_semantic_model_worker import strict_worker_schema
         schema = strict_worker_schema(schema)
@@ -545,10 +551,15 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
         def validate_plan(proposed):
             """Input: proposed JSON object. Output: technical/tree diagnostics or normalized valid complete answer."""
             try:
-                normalized = normalize_worker_answer(retrieval_task['brief']['output_schema'], proposed)
-                if compact_fields is not None:
-                    from wqb.compact_tree import expand_answer
-                    normalized = expand_answer(normalized, compact_fields)
+                if scout_wire:
+                    from wqb.compact_tree import normalize_scout_wire
+                    normalized = normalize_scout_wire(retrieval_task['brief']['output_schema'],proposed,compact_fields,
+                        incremental=(retrieval_config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout')
+                else:
+                    normalized = normalize_worker_answer(retrieval_task['brief']['output_schema'], proposed)
+                    if compact_fields is not None:
+                        from wqb.compact_tree import expand_answer
+                        normalized = expand_answer(normalized, compact_fields)
                 _check_schema(retrieval_task['brief']['output_schema'], normalized)
                 check_plan_content(normalized, incremental_stop=(retrieval_config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout')
             except (ValueError, TypeError, KeyError, RecursionError) as error:

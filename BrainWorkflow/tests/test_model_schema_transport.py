@@ -41,6 +41,19 @@ def wire_answer(schema, answer):
     return answer
 
 
+def scout_wire_answer(canonical, answer):
+    """Fake provider returns the actual current flat Scout contract, not a tree."""
+    from wqb.compact_tree import scout_wire_schema
+    if answer['designs']:
+        design, = answer['designs']
+        value=dict(summary=answer['summary'],action='fork',data_characteristics=answer['data_characteristics'],
+            **{key:design[key] for key in ('hypothesis','baseline','treatment','repair_recipe')})
+    else:
+        value=dict(summary=answer['summary'],action='stop',hypothesis='',baseline=None,treatment=None,
+            repair_recipe={},data_characteristics=[])
+    return wire_answer(scout_wire_schema(canonical),value)
+
+
 class ModelSchemaTransportTests(unittest.TestCase):
     def test_all_initial_and_retrieval_wire_objects_declare_all_properties(self):
         from wqb.initial_research_planning import _output_schema
