@@ -1,4 +1,4 @@
-# Positive-only account identity inventory (offline acceptance)
+# Account identity inventory: exact and possible exclusions (offline acceptance)
 
 ## Why
 
@@ -30,21 +30,35 @@ binds the session principal, not a server-attested account ID.
   and page identity fingerprint. On restart the next page follows the committed prefix.
   A final head re-read checks for visible changes; drift, duplicate ID, incomplete page,
   malformed response or changed head stops the inventory instead of asserting coverage.
-- Only explicit `type=REGULAR`, `stage=IS`, nonblank `regular.code`, and exact complete
-  `build_settings` keys with checked setting types/values are accepted. The existing
-  `simulation_identity_hash` is used unchanged. Extra server settings (e.g. `testPeriod`),
-  missing fields or ambiguous types are unresolved, never filled in, stripped or coerced.
-  This strict case is an offline contract test, not a claim that actual list rows have this
-  exact schema. In particular no equivalence between server-added defaults and submitted
-  settings is assumed.
+- Explicit `type=REGULAR`, `stage=IS`, nonblank `regular.code` and all exact local
+  `build_settings` keys with checked setting types/values are required for matching. The
+  existing `simulation_identity_hash` is unchanged. An exact key set contributes an
+  exact identity. A historical row with additional keys (such as start/end dates,
+  maxPosition, maxTrade, simulationMode or testPeriod) retains its original full settings,
+  original source digest and extra key names in its private receipt. It additionally
+  contributes a **possible duplicate** hash of code and the validated 12-key projection.
+  It does not contribute an exact identity. Mixed presence/absence of extra parameters
+  is not a licensed default or a claim of equality; their true semantic impact remains
+  unresolved. Missing required fields, ambiguous types or invalid settings remain
+  unmatchable, never imputed. Projection is only a conservative candidate exclusion on
+  the exact current local settings values and expression hash, not a semantic-equivalence
+  oracle (e.g. differently rendered expressions or differently typed numeric settings
+  may still need authoritative reconciliation).
 - Local immutable lease/account binding, digest-checked receipt, atomic replacement and
   shared publication lock protect against accidental partial writes and concurrent compact
-  history updates. A page is committed before merging its positive identities into
-  `simulation_identity_history.json` schema 1. Old entries and all existing shared
-  sent/unknown reservation evidence remain intact. A crash between page receipt and compact
-  merge recovers the merge without fetching the page again. Independent task reservations
-  recheck compact identities inside the same lock; the expensive existing local run scan
-  remains outside the lock.
+  history updates. A page is committed before merging its exact identities into the
+  original `identities` array and possible matches into separately digested optional
+  `possible_identities` in `simulation_identity_history.json` schema 1. Old exact
+  receipts and lists remain valid; legacy unresolved rows without retained source data
+  cannot be retroactively projected. Both sets are exclusion inputs, never substitutes
+  for measured evidence or proof of full account coverage. Existing sent/unknown
+  reservation evidence remains intact. A crash between page receipt and compact merge
+  recovers the merge without fetching the page again. Independent task reservations
+  recheck both compact lists inside the same lock; the expensive existing run scan
+  remains outside the lock. A potential match produces a complete-draft diagnostic
+  and cannot authorize either arm of a new submission pair. An independently verified
+  reusable parent measurement is not itself a fresh POST. More precise equivalence
+  or permission for a genuinely distinct variant needs separate evidence.
 - The account's existing shared cooldown is checked; 429 updates its usual cooldown
   state, and other Retry-After responses stop the scan with a persisted wait. There is no
   automatic renewal, new generation, or network replay.
@@ -65,8 +79,10 @@ expression/settings evidence and the local principal digest. Do not upload or co
 Only fictional fixtures and source are suitable for repository sync.
 
 Offline tests: `test_account_identity_inventory.py` drives the actual SDK with fictional
-transport responses, not a real account. It covers exact positives, unresolved settings,
+transport responses, not a real account. It covers exact matches, possible projections,
+source digest mismatch, early complete-draft diagnostics, atomic pair refusal, unchanged
+reservation ledger, publication races, unresolved settings,
 resume/recovery, drift/duplicate/partial pages, changed head, expiry/budget, timeout,
 429/Retry-After, no redirects or auth replay, receipt tampering/links, preservation of
-unknown reservations, and publication/reservation interleaving. No WQ request or Alpha
-performance claim is made.
+unknown reservations, and publication/reservation interleaving. The test itself makes no WQ request or
+Alpha performance claim.

@@ -390,9 +390,9 @@ def _reserve_identities(group: Path, run_id: str, identities: list[str], *, subm
         if directory != group.parent:
             # Inventory publication shares this lock. Recheck compact history only;
             # the full historical run scan need not hold the account reservation lock.
-            from wqb.cli import read_compact_identity_history
+            from wqb.cli import compact_identity_exclusions, read_compact_identity_history
             history = read_compact_identity_history(directory.parent)
-            if history and set(identities) & set(history['identities']):
+            if set(identities) & compact_identity_exclusions(history):
                 return False
         claims = _read(path) if path.exists() else {}
         owner = dict(group_id=group.name, run_id=run_id)
@@ -426,6 +426,11 @@ def reserve_payloads(run: Path, payload) -> list[str]:
         raise ValueError('group simulation requires expression/settings identity')
     identities = [simulation_identity_hash(p['regular'], p['settings']) for p in payloads]
     if not _reserve_identities(Path(row['group_dir']), run.name, identities, submission=True):
+        from wqb.cli import read_compact_identity_history
+        history = read_compact_identity_history(_shared_directory(Path(row['group_dir'])).parent)
+        possible = set((history or {}).get('possible_identities', [])) - set((history or {}).get('identities', []))
+        if set(identities) & possible:
+            raise RuntimePaused('possible duplicate in account history; additional settings unverified; reconcile before retry')
         raise RuntimePaused('simulation identity already reserved or outcome unknown; reconcile before retry')
     return identities
 

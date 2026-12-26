@@ -358,9 +358,10 @@ def _check_shared_roots(task: dict, tree: dict, *, reusable_baseline=None) -> No
     if not workspace:
         return
     ledger = _safe(workspace[0], 'research_groups/simulation_reservations.json')
-    if not ledger.exists():
-        return
-    claims = _read(ledger)
+    claims = _read(ledger) if ledger.exists() else {}
+    from wqb.cli import read_compact_identity_history
+    history = read_compact_identity_history(workspace[0]) or {}
+    possible = set(history.get('possible_identities', [])) - set(history.get('identities', []))
     for node in tree['nodes']:
         if node['node_id'] not in tree['roots']:
             continue
@@ -375,6 +376,11 @@ def _check_shared_roots(task: dict, tree: dict, *, reusable_baseline=None) -> No
         if conflicts:
             raise ValueError(f"design {node['pair_ref']} matches shared submissions ({', '.join(conflicts)}) "
                              "with identical expressions and settings. Revise the root without replay.")
+        unresolved = [arm for arm,digest in node['expected_simulation_identities'].items()
+                      if digest in possible and not (arm=='baseline' and digest==reusable_baseline)]
+        if unresolved:
+            raise ValueError(f"design {node['pair_ref']} possible account duplicate ({', '.join(unresolved)}); "
+                             "additional historical settings unverified. Choose a novel root without replay.")
 
 
 def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
@@ -458,7 +464,7 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
             from wqb.scout_rounds import validate_parent_plan
             reusable_baseline = validate_parent_plan(task, tree, tree_resources)
             if (ids - {reusable_baseline}) & run_root_expression_hashes(Path(review['runs_root'])):
-                raise ValueError('incremental Scout treatment already measured')
+                raise ValueError('incremental Scout treatment already measured or possible account duplicate')
         elif len(ids) != 2 or ids & run_root_expression_hashes(Path(review['runs_root'])):
             raise ValueError('review requires two novel identities')
     _check_shared_roots(task, tree, reusable_baseline=reusable_baseline)

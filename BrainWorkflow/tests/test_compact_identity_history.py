@@ -32,3 +32,18 @@ class CompactIdentityHistoryTests(unittest.TestCase):
                 schema_version=1, identities=['a' * 64], identities_sha256='wrong')), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'identity history'):
                 run_root_expression_hashes(root)
+
+    def test_corrupt_possible_history_cannot_silently_reset_exclusions(self):
+        from wqb.cli import run_root_expression_hashes
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            path=root/'simulation_identity_history.json'
+            exact=['a'*64]
+            valid=dict(schema_version=1,identities=exact,identities_sha256=hashlib.sha256(
+                json.dumps(exact,separators=(',', ':')).encode()).hexdigest())
+            for extra in (dict(possible_identities=['b'*64]),
+                          dict(possible_identities_sha256='a'*64),
+                          dict(possible_identities=['b'*64],possible_identities_sha256='a'*64)):
+                path.write_text(json.dumps(dict(valid,**extra)))
+                with self.assertRaisesRegex(ValueError,'possible simulation identity history'):
+                    run_root_expression_hashes(root)

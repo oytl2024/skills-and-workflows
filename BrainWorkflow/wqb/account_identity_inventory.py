@@ -1,4 +1,4 @@
-"""Bounded positive-only IS identity inventory; never a completeness or submission authority.
+"""Bounded IS exact/possible identity inventory; never a completeness or submission authority.
 
 Each call advances at most one page using an already authenticated SDK session.
 The caller must explicitly authorize the generation, request ceiling and expiry.
@@ -70,27 +70,31 @@ def _state_read(path, lease):
 
 
 def _id_row(row):
-    """Retain only explicit REGULAR/IS inputs; don't strip additional settings or default missing values."""
+    """Exact identities and conservative 12-key candidates; never assume extra settings equivalent."""
     if not isinstance(row, dict) or type(row.get('id')) is not str or not ID.fullmatch(row['id']):
         raise ValueError('missing or invalid listed alpha ID')
-    identity = None
     code = row.get('regular', {}).get('code') if isinstance(row.get('regular'), dict) else None
     settings = row.get('settings')
     projection = dict(alpha_id=row['id'], source_sha256=_digest(
         dict(id=row['id'], type=row.get('type'), stage=row.get('stage'), code=code, settings=settings)))
     if (row.get('type') == 'REGULAR' and row.get('stage') == 'IS'
             and type(code) is str and 0 < len(code) <= 40_000 and code.strip()
-            and isinstance(settings, dict) and set(settings) == SETTINGS_KEYS):
+            and isinstance(settings, dict) and SETTINGS_KEYS <= set(settings)):
         try:
-            _settings(settings, dict(region=settings['region'], universe=settings['universe'],
-                                     delay=settings['delay'], instrument_type=settings['instrumentType']))
-            identity = simulation_identity_hash(code, settings)
+            base = {key: settings[key] for key in SETTINGS_KEYS}
+            _settings(base, dict(region=base['region'], universe=base['universe'],
+                                 delay=base['delay'], instrument_type=base['instrumentType']))
+            identity = simulation_identity_hash(code, base)
+            if set(settings) == SETTINGS_KEYS:
+                projection.update(identity=identity, expression=code, settings=settings)
+            else:
+                projection.update(identity=None, possible_identity=identity, expression=code,
+                                  settings=settings, extra_setting_keys=sorted(set(settings)-SETTINGS_KEYS),
+                                  reason='additional_settings_semantics_unknown')
+            return projection
         except (ValueError, TypeError, KeyError):
             pass
-    if identity:
-        projection.update(identity=identity, expression=code, settings=settings)
-    else:
-        projection.update(identity=None, reason='unresolved_exact_regular_settings')
+    projection.update(identity=None, reason='unresolved_exact_regular_settings')
     return projection
 
 
@@ -106,36 +110,50 @@ def _page(payload, offset, limit):
                 head_sha256=_digest(rows))
 
 
-def _identities(state):
-    """Validate every stored positive input again before publishing any exclusion."""
-    identities = set()
+def _identity_sets(state):
+    """Rebuild recorded exact and projected inputs from their full settings, not defaults."""
+    identities, possible = set(), set()
     for page in state['pages']:
         for row in page['rows']:
-            if row['identity'] is not None:
+            if row['identity'] is not None or row.get('possible_identity') is not None:
                 evidence = _id_row(dict(id=row['alpha_id'], type='REGULAR', stage='IS',
                                        regular={'code': row['expression']}, settings=row['settings']))
-                if evidence['identity'] != row['identity']:
+                if evidence != row:
                     raise ValueError('identity inventory source mismatch')
-                identities.add(row['identity'])
-    return identities
+                if row['identity'] is not None:
+                    identities.add(row['identity'])
+                else:
+                    possible.add(row['possible_identity'])
+            elif set(row) != {'alpha_id','source_sha256','identity','reason'} or row.get('reason') != 'unresolved_exact_regular_settings':
+                raise ValueError('invalid unresolved inventory row')
+    return identities, possible
 
 
 def _merge(root, shared, state):
-    identities = _identities(state)
+    identities, possible = _identity_sets(state)
     path = _safe(root / 'simulation_identity_history.json')
     with _guard(shared, 'identity_guard'):
         old = read_compact_identity_history(root)
         prior = old['identities'] if old is not None else []
-        merged = sorted(set(prior or []) | identities)
-        if identities and merged != prior:
-            _write(path, {**(old or {}), 'schema_version': 1, 'identities': merged,
-                          'identities_sha256': _digest(merged)})
+        previous_possible = (old or {}).get('possible_identities', [])
+        merged = sorted(set(prior) | identities)
+        merged_possible = sorted(set(previous_possible) | possible)
+        if merged != prior or merged_possible != previous_possible:
+            value = {**(old or {}), 'schema_version': 1, 'identities': merged,
+                     'identities_sha256': _digest(merged)}
+            if merged_possible or 'possible_identities' in value:
+                value.update(possible_identities=merged_possible,
+                             possible_identities_sha256=_digest(merged_possible))
+            _write(path, value)
 
 
 def _report(state):
     rows = [row for page in state['pages'] for row in page['rows']]
+    identities, possible = _identity_sets(state)
     return dict(status=state['status'], requests_used=len(state['attempts']), observed_rows=len(rows),
-                positive_identities=len(_identities(state)), unresolved_rows=sum(row['identity'] is None for row in rows),
+                positive_identities=len(identities), possible_identities=len(possible),
+                unresolved_rows=sum(row['identity'] is None for row in rows),
+                unmatchable_rows=sum(row['identity'] is None and row.get('possible_identity') is None for row in rows),
                 reported_is_count=state['pages'][0]['count'] if state['pages'] else None,
                 account_complete=False, absence_proven=False)
 

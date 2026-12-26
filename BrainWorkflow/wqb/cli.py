@@ -1009,7 +1009,7 @@ def annotate_regular_peer_availability(
 
 
 def read_compact_identity_history(run_root: str | Path) -> dict | None:
-    """Read and validate the private positive-only compact history, independently of run scans."""
+    """Read strict and conservative projected identity history without equating the two."""
     from hashlib import sha256
     path = Path(run_root) / 'simulation_identity_history.json'
     if path.is_symlink() or path.is_junction():
@@ -1025,11 +1025,25 @@ def read_compact_identity_history(run_root: str | Path) -> dict | None:
             or history.get('identities_sha256') != sha256(
                 json.dumps(identities, separators=(',', ':')).encode()).hexdigest()):
         raise ValueError('invalid simulation identity history; do not reset dedup')
+    if 'possible_identities' in history or 'possible_identities_sha256' in history:
+        possible = history.get('possible_identities')
+        if (not isinstance(possible, list)
+                or any(not isinstance(value,str) or len(value)!=64
+                       or any(c not in '0123456789abcdef' for c in value) for value in possible)
+                or possible != sorted(set(possible))
+                or history.get('possible_identities_sha256') != sha256(
+                    json.dumps(possible,separators=(',', ':')).encode()).hexdigest()):
+            raise ValueError('invalid possible simulation identity history; do not reset dedup')
     return history
 
 
+def compact_identity_exclusions(history: dict | None) -> set[str]:
+    """Both exact and possible matches exclude fresh POSTs, not proof of measurement."""
+    return set(history['identities']) | set(history.get('possible_identities', [])) if history else set()
+
+
 def run_root_expression_hashes(run_root: str | Path) -> set[str]:
-    """Input: run root path. Output: preserved compact identities plus current submitted/checked hashes."""
+    """Conservative exclusions: exact/possible compact hashes and actual current run identities."""
     root = Path(run_root)
     hashes: set[str] = set()
     from wqb.research_tasks import canonical_runs_root
@@ -1040,7 +1054,7 @@ def run_root_expression_hashes(run_root: str | Path) -> set[str]:
         return hashes
     history = read_compact_identity_history(root)
     if history is not None:
-        hashes.update(history['identities'])
+        hashes.update(compact_identity_exclusions(history))
     for run_dir in root.iterdir():
         if not run_dir.is_dir():
             continue

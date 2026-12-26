@@ -126,7 +126,106 @@ class InventoryTests(unittest.TestCase):
         self.step()
         report = self.step()
         self.assertEqual(report['unresolved_rows'], 3)
-        self.assertEqual(run_root_expression_hashes(self.root), {self.old})
+        self.assertEqual(report['possible_identities'], 1)
+        self.assertEqual(report['unmatchable_rows'], 2)
+        self.assertEqual(run_root_expression_hashes(self.root), {self.old,simulation_identity_hash(self.row('a')['regular']['code'],self.settings)})
+
+    def test_extra_history_settings_are_possible_not_exact_and_exclude_new_submission(self):
+        from wqb.cli import read_compact_identity_history
+        from wqb.research_tasks import create_task
+        from wqb.research_group import create_group, reserve_identity
+        a = self.row('a', settings=dict(self.settings, startDate='2000-01-01',
+                     endDate='2001-01-01', maxPosition=None, maxTrade=False,
+                     simulationMode='synthetic', testPeriod='P1Y'))
+        b = self.row('b', settings=dict(self.settings, startDate='2002-01-01'))
+        self.session.request.return_value = self.response(2,[a,b])
+        report = self.step()
+        projected = {simulation_identity_hash(row['regular']['code'], self.settings) for row in (a,b)}
+        self.assertEqual(report['positive_identities'],0)
+        self.assertEqual(report['possible_identities'],2)
+        self.assertEqual(report['unresolved_rows'],2)
+        self.assertFalse(report['absence_proven'])
+        self.assertEqual(report['unmatchable_rows'],0)
+        history = read_compact_identity_history(self.root)
+        self.assertEqual(history['identities'], [self.old])
+        self.assertEqual(set(history['possible_identities']), projected)
+        self.assertEqual(run_root_expression_hashes(self.root), projected | {self.old})
+        self.assertNotIn(simulation_identity_hash(a['regular']['code'],a['settings']),history['identities'])
+        runs = Path(create_task(self.root,'fictional-command',{})['runs_root'])
+        group = Path(create_group(runs,[dict(run_id='lane',plan_digest='a'*64)],
+                     dict(enable_live_api=False,max_runtime_seconds=3600,max_recoveries=3))['group_dir'])
+        self.assertFalse(reserve_identity(group,'lane',simulation_identity_hash(a['regular']['code'],self.settings)))
+        self.assertTrue(reserve_identity(group,'lane',simulation_identity_hash(a['regular']['code'],dict(self.settings,decay=8))))
+        self.assertEqual(self.session.request.call_count,1)
+
+    def test_complete_draft_gets_possible_duplicate_diagnostic_before_ledger_exists(self):
+        from wqb.research_tasks import create_task
+        from wqb.retrieval_research_planning import _check_shared_roots
+        row=self.row('a',settings=dict(self.settings,testPeriod='P1Y'))
+        self.session.request.return_value=self.response(1,[row])
+        self.step()
+        self.reservations.unlink()
+        runs=Path(create_task(self.root,'fictional-command',{})['runs_root'])
+        config=dict(retrieval_owner=dict(runs_root=str(runs)))
+        task=dict(identity=dict(config=config),status='running')
+        identity=simulation_identity_hash(row['regular']['code'],self.settings)
+        tree=dict(roots=['root'],nodes=[dict(node_id='root',pair_ref='fictional-pair',
+                   expected_simulation_identities=dict(baseline=identity,treatment='b'*64))])
+        with self.assertRaisesRegex(ValueError,'possible account duplicate'):
+            _check_shared_roots(task,tree)
+        # A baseline independently verified as reusable is not a fresh POST.
+        _check_shared_roots(task,tree,reusable_baseline=identity)
+        self.assertFalse(self.reservations.exists())
+        self.assertEqual(self.session.request.call_count,1)
+
+    def test_possible_duplicate_does_not_claim_either_arm_of_fresh_pair(self):
+        from wqb.research_tasks import create_task
+        from wqb.research_group import create_group, reserve_payloads
+        from wqb.runtime_control import RuntimePaused
+        row=self.row('a',settings=dict(self.settings,testPeriod='P1Y'))
+        self.session.request.return_value=self.response(1,[row])
+        self.step()
+        runs=Path(create_task(self.root,'fictional-command',{})['runs_root'])
+        create_group(runs,[dict(run_id='lane',plan_digest='a'*64)],
+                     dict(enable_live_api=False,max_runtime_seconds=3600,max_recoveries=3))
+        payload=[dict(regular=row['regular']['code'],settings=self.settings),
+                 dict(regular='rank(fictional_new)',settings=self.settings)]
+        with self.assertRaisesRegex(RuntimePaused,'possible duplicate in account history'):
+            reserve_payloads(runs/'lane',payload)
+        self.assertEqual(json.loads(self.reservations.read_text()),{'unknown':{'submission_status':'unknown'}})
+
+    def test_possible_identity_publication_race_blocks_final_reservation(self):
+        from unittest.mock import patch
+        from wqb.research_tasks import create_task
+        from wqb.research_group import create_group, reserve_identity
+        row = self.row('a')
+        identity = simulation_identity_hash(row['regular']['code'],row['settings'])
+        runs = Path(create_task(self.root,'fictional-command',{})['runs_root'])
+        group = Path(create_group(runs,[dict(run_id='lane',plan_digest='a'*64)],
+                     dict(enable_live_api=False,max_runtime_seconds=3600,max_recoveries=3))['group_dir'])
+        def stale_snapshot(_root):
+            history=json.loads(self.history.read_text())
+            history.update(possible_identities=[identity],possible_identities_sha256=hashlib.sha256(
+                json.dumps([identity],separators=(',', ':')).encode()).hexdigest())
+            self.history.write_text(json.dumps(history))
+            return {self.old}
+        with patch('wqb.cli.run_root_expression_hashes',side_effect=stale_snapshot):
+            self.assertFalse(reserve_identity(group,'lane',identity))
+
+    def test_possible_source_digest_mismatch_rejected_even_after_rehash_envelope(self):
+        from wqb.account_identity_inventory import _digest
+        row = self.row('a',settings=dict(self.settings,testPeriod='P1Y'))
+        self.session.request.return_value = self.response(1,[row])
+        self.step()
+        receipt = self.shared / 'account_identity_inventory' / 'fictional-generation.json'
+        value=json.loads(receipt.read_text())
+        value['state']['pages'][0]['rows'][0]['settings']['testPeriod']='P2Y'
+        value['sha256']=_digest(value['state'])
+        receipt.write_text(json.dumps(value))
+        with self.assertRaises(ValueError):
+            self.step()
+        self.assertEqual(self.session.request.call_count,1)
+
 
     def test_changed_head_and_duplicate_ids_are_unstable(self):
         from wqb.account_identity_inventory import advance_inventory
