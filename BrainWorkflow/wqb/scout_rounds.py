@@ -303,7 +303,7 @@ def _authority(run, *, readonly=False):
             or not start.get('request_id') or start.get('group_dispatch',{}).get('status') != 'acknowledged'
             or not start['group_dispatch'].get('request_revision')
             or config.get('incremental_scout') is not True or config.get('task_simulation_cap') != group['task_simulation_cap']
-            or config.get('scout_launch') != group.get('scout_launch')
+            or config.get('scout_launch') is not True or group.get('scout_launch') is not True
             or config.get('ai_executor') != 'codex' or config.get('plan_depth', config.get('research_policy',{}).get('plan_depth',2)) != group['scout_fork_limit']):
         raise ValueError('incremental Scout original Start authority changed')
     if not readonly:

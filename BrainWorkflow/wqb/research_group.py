@@ -265,22 +265,28 @@ def group_for_run(run: Path) -> dict | None:
 
 def require_current_scout_group(group: dict, frozen_config: dict) -> None:
     """Retired live whole-tree groups cannot acquire fresh launch or submission authority."""
+    if group.get('scout_fork_limit') is not None:
+        return
     from wqb.live_research_resources import live_mode
-    if group.get('scout_fork_limit') is None and live_mode(frozen_config):
+    from wqb.research_tasks import task_for_root
+    independent = (frozen_config.get('independent_tasks_version') == 1
+                   or bool(task_for_root(Path(group['group_dir']).parent.parent)))
+    if live_mode(frozen_config) or (independent and group['authority']['enable_live_api']):
         raise ValueError('live research requires the incremental Scout group; start a new task')
 
 
 def require_group_running(run: Path) -> None:
     """Input: child run Path. Output: None or RuntimePaused; apply shared Stop/time authority."""
     from wqb.research_tasks import task_for_root, TERMINAL
+    from wqb.runtime_control import RuntimePaused, RuntimeBudgetExhausted
     owner = task_for_root(Path(run).parent)
     if owner and owner[1]['status'] in TERMINAL:
-        from wqb.runtime_control import RuntimePaused
         raise RuntimePaused('research task ended; no late submissions')
     row = group_for_run(run)
     if row is None:
+        if owner:
+            raise RuntimePaused('Independent research requires an incremental Scout group; no ungrouped execution')
         return
-    from wqb.runtime_control import RuntimePaused, RuntimeBudgetExhausted
     if row['desired_state'] != 'running':
         raise RuntimePaused('research group is paused')
     from wqb.console_start import read_start_request
@@ -298,8 +304,8 @@ def require_group_running(run: Path) -> None:
                 or owner[1].get('group_dir') != row['group_dir']
                 or start.get('status') != 'completed' or start.get('group_dir') != row['group_dir']
                 or not start.get('request_id') or start.get('preplanned_config', {}).get('incremental_scout') is not True
-                or (row.get('scout_launch') is True
-                    and start.get('preplanned_config', {}).get('scout_launch') is not True)
+                or row.get('scout_launch') is not True
+                or start.get('preplanned_config', {}).get('scout_launch') is not True
                 or dispatch.get('status') != 'acknowledged'
                 or dispatch.get('request_revision') != row['request_revision']):
             raise RuntimePaused('incremental Scout Start dispatch not acknowledged')

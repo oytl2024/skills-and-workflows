@@ -14,6 +14,9 @@ upgrading an old execution record; do not replay its unknown requests.
    prepares only. With explicit `scout_launch: true` and existing live API
    authorization, a second Start acknowledges actual worker dispatch. No launch
    grant is inferred from old config keys, a prepared group or an unknown POST.
+   The execution fence also requires `scout_launch: true` in both the original
+   frozen Start and its group; an apparent dispatch acknowledgement cannot turn
+   a preview into an executable task.
 3. Submit both initial arms through the normal WQ server adapter. Only after
    comparable terminal results are verified, retain the selected incumbent and
    let the model consider the measured contrast and one new hypothesis. A
@@ -39,6 +42,10 @@ upgrading an old execution record; do not replay its unknown requests.
 ## Normal configuration
 
 The current live retrieval/expression Start path requires independent tasks.
+An independent real-WQ Start without this path is refused before any model
+preparation. Existing independent tasks without a bounded Scout group cannot
+acquire worker or submission authority, even if an old configuration has no live
+MCP flag. An ungrouped independent task cannot submit.
 It derives its initial plan depth and width as 1, and the total fork limit from
 `plan_depth`. It uses the explicit `task_simulation_cap`, or the already
 configured `max_simulation_budget` if no task cap is supplied; no new budget is

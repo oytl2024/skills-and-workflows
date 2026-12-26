@@ -278,7 +278,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 plans.append(dict(run_id='peer', plan_digest='b'*64))
             self.group = create_group(runs, plans,
                 dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=1),
-                task_simulation_cap=cap, scout_fork_limit=fork_limit)
+                task_simulation_cap=cap, scout_fork_limit=fork_limit, scout_launch=True)
             update_task(root, task['task_id'], status='running', group_dir=self.group['group_dir'])
             return runs / 'lane'
 
@@ -317,7 +317,7 @@ class TreeRuntimeTests(unittest.TestCase):
         _write_request(lane.parent, dict(group_dir=group['group_dir'], request_id='synthetic',
             status='completed', group_dispatch=dict(status='acknowledged', request_revision=active['request_revision']),
             preplanned_config=dict(
-                selected_scope=self.fixture.scope, task_simulation_cap=cap, incremental_scout=True,
+                selected_scope=self.fixture.scope, task_simulation_cap=cap, incremental_scout=True, scout_launch=True,
                 ai_executor='codex', retrieval_max_queries=4,
                 expression_tool_version=1, live_mcp_version=1, direct_knowledge_version=1,
                 independent_tasks_version=1, neutralization='NONE',

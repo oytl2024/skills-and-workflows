@@ -557,13 +557,16 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
         from wqb.live_research_resources import live_mode
         generic = expression_mode(config)
         incremental = bool(retrieval and generic and live_mode(config))
+        from wqb.research_tasks import task_for_root
+        if (authority.get('enable_live_api') is True and not incremental
+                and (config.get('independent_tasks_version') == 1 or task_for_root(Path(paths.run_root)))):
+            raise ValueError('Independent live research requires incremental Scout')
         if live_mode(config) and not incremental:
             raise ValueError('live Scout requires retrieval and expression planning')
         if 'scout_fork_limit' in config:
             raise ValueError('scout_fork_limit is derived from original plan_depth, never supplied separately')
         launch = config.get('scout_launch')
         if 'scout_launch' in config:
-            from wqb.research_tasks import task_for_root
             if (launch is not True or not incremental
                     or config.get('incremental_scout') is not True
                     or type(config.get('independent_tasks_version')) is not int or config['independent_tasks_version'] != 1

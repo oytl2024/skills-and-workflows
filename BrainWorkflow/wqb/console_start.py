@@ -337,6 +337,10 @@ def register_start(paths, form: dict, job_id: str) -> dict:
     if form.get('expected_start_config_digest') and form['expected_start_config_digest'] != _start_config_digest(config):
         raise ValueError('Start configuration changed; refresh before starting')
     preplanned = config['research_policy'].get('preplanned_tree_version') == 1
+    from wqb.research_tasks import task_for_root
+    if (selection['enable_live_api'] and config.get('incremental_scout') is not True
+            and (config.get('independent_tasks_version') == 1 or task_for_root(paths.runs_root))):
+        raise ValueError('Independent live research requires incremental Scout; check retrieval/expression configuration')
     with start_request_guard(paths.runs_root):
         previous = read_start_request(paths.runs_root)
         if previous.get("error") == "invalid Console Start intent":

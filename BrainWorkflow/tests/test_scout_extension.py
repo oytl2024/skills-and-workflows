@@ -78,3 +78,77 @@ class ScoutExtensionTests(unittest.TestCase):
             with patch('wqb.console_start.read_start_request',return_value=dict(preplanned_config=frozen)):
                 with self.assertRaisesRegex(RuntimePaused,'incremental Scout'):
                     require_group_running(root/'lane')
+
+    def test_old_independent_live_console_config_rejected_before_model(self):
+        import json
+        from tests.test_console_start import PreplannedConsoleStartTests
+        from wqb.console_start import register_start,read_start_request
+        host=PreplannedConsoleStartTests(); host.setUp(); self.addCleanup(host.doCleanups)
+        config=dict(host.config,independent_tasks_version=1,live_api_enabled=True)
+        (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError,'incremental Scout'):
+            register_start(host.paths,dict(host.form,enable_live_api=True),'fictional-old-start')
+        self.assertNotEqual(read_start_request(host.paths.runs_root).get('status'),'preparing')
+
+    def test_independent_live_group_without_fork_bound_refused_even_without_live_mcp(self):
+        from tempfile import TemporaryDirectory
+        from wqb.research_tasks import create_task,update_task
+        from wqb.research_group import create_group,_read,_write,require_group_running
+        from wqb.runtime_control import RuntimePaused
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);task=create_task(root,'fictional-old',{});runs=Path(task['runs_root'])
+            group=create_group(runs,[dict(run_id='lane',plan_digest='a'*64)],
+                dict(enable_live_api=True,max_runtime_seconds=3600,max_recoveries=1),task_simulation_cap=5)
+            update_task(root,task['task_id'],status='running',group_dir=group['group_dir'])
+            intent=Path(group['group_dir'])/'group_intent.json'
+            _write(intent,dict(_read(intent),desired_state='running'))
+            with patch('wqb.console_start.read_start_request',return_value=dict(preplanned_config={})):
+                with self.assertRaisesRegex(RuntimePaused,'incremental Scout'):
+                    require_group_running(runs/'lane')
+
+    def test_preview_group_even_with_apparent_ack_has_no_submission_authority(self):
+        from tempfile import TemporaryDirectory
+        from wqb.research_tasks import create_task,update_task
+        from wqb.research_group import create_group,_read,_write,require_group_running
+        from wqb.runtime_control import RuntimePaused
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);task=create_task(root,'fictional-preview',{});runs=Path(task['runs_root'])
+            group=create_group(runs,[dict(run_id='lane',plan_digest='a'*64)],
+                dict(enable_live_api=True,max_runtime_seconds=3600,max_recoveries=1),task_simulation_cap=5,scout_fork_limit=2)
+            update_task(root,task['task_id'],status='running',group_dir=group['group_dir'])
+            intent=Path(group['group_dir'])/'group_intent.json'
+            _write(intent,dict(_read(intent),desired_state='running'))
+            start=dict(status='completed',group_dir=group['group_dir'],request_id='fictional',
+                group_dispatch=dict(status='acknowledged',request_revision=group['request_revision']),
+                preplanned_config=dict(incremental_scout=True))
+            with patch('wqb.console_start.read_start_request',return_value=start):
+                with self.assertRaisesRegex(RuntimePaused,'incremental Scout'):
+                    require_group_running(runs/'lane')
+
+    def test_independent_task_without_group_never_has_submission_authority(self):
+        from tempfile import TemporaryDirectory
+        from wqb.research_tasks import create_task,update_task
+        from wqb.research_group import require_group_running
+        from wqb.runtime_control import RuntimePaused
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);task=create_task(root,'fictional-ungrouped',{});runs=Path(task['runs_root'])
+            update_task(root,task['task_id'],status='running')
+            run=runs/'ungrouped';run.mkdir()
+            with self.assertRaisesRegex(RuntimePaused,'incremental Scout'):
+                require_group_running(run)
+
+    def test_direct_preparation_cannot_bypass_independent_live_start_gate(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from tests.test_console_start import PreplannedConsoleStartTests
+        from wqb.preplanned_start import prepare_preplanned_start
+        host=PreplannedConsoleStartTests(); host.setUp(); self.addCleanup(host.doCleanups)
+        paths=SimpleNamespace(knowledge_root=host.paths.knowledge_root,run_root=host.paths.runs_root,
+                              project_root=host.paths.project_root,workflow_root=host.paths.workflow_root)
+        config=dict(host.config,independent_tasks_version=1)
+        model=Mock(side_effect=AssertionError('old planner must not dispatch'))
+        output=prepare_preplanned_start(paths,host.case.option,
+            dict(enable_live_api=True,max_runtime_seconds=3600,max_recoveries=1),config,model_runner=model)
+        self.assertEqual(output['status'],'blocked',output)
+        self.assertIn('incremental Scout',output['reason'])
+        model.assert_not_called()
