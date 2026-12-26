@@ -400,7 +400,7 @@ def _tree(run: Path, package: dict, refs: dict, *, successor: bool = False) -> t
     namespace = tree.SUCCESSOR_PLANS if successor else tree.ORIGINAL_PLANS
     from wqb.research_group import group_for_run
     group=group_for_run(run)
-    adaptive=bool(group and group.get('scout_review_version')==4)
+    adaptive=bool(group and group.get('scout_fork_limit') is not None)
     if adaptive and successor:
         raise ValueError('adaptive_terminal_successor_not_supported')
     attachment, snapshot = package['attachment'], package['snapshot']
@@ -723,7 +723,7 @@ def _record(run: Path, package: dict, state: dict, checked: list, refs: dict, re
     from wqb.research_tasks import task_for_root
     group=group_for_run(run)
     task_owner=task_for_root(run.parent)
-    if group and group.get('scout_review_version')==4 and not task_owner:
+    if group and group.get('scout_fork_limit') is not None and not task_owner:
         raise ValueError('incremental Scout requires independent task record ownership')
     if group and task_owner:
         # All independent research tasks intentionally keep each lane's record
@@ -834,7 +834,7 @@ def _candidate_records(run: Path, package: dict, state: dict, checked: list, rec
     from wqb.research_group import group_for_run
     from wqb.measurement_window import _same_json
     group=group_for_run(run)
-    adaptive=bool(group and group.get('scout_review_version')==4)
+    adaptive=bool(group and group.get('scout_fork_limit') is not None)
     qualified = [row for row in checked if row['hard_pass']]
     gate = _read(run, 'candidate_gate.json', refs, optional=True, array=True) or []
     approvals = _read(run, 'approval.jsonl', refs, optional=True, lines=True) or []

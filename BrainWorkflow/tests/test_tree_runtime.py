@@ -261,45 +261,7 @@ class TreeRuntimeTests(unittest.TestCase):
                           for row in config['scheduled_hypotheses']},
                          set(self.fixture.identities('fallback').values()))
 
-    def _feedback_stage(self, *, signal=True, pending=False):
-        from wqb.workflow_stage_adapters import advance_post_schedule_stage
-
-        def source(config, metadata):
-            result = self.source(config, metadata)
-            rows = []
-            for candidate in config['scheduled_hypotheses']:
-                from wqb.cli import simulation_identity_hash
-                digest = simulation_identity_hash(candidate['bound_expression'], candidate['settings'])
-                node, arm = next((n, a) for n in ('root', 'right')
-                                 for a, key in self.fixture.identities(n).items() if key == digest)
-                strong = signal and node == 'root' and arm == 'treatment'
-                rows.append(self.fixture.checked(node, arm, sharpe=1.0 if strong else .2,
-                    fitness=.5 if node == 'right' else .3, failed=['LOW_SHARPE'],
-                    pending=['SELF_CORRELATION'] if pending else []))
-            if hasattr(self, 'group'):
-                from wqb.research_group import reserve_payloads, record_payload_outcome
-                from wqb.daily_simulation_budget import charge_daily_budget
-                ids = reserve_payloads(self.run, [dict(regular=r['expression'], settings=r['settings']) for r in rows])
-                charge_daily_budget(self.run, len(ids))
-                record_payload_outcome(self.run, ids, Mock(status_code=201,
-                    headers={'Location': 'https://api.worldquantbrain.com/simulations/synthetic'}))
-            Path(result['run_dir'], 'all_alphas.jsonl').write_text(
-                ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf8')
-            return result
-
-        with patch('wqb.tree_runtime._decision_for_source', return_value=None):
-            for i in range(3):
-                step = subject.continue_tree(self.run, self.config, f'2026-10-23T00:00:0{i}Z',
-                    enable_live_api=True, source_batch_runner=source)
-                if step.get('tree_complete'):
-                    break
-            self.assertTrue(step.get('tree_complete'), step.get('next_action'))
-        from wqb.benchmark_rules import default_benchmark_rules
-        with (patch('wqb.research_seed_stage.preplanned_research_enabled', return_value=True),
-              patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules())):
-            return advance_post_schedule_stage(self.run, 'scout_seed')
-
-    def _task_lane(self, cap=8, sibling=False, version=1, fork_limit=2, adaptive_repair=False, terminal=False):
+    def _task_lane(self, cap=8, sibling=False, fork_limit=2, adaptive_repair=False, terminal=False):
         from wqb.research_tasks import create_task, update_task
         from wqb.research_group import create_group, resume_group
         from wqb.daily_simulation_budget import ensure_daily_policy
@@ -316,8 +278,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 plans.append(dict(run_id='peer', plan_digest='b'*64))
             self.group = create_group(runs, plans,
                 dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=1),
-                task_simulation_cap=cap, scout_review_version=version,
-                **({'scout_fork_limit': fork_limit} if version == 4 else {}))
+                task_simulation_cap=cap, scout_fork_limit=fork_limit)
             update_task(root, task['task_id'], status='running', group_dir=self.group['group_dir'])
             return runs / 'lane'
 
@@ -326,9 +287,8 @@ class TreeRuntimeTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.run = lane = self.fixture.run
         group = self.group
-        if version == 4:
-            self.fixture.tree['nodes'] = [n for n in self.fixture.tree['nodes'] if n['node_id'] == 'root']
-            self.fixture.tree['nodes'][0]['targets'] = dict(baseline=[], treatment=[])
+        self.fixture.tree['nodes'] = [n for n in self.fixture.tree['nodes'] if n['node_id'] == 'root']
+        self.fixture.tree['nodes'][0]['targets'] = dict(baseline=[], treatment=[])
         if terminal:
             from tests.test_execution_package import ExecutionPackageTests
             from wqb.benchmark_rules import default_benchmark_rules,benchmark_rulebook_digest,benchmark_rule_to_dict
@@ -346,27 +306,24 @@ class TreeRuntimeTests(unittest.TestCase):
         if sibling:
             for name in ('runtime_control.json', 'runtime_status.json'):
                 _write(lane.parent / 'peer' / name, json.loads((lane / name).read_text()))
-        if version == 4:
-            # Synthetic running authority, while production v4 launch remains intentionally disabled.
-            from datetime import datetime, timezone
-            from wqb.research_group import read_group
-            intent_path = Path(group['group_dir']) / 'group_intent.json'
-            intent = json.loads(intent_path.read_text())
-            _write(intent_path, dict(intent, desired_state='running', active_since=datetime.now(timezone.utc).isoformat()))
-            active = read_group(Path(group['group_dir']))
-        else:
-            active = resume_group(Path(group['group_dir']), group['request_revision'])
+        # Synthetic acknowledged Start fixture; actual dispatch covered by normal Console tests.
+        from datetime import datetime, timezone
+        from wqb.research_group import read_group
+        intent_path = Path(group['group_dir']) / 'group_intent.json'
+        intent = json.loads(intent_path.read_text())
+        _write(intent_path, dict(intent, desired_state='running', active_since=datetime.now(timezone.utc).isoformat()))
+        active = read_group(Path(group['group_dir']))
         from wqb.console_start import _write_request
         _write_request(lane.parent, dict(group_dir=group['group_dir'], request_id='synthetic',
             status='completed', group_dispatch=dict(status='acknowledged', request_revision=active['request_revision']),
             preplanned_config=dict(
-                selected_scope=self.fixture.scope, task_simulation_cap=cap, scout_review_version=version,
-                ai_executor='codex', retrieval_max_queries=4 if version >= 2 else 2,
+                selected_scope=self.fixture.scope, task_simulation_cap=cap, incremental_scout=True,
+                ai_executor='codex', retrieval_max_queries=4,
                 expression_tool_version=1, live_mcp_version=1, direct_knowledge_version=1,
                 independent_tasks_version=1, neutralization='NONE',
-                **({'plan_depth':fork_limit, 'pause_after_seal':True} if version == 4 else {}),
+                plan_depth=fork_limit, pause_after_seal=True,
                 **({'repair_search_policy':dict(rules=[])} if adaptive_repair else {}))))
-        return lane.parent / 'scout_review_claim.json'
+        return lane
 
     def _incremental_case(self,case='ok'):
         import os, time, subprocess
@@ -380,7 +337,7 @@ class TreeRuntimeTests(unittest.TestCase):
         terminal=case in ('retire_weak','retire_recovered','retire_repair','retire_no_rule','retire_recovered_repair','retire_qualified')
         weak_terminal=case in ('retire_weak','retire_recovered')
         new_field=case in ('new_field_repair','new_field_no_rule','new_field_bad_window','new_field_bad_identity','retire_repair','retire_no_rule','retire_recovered_repair')
-        self._task_lane(version=4, adaptive_repair=new_field or terminal, terminal=terminal, cap=2 if case=='budget' else 3 if case=='exact_cap' else 5, fork_limit=1 if case=='depth1' else 2)
+        self._task_lane( adaptive_repair=new_field or terminal, terminal=terminal, cap=2 if case=='budget' else 3 if case=='exact_cap' else 5, fork_limit=1 if case=='depth1' else 2)
         from wqb.console_start import read_start_request
         config = read_start_request(self.run.parent)['preplanned_config']
         scope = {key:self.fixture.scope[key] for key in ('region','delay','universe')}
@@ -394,6 +351,20 @@ class TreeRuntimeTests(unittest.TestCase):
             source_calls.append(metadata)
             result = self.source(config, metadata)
             rows = [self.fixture.checked(sharpe=.8, fitness=.5, failed=repairable, pending=initial_deferred, measurement_scope=scope), parent]
+            if case=='retire_qualified':
+                # Both arms of every comparison must have equivalent reported-control
+                # evidence: use the same raw-backed fake PNL contract as the child.
+                from wqb.measurement_window import fetch_window_evidence,EVIDENCE_KEY
+                pnl=dict(schema=dict(name='pnl',properties=[dict(name='date',type='date'),dict(name='pnl',type='double')]),
+                         records=[[self.fixture.period['start'],0.],[self.fixture.period['end'],1.]])
+                response=Mock(status_code=200,headers={},content=json.dumps(pnl).encode())
+                fake=Mock(timeout_seconds=5,request=Mock(return_value=response))
+                for row in rows:
+                    detail=dict(id=row['alpha_id'],regular=dict(code=row['expression']),settings=row['settings'],
+                                is_=dict(startDate=self.fixture.period['start']))
+                    detail['is']=detail.pop('is_')
+                    row['metrics'].update(startDate=self.fixture.period['start'],endDate=self.fixture.period['end'])
+                    row['metrics'][EVIDENCE_KEY]=fetch_window_evidence(fake,row['alpha_id'],detail)
             ids = reserve_payloads(self.run, [dict(regular=r['expression'], settings=r['settings']) for r in rows])
             charge_daily_budget(self.run, len(ids))
             record_payload_outcome(self.run, ids, Mock(status_code=201, headers={'Location':'https://api.worldquantbrain.com/simulations/initial'}))
@@ -412,7 +383,7 @@ class TreeRuntimeTests(unittest.TestCase):
             node = field('pulse_field','other' if case in ('wrong_dataset','wrong_dataset_model') else 'fictional')
             proposed = dict(summary='Evaluate longer signal horizon.', selection=[], history_selection=[], data_characteristics=[],
                 designs=[dict(design_version=4,hypothesis='Test persistence of the impulse.',
-                    baseline=call('ts_delta',node,literal(5)), treatment=call('ts_delta',node,literal(22)),repair_recipe={})],
+                    baseline=call('ts_delta',node,literal(5)), treatment=call('ts_mean',call('ts_delta',node,literal(5)),literal(22)),repair_recipe={})],
                 tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
             if new_field:
@@ -420,6 +391,8 @@ class TreeRuntimeTests(unittest.TestCase):
                 if case not in ('new_field_no_rule','retire_no_rule','retire_recovered_repair'):
                     proposed['designs'][0]['repair_recipe']=dict(rules=[dict(edit='parameter',
                         path=['args',0,'args',1],grid=[22],target_metric='fitness',target_direction='increase')])
+            if case=='parameter_only':
+                proposed['designs'][0]['treatment']=call('ts_delta',node,literal(22))
             if case=='bad_parent':
                 proposed['designs'][0]['baseline']=node
             if case=='stop_plan':
@@ -444,7 +417,7 @@ class TreeRuntimeTests(unittest.TestCase):
                     rows.append(dict(id='other_field',dataset=dict(id='fictional'),type='MATRIX'))
                 return dict(results=rows,count=len(rows))
             if path == '/operators':
-                return [dict(name='ts_delta',definition='ts_delta(x,d)')]+([dict(name='add',definition='add(x,y)')] if new_field else [])
+                return [dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)')]+([dict(name='add',definition='add(x,y)')] if new_field else [])
             self.fail('unexpected resource '+path)
         resources.get_json.side_effect=resource
         client=WQBClient();client.authenticated=True
@@ -512,7 +485,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 self.assertFalse((self.run/'all_alphas.jsonl').exists())
             return
         self.assertIsInstance(posts[0],dict)
-        self.assertEqual(posts[0]['regular'],'add(ts_delta(pulse_field, 5), other_field)' if new_field else 'ts_delta(pulse_field, 22)')
+        self.assertEqual(posts[0]['regular'],'add(ts_delta(pulse_field, 5), other_field)' if new_field else 'ts_mean(ts_delta(pulse_field, 5), 22)')
         self.assertEqual(read_daily_budget(self.run)['task_used'],3)
         self.assertEqual(result['adaptive_scout']['status'],'finished')
         self.assertEqual(len(result['adaptive_scout']['rows']),3)
@@ -852,7 +825,7 @@ class TreeRuntimeTests(unittest.TestCase):
         from wqb.console_start import read_start_request,_write_request
         from wqb.research_group import require_group_running
         from wqb.runtime_control import RuntimePaused
-        self._task_lane(version=4)
+        self._task_lane()
         workspace,task=task_for_root(self.run.parent)
         receipt=read_start_request(self.run.parent)
         require_group_running(self.run)
@@ -892,7 +865,7 @@ class TreeRuntimeTests(unittest.TestCase):
         from wqb.console_start import read_start_request,_write_request
         from wqb.research_group_driver import _await_incremental_dispatch
         from wqb.runtime_control import RuntimePaused
-        self._task_lane(version=4)
+        self._task_lane()
         workspace,task=task_for_root(self.run.parent)
         receipt=read_start_request(self.run.parent)
         revision=receipt['group_dispatch']['request_revision']
@@ -1029,7 +1002,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 self.assertEqual(attempt['experiment_trace']['outcome'],'accepted')
         elif case=='retire_qualified':
             self.assertEqual(len(proof['summary']['candidate_evidence']),1)
-            self.assertEqual(len(proof['summary']['adaptive_scout']['measurement_windows']),2)
+            self.assertEqual(len(proof['summary']['adaptive_scout']['measurement_windows']),4)  # initial pair + two child generations
             self.assertTrue(any('/history/' in ref['path'].replace('\\','/') for ref in proof['summary']['adaptive_scout']['measurement_windows']))
             self.assertTrue(proof['summary']['checked_rows'][-1]['hard_pass'] or any(r['hard_pass'] for r in proof['summary']['checked_rows']))
         else:
@@ -1165,6 +1138,9 @@ class TreeRuntimeTests(unittest.TestCase):
     def test_incremental_unknown_child_never_replays(self):
         self._incremental_case('unknown')
 
+    def test_incremental_parameter_only_draft_never_posts(self):
+        self._incremental_case('parameter_only')
+
     def test_incremental_parent_mismatch_blocks_novel_post(self):
         self._incremental_case('bad_parent')
 
@@ -1197,382 +1173,6 @@ class TreeRuntimeTests(unittest.TestCase):
 
     def test_incremental_deferred_submission_checks_do_not_block_research(self):
         self._incremental_case('deferred_checks')
-
-    def _review(self, mode='valid', version=2):
-        import subprocess
-        from tests.test_expression_planning import design
-        from tests.test_model_schema_transport import wire_answer
-        from wqb import codex_ai_worker, retrieval_research_planning as planning
-
-        self._task_lane(version=version)
-        directory = self.run / 'scout_review'
-        page = dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1)
-        ops = [dict(name='rank', definition='rank(x)'), dict(name='ts_delta', definition='ts_delta(x,d)')]
-        client = Mock()
-        client.get_json.side_effect = [page, ops, page]
-        calls = []
-
-        def execute(argv, *args):
-            calls.append(argv)
-            self.assertIn('review_tradeoff', argv[-1])
-            if mode == 'stop':
-                from wqb.research_group import read_group, stop_group
-                group = Path(self.group['group_dir'])
-                stop_group(group, read_group(group)['request_revision'])
-            if mode == 'tamper':
-                source = next(self.run.parent.glob('source-*/all_alphas.jsonl'))
-                source.write_bytes(source.read_bytes() + b' ')
-            if mode == 'unknown':
-                raise TimeoutError('unknown')
-            planning.query_design_task(directory, 'get_datafields', dict(search='signal', limit=1), origin='mcp')
-            answer = dict(summary='Test an alternative feature.', designs=[design()], selection=[],
-                history_selection=[], data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(
-                    node_id='r', parent_id=None, parent_arm_id=None, design_index=0,
-                    targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
-            if mode == 'duplicate':
-                from wqb.research_tasks import canonical_runs_root
-                from wqb.cli import simulation_identity_hash
-                from wqb.runtime_control import _write
-                ledger = canonical_runs_root(self.run.parent) / 'research_groups/simulation_reservations.json'
-                key = simulation_identity_hash('rank(signal)', self.fixture.checked()['settings'])
-                _write(ledger, {**json.loads(ledger.read_text()), key: dict(group_id='peer', submission_status='unknown')})
-            if mode == 'invalid':
-                answer['designs'] = []
-            schema = planning.read_design_task(directory)['brief']['output_schema']
-            output = Path(argv[argv.index('--output-last-message') + 1])
-            output.write_text(json.dumps(wire_answer(schema, answer)), encoding='utf8')
-            usage = dict(input_tokens=100, cached_input_tokens=60, output_tokens=20)
-            return subprocess.CompletedProcess(argv, 7 if mode == 'exit' else 0,
-                json.dumps(dict(type='turn.completed', usage=usage)), '')
-
-        def transport(argv, *args):
-            if '--output-last-message' in argv:
-                return execute(argv, *args)
-            self.assertTrue(argv[-2].endswith('input.json'))
-            self.assertTrue(argv[-1].endswith('output.json'))
-            codex_ai_worker.run_worker(Path(argv[-2]), Path(argv[-1]))
-            return subprocess.CompletedProcess(argv, 0, '', '')
-
-        with (patch('wqb.client.WQBClient', return_value=client),
-              patch('wqb.ai_checkpoints._run_cancellable', side_effect=transport),
-              patch.object(codex_ai_worker.shutil, 'which', return_value='codex')):
-            stage = self._feedback_stage()
-        self.assertEqual(len(calls), 1, stage.get('scout_review'))
-        self.assertEqual(len(subject.checked_research_rows(self.run)), 3)
-        if mode not in ('stop', 'tamper') and not getattr(self, 'stopped_at_post', False):
-            subject.verify_tree_results(self.run)
-        return stage, directory
-
-    def _live_review(self, case='ok'):
-        import os
-        import time
-        from wqb.client import WQBClient
-        from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV
-        from wqb.scout_review import review_unresolved, claim_review
-        from wqb.daily_simulation_budget import read_daily_budget
-        client = WQBClient()
-        client.authenticated = True
-        posted = []
-
-        def dispatch(method, url, **kw):
-            if method == 'POST':
-                posted.append(kw['json'])
-                if case == 'unknown':
-                    import requests
-                    raise requests.Timeout()
-                return Mock(status_code=201, headers={'Location': 'https://api.worldquantbrain.com/simulations/pair'})
-            response = Mock(status_code=200, headers={})
-            if '/simulations/' in url:
-                response.json.return_value = dict(status='COMPLETE', alpha=['a'] if case == 'partial' else ['a', 'b'])
-            else:
-                i = int(url.endswith('/b'))
-                payload = posted[0][i]
-                response.json.return_value = dict(id='ab'[i], regular=dict(code=payload['regular']),
-                    settings={} if case == 'mismatch' else payload['settings'])
-            return response
-
-        def summary(client, alpha_id, **kwargs):
-            i = int(alpha_id == 'b')
-            return Mock(hard_pass=True, pending=[], failed=[], warnings=[], metrics=dict(
-                sharpe=1.4+i, fitness=1.1+i, turnover=.2, returns=.15,
-                startDate='2020-01-01', endDate='2025-12-31'))
-
-        original = self._task_lane
-
-        def lane(**kwargs):
-            result = original(**kwargs)
-            os.environ[CONTROL_ENV] = str(self.run)
-            return result
-
-        def build(config):
-            if case == 'budget':
-                from wqb.daily_simulation_budget import charge_daily_budget
-                charge_daily_budget(self.run, 4)
-            if case == 'stop':
-                self.stopped_at_post = True
-                from wqb.research_group import stop_group, read_group
-                group = Path(self.group['group_dir'])
-                stop_group(group, read_group(group)['request_revision'])
-            return client
-
-        with (patch.dict(os.environ, {DEADLINE_ENV: str(time.monotonic() + 500)}),
-              patch.object(self, '_task_lane', side_effect=lane),
-              patch('wqb.cli.build_client', side_effect=build),
-              patch.object(client, '_dispatch', side_effect=dispatch),
-              patch('wqb.checker.fetch_check_summary', side_effect=summary)):
-            stage, directory = self._review(version=3)
-            self.assertEqual(claim_review(self.run), 'already_claimed')
-        if case in ('stop', 'budget'):
-            self.assertEqual(posted, [])
-            self.assertEqual(read_daily_budget(self.run)['task_used'], 7 if case == 'budget' else 3)
-            self.assertTrue(review_unresolved(self.run))
-            return
-        self.assertEqual([len(pair) for pair in posted], [2], stage)
-        self.assertEqual(read_daily_budget(self.run)['task_used'], 5)
-        self.assertEqual(review_unresolved(self.run), case != 'ok')
-        return stage, directory
-
-    def test_live_review_pair(self):
-        stage, directory = self._live_review()
-        self.assertEqual(stage['scout_review'], 'checked')
-        result = json.loads((directory / 'results.json').read_text())
-        self.assertEqual(result['independent_confirmation'], 'untested')
-        self.assertEqual(result['observed_uplift'], 'exploratory')
-        self.assertEqual(len(result['rows']), 2)
-
-        from wqb.scout_execution import review_view
-        from wqb.scout_review import review_unresolved
-        from wqb.benchmark_rules import default_benchmark_rules
-        from wqb.research_task_report import render_report
-        from wqb.research_tasks import task_for_root
-        with patch('wqb.benchmark_rules.load_run_benchmark_rules', return_value=default_benchmark_rules()):
-            view = review_view(self.run)
-            self.assertEqual((view['cumulative_checked'], view['cumulative_hard_pass']), (5, 2))
-            self.assertIn('exploratory', render_report(task_for_root(self.run.parent)[1]))
-        result['rows'][0]['alpha_id'] = 'changed'
-        (directory / 'results.json').write_text(json.dumps(result))
-        self.assertTrue(review_unresolved(self.run))
-
-    def test_live_review_stop_before_post(self):
-        self._live_review('stop')
-
-    def test_live_review_lost_budget(self):
-        self._live_review('budget')
-
-    def test_live_review_unknown(self):
-        self._live_review('unknown')
-
-    def test_live_review_partial(self):
-        self._live_review('partial')
-
-    def test_live_review_wrong_settings(self):
-        self._live_review('mismatch')
-
-    def test_review_worker_seals_separate_pair(self):
-        stage, directory = self._review()
-        self.assertEqual(stage['scout_review'], 'sealed')
-        package = json.loads((directory / 'package.json').read_text())
-        self.assertEqual(len(set(package['identities'])), 2)
-        self.assertEqual(package['independent_confirmation'], 'untested')
-        self.assertFalse(package['dispatch_allowed'])
-        self.assertEqual(package['usage']['measured_input_plus_output_tokens'], 120)
-        self.assertEqual(package['tools']['queries'], 4)
-        self.assertEqual(package['tools']['charged_queries_by_origin'], {
-            'worker_preload': {'get_datafields': 1, 'get_operators': 1},
-            'mcp': {'get_datafields': 1}, 'worker_final_validation': {'validate': 1}})
-        self.assertLessEqual(package['tools']['returned_bytes'], 16384)
-        self.assertEqual(package['tools']['validations'], 1)
-        from wqb.scout_review import claim_review
-        self.assertEqual(claim_review(self.run), 'already_claimed')
-
-        from wqb.scout_review import review_unresolved
-        self.assertFalse(review_unresolved(self.run))
-        (directory / 'package.json').write_text('{}')
-        self.assertTrue(review_unresolved(self.run))
-
-    def test_review_shared_unknown_never_seals_half_a_pair(self):
-        stage, directory = self._review('duplicate')
-        self.assertEqual(stage['scout_review'], 'blocked')
-        self.assertFalse((directory / 'package.json').exists())
-
-    def test_failed_worker_still_accounts_for_measured_turn(self):
-        stage, directory = self._review('exit')
-        self.assertEqual(stage['scout_review'], 'unknown')
-        receipt = json.loads((directory / 'outcome.json').read_text())
-        self.assertEqual(receipt['usage']['measured_input_plus_output_tokens'], 120)
-
-    def test_review_unknown_is_not_replayed_or_retired(self):
-        from wqb.scout_review import claim_review, review_unresolved
-        from wqb.execution_package_lifecycle import retire_execution_package
-        stage, directory = self._review('unknown')
-        self.assertEqual(stage['scout_review'], 'unknown')
-        self.assertTrue(review_unresolved(self.run))
-        self.assertFalse((directory / 'package.json').exists())
-        self.assertEqual(claim_review(self.run), 'already_claimed')
-        self.assertEqual(retire_execution_package(self.run, '2026-10-23T00:00:03Z')['status'], 'deferred')
-        self.assertEqual(json.loads((directory / 'outcome.json').read_text())['usage']['uncertain_attempts'], 1)
-
-    def test_invalid_review_is_counted_without_another_draft(self):
-        stage, directory = self._review('invalid')
-        self.assertEqual(stage['scout_review'], 'blocked')
-        self.assertFalse((directory / 'package.json').exists())
-        receipt = json.loads((directory / 'outcome.json').read_text())
-        self.assertEqual(receipt['usage']['measured_input_plus_output_tokens'], 120)
-
-    def test_stop_during_review_cannot_seal(self):
-        stage, directory = self._review('stop')
-        self.assertEqual(stage['scout_review'], 'unknown')
-        self.assertFalse((directory / 'package.json').exists())
-
-    def test_review_source_tamper_prevents_seal(self):
-        stage, directory = self._review('tamper')
-        self.assertEqual(stage['scout_review'], 'unknown')
-        self.assertFalse((directory / 'package.json').exists())
-
-    def test_task_claim_is_once_and_never_dispatches(self):
-        path = self._task_lane()
-        stage = self._feedback_stage()
-        self.assertEqual(stage['research_feedback']['decision'], 'review_tradeoff')
-        self.assertEqual(stage['scout_review'], 'claimed')
-        record = json.loads(path.read_text())
-        self.assertFalse(record['dispatch_allowed'])
-        self.assertEqual(record['limits']['simulations'], 2)
-        self.assertEqual(record['feedback'], stage['research_feedback'])
-        self.assertEqual(record['limits']['resource_queries'], 2)
-        from wqb.scout_review import claim_review
-        self.assertEqual(claim_review(self.run), 'already_claimed')
-        self.assertEqual(record, json.loads(path.read_text()))
-
-    def test_distinct_lanes_contend_for_one_task_receipt(self):
-        from concurrent.futures import ThreadPoolExecutor
-        from wqb.scout_review import claim_review
-        from wqb.daily_simulation_budget import charge_daily_budget
-        from wqb.research_group import reserve_payloads, record_payload_outcome
-
-        path = self._task_lane(sibling=True)
-        lanes = [self.run, self.run.parent / 'peer']
-        evidence = {}
-        for lane in lanes:
-            payload = [dict(regular=f'rank({lane.name}_{k})', settings={}) for k in (1, 2)]
-            ids = reserve_payloads(lane, payload)
-            charge_daily_budget(lane, len(ids))
-            record_payload_outcome(lane, ids, Mock(status_code=201,
-                headers={'Location': 'https://api.worldquantbrain.com/simulations/synthetic'}))
-            parent = dict(scope=self.fixture.scope, settings={}, measurement_period=self.fixture.period)
-            evidence[lane] = (dict(comparisons=dict(root=dict(baseline=parent))),
-                dict(decision='review_tradeoff', node_id='root', lane=lane.name), set(ids))
-        # Only the completed-pair projection is stubbed in this contention test.
-        with patch('wqb.scout_review._verified_lane', side_effect=evidence.__getitem__):
-            with ThreadPoolExecutor(2) as pool:
-                results = list(pool.map(claim_review, lanes))
-        self.assertCountEqual(results, ['claimed', 'already_claimed'])
-        saved = json.loads(path.read_text())
-        self.assertEqual(saved['run_id'], lanes[results.index('claimed')].name)
-        self.assertEqual(saved['feedback']['lane'], saved['run_id'])
-
-    def test_review_pair_cannot_use_one_remaining_attempt(self):
-        path = self._task_lane(cap=4)
-        self.assertEqual(self._feedback_stage()['scout_review'], 'insufficient_pair_budget')
-        self.assertFalse(path.exists())
-
-    def test_review_owner_stop_unknown_and_exclusive_claim(self):
-        from concurrent.futures import ThreadPoolExecutor
-        from wqb.scout_review import claim_review
-        from wqb.benchmark_rules import default_benchmark_rules
-        from wqb.research_tasks import canonical_runs_root
-        from wqb.runtime_control import _write
-        path = self._task_lane()
-        with patch('wqb.scout_review.claim_review', return_value='held'):
-            stage = self._feedback_stage()
-        self.assertEqual(stage['scout_review'], 'held')
-        summary = self.run / 'stages/scout_seed/scout_seed_summary.json'
-        summary.write_text('{}')
-        ledger = canonical_runs_root(self.run.parent) / 'research_groups/simulation_reservations.json'
-        claims = json.loads(ledger.read_text())
-        key = next(iter(claims))
-        with patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules()):
-            _write(ledger, {**claims, key: dict(claims[key], submission_status='unknown')})
-            self.assertEqual(claim_review(self.run), 'unsettled')
-            self.assertFalse(path.exists())
-            _write(ledger, claims)
-            with ThreadPoolExecutor(2) as pool:
-                replies = list(pool.map(claim_review, [self.run, self.run]))
-            self.assertCountEqual(replies, ['claimed', 'already_claimed'])
-            self.assertEqual(json.loads(path.read_text())['feedback'], stage['research_feedback'])
-            path.write_text('{')
-            self.assertEqual(claim_review(self.run), 'already_claimed')
-            self.assertEqual(path.read_text(), '{')
-
-    def test_stop_prevents_review_after_verified_stage(self):
-        from wqb.research_group import stop_group, read_group
-        from wqb.scout_review import claim_review
-        path = self._task_lane()
-        with patch('wqb.scout_review.claim_review', return_value='held'):
-            self._feedback_stage()
-        directory = Path(self.group['group_dir'])
-        stop_group(directory, read_group(directory)['request_revision'])
-        self.assertEqual(claim_review(self.run), 'owner_changed')
-        self.assertFalse(path.exists())
-
-    def test_task_weak_pair_leaves_claim_unused(self):
-        path = self._task_lane()
-        self.assertNotIn('scout_review', self._feedback_stage(signal=False))
-        self.assertFalse(path.exists())
-
-    def test_claim_blocks_short_clock_and_changed_scope(self):
-        from wqb.scout_review import claim_review
-        from wqb.benchmark_rules import default_benchmark_rules
-        from wqb.runtime_control import _write
-        path = self._task_lane()
-        with patch('wqb.scout_review.claim_review', return_value='held'):
-            self._feedback_stage()
-        with patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules()):
-            control = self.run / 'runtime_control.json'
-            _write(control, dict(json.loads(control.read_text()), max_runtime_seconds=180))
-            self.assertEqual(claim_review(self.run), 'insufficient_authority')
-            request = self.run.parent / 'console_start/request.json'
-            data = json.loads(request.read_text())
-            data['preplanned_config']['selected_scope']['region'] = 'changed'
-            _write(request, data)
-            self.assertEqual(claim_review(self.run), 'owner_changed')
-            self.assertFalse(path.exists())
-
-    def test_finished_scout_exposes_only_a_review_question(self):
-        stage = self._feedback_stage()
-        self.assertEqual(stage['status'], 'completed')
-        feedback = stage['research_feedback']
-        self.assertNotIn('scout_review', stage)
-        self.assertEqual(feedback['decision'], 'review_tradeoff')
-        self.assertEqual(feedback['node_id'], 'right')
-        self.assertEqual(feedback['treatment']['failed'], ['LOW_SHARPE'])
-        self.assertEqual(feedback['baseline']['identity'], self.fixture.identities('right')['baseline'])
-        self.assertFalse(feedback['dispatch_allowed'])
-        self.assertLessEqual(len(json.dumps(feedback).encode()), 2048)
-        saved = json.loads((self.run / 'stages/scout_seed/scout_seed_summary.json').read_text())
-        self.assertEqual(saved['artifact_summary']['research_feedback'], feedback)
-
-    def test_weak_only_scout_is_evidence_not_a_retry(self):
-        feedback = self._feedback_stage(signal=False)['research_feedback']
-        self.assertEqual(feedback['decision'], 'weak_pair')
-        self.assertFalse(feedback['dispatch_allowed'])
-
-    def test_deferred_checks_do_not_prompt_review(self):
-        feedback = self._feedback_stage(pending=True)['research_feedback']
-        self.assertEqual(feedback['decision'], 'keep_workflow')
-
-    def test_review_rechecks_owner_and_source_on_restart(self):
-        from wqb.workflow_stage_adapters import advance_post_schedule_stage
-        from wqb.benchmark_rules import default_benchmark_rules
-        first = self._feedback_stage()
-        with (patch('wqb.research_seed_stage.preplanned_research_enabled', return_value=True),
-              patch('wqb.benchmark.load_run_benchmark_rules', return_value=default_benchmark_rules())):
-            replay = advance_post_schedule_stage(self.run, 'scout_seed')
-            self.assertEqual(first['research_feedback'], replay['research_feedback'])
-            source = next(self.run.parent.glob('source-*/all_alphas.jsonl'))
-            source.write_bytes(source.read_bytes() + b' ')
-            blocked = advance_post_schedule_stage(self.run, 'scout_seed')
-            self.assertEqual(blocked['status'], 'paused')
-            self.assertNotIn('research_feedback', blocked)
 
     def test_two_levels_publish_all_measured_rows_only_after_tree_finishes(self):
         from wqb.cli import simulation_identity_hash

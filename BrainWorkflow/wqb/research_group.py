@@ -74,8 +74,7 @@ def _guard(group: Path):
     return json_lock_transition_guard(group / 'intent_guard', 5.0, 0.05, 'group intent busy')
 
 
-def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_simulation_cap: int | None = None, scout_review_version: int = 0,
-                 scout_fork_limit: int | None = None, scout_launch_version: int | None = None) -> dict:
+def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_simulation_cap: int | None = None, scout_fork_limit: int | None = None, scout_launch: bool | None = None) -> dict:
     """Input: runs Path, distinct lane plans list, finite authority dict. Output: paused group dict.
 
     This freezes membership only. It cannot adopt existing runs, invoke workers,
@@ -94,17 +93,13 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_si
             or any(type(authority[k]) is not int or authority[k] <= 0
                    for k in ('max_runtime_seconds', 'max_recoveries'))):
         raise ValueError('explicit bounded group authority required')
-    if (type(scout_review_version) is not int or scout_review_version not in (0, 1, 2, 3, 4)
-            or (scout_review_version and task_simulation_cap is None)):
-        raise ValueError('Scout review requires version 1 through 4 and a task cap')
-    if ((scout_review_version == 4 and (type(scout_fork_limit) is not int or not 1 <= scout_fork_limit <= 16
-            or task_simulation_cap < 2 * len(plans))) or (scout_review_version != 4 and scout_fork_limit is not None)):
+    if scout_fork_limit is not None and (type(scout_fork_limit) is not int or not 1 <= scout_fork_limit <= 16
+            or task_simulation_cap is None or task_simulation_cap < 2 * len(plans)):
         raise ValueError('incremental Scout requires a bounded fork limit and initial-pair budget')
-    if scout_launch_version is not None:
+    if scout_launch is not None:
         from wqb.research_tasks import task_for_root
-        if (type(scout_launch_version) is not int or scout_launch_version != 1
-                or scout_review_version != 4 or not task_for_root(root)):
-            raise ValueError('Scout launch requires explicit independent v4 group')
+        if scout_launch is not True or scout_fork_limit is None or not task_for_root(root):
+            raise ValueError('Scout launch requires an explicit independent incremental group')
     lanes = []
     for plan in plans:
         if (not isinstance(plan, dict) or not SAFE_ID.fullmatch(str(plan.get('run_id', '')))
@@ -129,12 +124,10 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_si
                         created_at=datetime.now(timezone.utc).isoformat())
         if task_simulation_cap is not None:
             manifest['task_simulation_cap'] = task_simulation_cap
-        if scout_review_version:
-            manifest['scout_review_version'] = scout_review_version
-        if scout_review_version == 4:
+        if scout_fork_limit is not None:
             manifest['scout_fork_limit'] = scout_fork_limit
-            if scout_launch_version is not None:
-                manifest['scout_launch_version'] = scout_launch_version
+            if scout_launch is not None:
+                manifest['scout_launch'] = scout_launch
         _write(group / 'group_manifest.json', manifest)
         _write(group / 'group_intent.json', dict(manifest_sha256=_digest(manifest),
             desired_state='paused', request_revision=uuid4().hex,
@@ -156,11 +149,18 @@ def read_group(group: Path) -> dict:
             or intent.get('manifest_sha256') != _digest(manifest)
             or intent.get('desired_state') not in {'paused', 'running'}):
         raise ValueError('group manifest/authority changed')
-    if set(intent) & (set(manifest) | {'scout_launch_version', 'scout_review_version', 'scout_fork_limit', 'task_simulation_cap'}):
+    if set(intent) & (set(manifest) | {'scout_launch', 'scout_fork_limit', 'task_simulation_cap'}):
         raise ValueError('mutable group intent cannot supply a frozen Scout launch grant or budget')
-    if ('scout_launch_version' in manifest
-            and (type(manifest['scout_launch_version']) is not int or manifest['scout_launch_version'] != 1
-                 or manifest.get('scout_review_version') != 4)):
+    required = {'schema_version', 'group_id', 'lanes', 'authority', 'budget_reference', 'created_at'}
+    if not required <= manifest.keys() or manifest.keys() - required - {'task_simulation_cap', 'scout_fork_limit', 'scout_launch'}:
+        raise ValueError('unknown or retired group execution record; start a new task')
+    if 'scout_fork_limit' in manifest and (type(manifest['scout_fork_limit']) is not int
+            or not 1 <= manifest['scout_fork_limit'] <= 16
+            or type(manifest.get('task_simulation_cap')) is not int
+            or manifest['task_simulation_cap'] < 2 * len(manifest['lanes'])):
+        raise ValueError('invalid incremental Scout fork bound or initial-pair budget')
+    if ('scout_launch' in manifest
+            and (manifest['scout_launch'] is not True or manifest.get('scout_fork_limit') is None)):
         raise ValueError('invalid incremental Scout launch grant')
     for lane in manifest['lanes']:
         if not SAFE_ID.fullmatch(lane['run_id']):
@@ -195,10 +195,10 @@ def stop_group(group: Path, expected_revision: str) -> dict:
 
 
 def require_incremental_dispatch(group: Path, row: dict, expected_revision: str, config: dict | None = None) -> None:
-    """New, explicitly sealed independent v4 task only; the write-ahead second Start is mandatory."""
+    """New, explicitly sealed independent Scout task only; the write-ahead second Start is mandatory."""
     from wqb.research_tasks import task_for_root
     from wqb.console_start import read_start_request
-    if type(row.get('scout_launch_version')) is not int or row['scout_launch_version'] != 1:
+    if row.get('scout_launch') is not True:
         raise ValueError('incremental Scout continuation not enabled; preview remains paused')
     owner = task_for_root(group.parent.parent)
     start = read_start_request(group.parent.parent)
@@ -208,8 +208,8 @@ def require_incremental_dispatch(group: Path, row: dict, expected_revision: str,
             or start.get('status') != 'completed' or start.get('passed') is not True
             or start.get('group_dir') != str(group) or start.get('group_request_revision') != expected_revision
             or start.get('group_dispatch') != dict(status='unknown', expected_revision=expected_revision)
-            or type(frozen.get('scout_launch_version')) is not int or frozen['scout_launch_version'] != 1
-            or frozen.get('scout_review_version') != 4 or frozen.get('independent_tasks_version') != 1
+            or frozen.get('scout_launch') is not True
+            or frozen.get('incremental_scout') is not True or frozen.get('independent_tasks_version') != 1
             or frozen.get('pause_after_seal') is not True
             or frozen.get('task_simulation_cap') != row['task_simulation_cap']
             or frozen.get('plan_depth', frozen.get('research_policy', {}).get('plan_depth', 2)) != row['scout_fork_limit']
@@ -223,7 +223,7 @@ def resume_group(group: Path, expected_revision: str, *, request_revision: str |
     group = _root(group)
     with _guard(group):
         row = read_group(group)
-        if row.get('scout_review_version') == 4:
+        if row.get('scout_fork_limit') is not None:
             require_incremental_dispatch(group, row, expected_revision)
             receipt = _read(group / 'worker_start.json')
             if receipt != dict(expected_revision=expected_revision, request_revision=request_revision, status='starting'):
@@ -263,6 +263,13 @@ def group_for_run(run: Path) -> dict | None:
     return row
 
 
+def require_current_scout_group(group: dict, frozen_config: dict) -> None:
+    """Retired live whole-tree groups cannot acquire fresh launch or submission authority."""
+    from wqb.live_research_resources import live_mode
+    if group.get('scout_fork_limit') is None and live_mode(frozen_config):
+        raise ValueError('live research requires the incremental Scout group; start a new task')
+
+
 def require_group_running(run: Path) -> None:
     """Input: child run Path. Output: None or RuntimePaused; apply shared Stop/time authority."""
     from wqb.research_tasks import task_for_root, TERMINAL
@@ -276,19 +283,23 @@ def require_group_running(run: Path) -> None:
     from wqb.runtime_control import RuntimePaused, RuntimeBudgetExhausted
     if row['desired_state'] != 'running':
         raise RuntimePaused('research group is paused')
-    if row.get('scout_review_version') == 4:
+    from wqb.console_start import read_start_request
+    start = read_start_request(Path(run).parent)
+    try:
+        require_current_scout_group(row, start.get('preplanned_config', {}))
+    except ValueError as error:
+        raise RuntimePaused(str(error)) from error
+    if row.get('scout_fork_limit') is not None:
         # The first pair must have the same explicit Start authority as all
         # continuation rounds. A running group alone can precede the durable
         # Console dispatch acknowledgment (or survive its loss).
-        from wqb.console_start import read_start_request
-        start = read_start_request(Path(run).parent)
         dispatch = start.get('group_dispatch', {})
         if (not owner or owner[1]['status'] != 'running'
                 or owner[1].get('group_dir') != row['group_dir']
                 or start.get('status') != 'completed' or start.get('group_dir') != row['group_dir']
-                or not start.get('request_id') or start.get('preplanned_config', {}).get('scout_review_version') != 4
-                or (row.get('scout_launch_version') == 1
-                    and start.get('preplanned_config', {}).get('scout_launch_version') != 1)
+                or not start.get('request_id') or start.get('preplanned_config', {}).get('incremental_scout') is not True
+                or (row.get('scout_launch') is True
+                    and start.get('preplanned_config', {}).get('scout_launch') is not True)
                 or dispatch.get('status') != 'acknowledged'
                 or dispatch.get('request_revision') != row['request_revision']):
             raise RuntimePaused('incremental Scout Start dispatch not acknowledged')

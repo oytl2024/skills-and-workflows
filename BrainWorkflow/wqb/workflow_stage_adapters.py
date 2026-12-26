@@ -348,17 +348,6 @@ def advance_post_schedule_stage(
         artifacts['adaptive_scout'] = dict(forks_completed=len(view['rows']) - 1,
             stop_reason=view['stop_reason'], incumbent_identity=view['incumbent']['expression_hash'],
             independent_confirmation='untested', same_window_selection=True)
-    elif verified_tree is not None:
-        from wqb.tree_runtime import scout_feedback
-        artifacts['research_feedback'] = scout_feedback(verified_tree, outcome)
-        if artifacts['research_feedback']['decision'] == 'review_tradeoff':
-            from wqb.scout_review import claim_review
-            try:
-                review = claim_review(root)
-            except (OSError, ValueError, RuntimeError, KeyError, TypeError, StopIteration):
-                review = 'blocked'
-            if review != 'disabled':
-                artifacts['scout_review'] = review
     summary_path = stage_dir / f"{stage_name}_summary.json"
     summary_path.write_text(
         json.dumps(

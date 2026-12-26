@@ -2,7 +2,7 @@
 
 The old tree owns the first measured pair; this module references that evidence,
 never replays the chosen parent, and uses the existing broker and POST fence.
-Version 4 defaults to preview; only a newly sealed independent task with an
+New Scout tasks default to preview; only a newly sealed independent task with an
 explicit launch grant and acknowledged second Start enters the group driver.
 """
 from datetime import datetime, timezone
@@ -122,15 +122,6 @@ FEEDBACK_MAX_BYTES = 8192
 HISTORY_EXPRESSION_BYTES = 160
 
 
-def _legacy_feedback(history, index, limit):
-    # Existing sealed v4 rounds keep their exact original wire shape.
-    parent = history['parent']['row']
-    return dict(round=index, fork_limit=limit, parent=dict(expression=parent['expression'],
-        metrics=parent['metrics'], failed=parent['failed']),
-        previous_outcome=history['comparison']['outcome'], previous_reasons=history['comparison']['reasons'],
-        attempts=[dict(expression=row['expression'], metrics=row['metrics']) for row in history['rows']])
-
-
 def _feedback_bytes(value):
     return len(json.dumps(value, allow_nan=False).encode('utf-8'))
 
@@ -159,7 +150,7 @@ def _feedback(history, index, limit):
             else:
                 item['expression_prefix'] = expression[:HISTORY_EXPRESSION_BYTES].decode('utf-8', errors='ignore')
         attempt_rows.append(item)
-    result = dict(version=1, round=index, fork_limit=limit,
+    result = dict(round=index, fork_limit=limit,
         parent=dict(identity=parent['expression_hash'], expression=parent['expression'],
             fields=history['parent']['fields'], metrics=metrics(parent),
             failed=sorted(_check_names(parent['failed'], 'FAIL')),
@@ -215,7 +206,7 @@ def _bounded_hypothesis(fork, limit=HYPOTHESIS_TEXT_BYTES):
 
 
 def _current_feedback(history, index, limit, forks):
-    """Version 2 adds two source-bound contrasts without changing historical hashes."""
+    """Include two source-bound contrasts in the bounded feedback."""
     compact = _feedback(history, index, limit)
     if len(forks) != index-1:
         raise ValueError('incremental Scout hypothesis prefix differs from verified rounds')
@@ -233,7 +224,7 @@ def _current_feedback(history, index, limit, forks):
             for key in ('hypothesis', 'hypothesis_prefix', 'hypothesis_text_omitted'):
                 parent_origin.pop(key, None)
             parent_origin['hypothesis_ref'] = 'latest_fork'
-        result = dict(compact, version=2, hypothesis_context=dict(
+        result = dict(compact, hypothesis_context=dict(
             latest_fork=_bounded_hypothesis(latest, budget), parent_origin=parent_origin))
         if _feedback_bytes(result) <= FEEDBACK_MAX_BYTES:
             return result
@@ -243,22 +234,14 @@ def _current_feedback(history, index, limit, forks):
         result['history_expression_text_omitted'] = True
         if _feedback_bytes(result) <= FEEDBACK_MAX_BYTES:
             return result
-    # Near the essential measurement bound, continuation may still use the
-    # previous wire rather than fail just because optional hypothesis text was added.
     return compact
 
 
 def _verify_feedback(claim, history, index, limit, forks=None):
     feedback = claim['feedback']
-    version = feedback.get('version')
-    if 'version' not in feedback:
-        expected = _legacy_feedback(history, index, limit)
-    elif type(version) is int and version == 1:
-        expected = _feedback(history, index, limit)
-    elif type(version) is int and version == 2 and forks is not None:
-        expected = _current_feedback(history, index, limit, forks)
-    else:
-        raise ValueError('unknown incremental Scout feedback version')
+    if forks is None:
+        raise ValueError('Scout feedback requires verified hypothesis history')
+    expected = _current_feedback(history, index, limit, forks)
     if (claim['feedback_sha256'] != _digest(feedback) or _digest(feedback) != _digest(expected)
             or _feedback_bytes(feedback) > FEEDBACK_MAX_BYTES):
         raise ValueError('incremental Scout feedback differs from verified history')
@@ -267,8 +250,9 @@ def _verify_feedback(claim, history, index, limit, forks=None):
 def _round_record(run, directory, claim, package, child, location, history, *, hypothesis_forks=None):
     from wqb.scout_execution import _node
     _verify_usage(directory, package)
-    node = _node(run, package, claim, directory=directory, version=4)
+    node = _node(run, package, claim, directory=directory)
     _parent_matches(node, history['parent'])
+    require_structural_extension(node)
     if child['expression_hash'] in {r['expression_hash'] for r in history['rows']} or child['alpha_id'] in {r['alpha_id'] for r in history['rows']}:
         raise ValueError('incremental Scout child is not novel')
     measured = _measured(run, node, 'treatment', child, _ledger(run), location)
@@ -314,12 +298,12 @@ def _authority(run, *, readonly=False):
     _, task = task_for_root(run.parent)
     start = read_start_request(run.parent)
     config = start.get('preplanned_config', {})
-    if (group.get('scout_review_version') != 4 or task.get('group_dir') != group['group_dir']
+    if (group.get('scout_fork_limit') is None or task.get('group_dir') != group['group_dir']
             or start.get('status') != 'completed' or start.get('group_dir') != group['group_dir']
             or not start.get('request_id') or start.get('group_dispatch',{}).get('status') != 'acknowledged'
             or not start['group_dispatch'].get('request_revision')
-            or config.get('scout_review_version') != 4 or config.get('task_simulation_cap') != group['task_simulation_cap']
-            or config.get('scout_launch_version') != group.get('scout_launch_version')
+            or config.get('incremental_scout') is not True or config.get('task_simulation_cap') != group['task_simulation_cap']
+            or config.get('scout_launch') != group.get('scout_launch')
             or config.get('ai_executor') != 'codex' or config.get('plan_depth', config.get('research_policy',{}).get('plan_depth',2)) != group['scout_fork_limit']):
         raise ValueError('incremental Scout original Start authority changed')
     if not readonly:
@@ -336,8 +320,8 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False):
     group,task,start,config=_authority(run)
     index=claim['round']
     if (type(index) is not int or not 2<=index<=group['scout_fork_limit'] or directory != _directory(run,index)
-            or owner != dict(mode='incremental_v4',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
-            or claim['execution_version'] != 4 or claim['run_id'] != run.name or claim['task_id'] != task['task_id']
+            or owner != dict(mode='incremental_scout',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
+            or claim['run_id'] != run.name or claim['task_id'] != task['task_id']
             or claim['manifest_sha256'] != group['manifest_sha256'] or claim['group_revision'] != group['request_revision']
             or claim['request_id'] != start['request_id'] or claim['config_sha256'] != _digest(config)
             or claim['fork_limit'] != group['scout_fork_limit'] or _safe(directory,'outcome.json').exists() != sealed):
@@ -366,6 +350,59 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False):
     return history
 
 
+def require_structural_extension(node):
+    """A single local AST insertion preserves the incumbent's original signal.
+
+    A new exact field or named operator must occur in the treatment; changing
+    only literals, substituting an existing signal, or padding with duplicate
+    operators cannot establish a new Scout experiment. This is a structural
+    test, not a proof of economic meaning or statistical improvement.
+    """
+    arms = {arm['arm_id']: arm['feature'] for arm in node['pair_receipt']['experiment']['arms']}
+    base, child = arms['baseline'], arms['treatment']
+
+    def children(ast):
+        kind = ast['kind']
+        if kind == 'call':
+            return [(('args', i), v) for i, v in enumerate(ast['args'])] + [
+                (('kwargs', k), v) for k, v in sorted(ast['kwargs'].items())]
+        if kind == 'unary':
+            return [(('input',), ast['input'])]
+        if kind == 'binary':
+            return [((k,), ast[k]) for k in ('left', 'right')]
+        return []
+
+    def same(a, b):
+        return _digest(a) == _digest(b)
+
+    def walk(ast):
+        yield ast
+        for _, part in children(ast):
+            yield from walk(part)
+
+    def resources(ast):
+        return {('field', part['dataset_id'], part['field_id']) if part['kind'] == 'field'
+                else ('operator', part['operator']) for part in walk(ast)
+                if part['kind'] in ('field', 'call')}
+
+    def insertion(a, b):
+        # The entire old subtree can be nested inside one new component.
+        if any(same(a, sub) for _, part in children(b) for sub in walk(part)):
+            return True
+        ac, bc = children(a), children(b)
+        if not ac or [key for key, _ in ac] != [key for key, _ in bc]:
+            return False
+        def shape(x):
+            return {k: v for k, v in x.items() if k not in ('args', 'kwargs', 'input', 'left', 'right')}
+        if not same(shape(a), shape(b)):
+            return False
+        differences = [(x, y) for (_, x), (_, y) in zip(ac, bc) if not same(x, y)]
+        return len(differences) == 1 and insertion(*differences[0])
+
+    if not resources(child) - resources(base) or not insertion(base, child):
+        raise ValueError('Scout structural extension requires one insertion retaining the parent signal and adding a new field or named operator; parameter search belongs to Repair')
+
+
 def validate_parent_plan(task, tree, resources):
     """Allow exactly the verified baseline to appear in an otherwise novel draft."""
     identity=task['identity'];owner=identity['config']['retrieval_review_owner']
@@ -375,6 +412,7 @@ def validate_parent_plan(task, tree, resources):
         raise ValueError('incremental Scout invalid fork')
     node,=validated['tree']['nodes']
     _parent_matches(node,history['parent'])
+    require_structural_extension(node)
     child=node['expected']['treatment']['simulation_identity']
     if child in {r['expression_hash'] for r in history['rows']}:
         raise ValueError('incremental Scout treatment already measured')
@@ -385,8 +423,9 @@ def _execute(run,directory,claim,owner,package,config,history):
     from wqb import cli,simulator
     from wqb.generator import simulation_payload
     from wqb.scout_execution import _node,fetch_measured_arm
-    node=_node(run,package,claim,directory=directory,version=4)
+    node=_node(run,package,claim,directory=directory)
     _parent_matches(node,history['parent'])
+    require_structural_extension(node)
     arm=node['expected']['treatment'];payload=simulation_payload(arm['settings'],arm['expression'])
     prior=os.environ.get(DEADLINE_ENV)
     if os.environ.get(CONTROL_ENV)!=str(run) or not prior:
@@ -396,7 +435,7 @@ def _execute(run,directory,claim,owner,package,config,history):
         if lane!=run or actual!=payload or time.monotonic()>=deadline or _read(_safe(directory,'package.json'))!=package:
             raise ValueError('incremental Scout execution authority changed')
         verify_round_owner(directory,owner,sealed=True)
-        if _node(run,package,claim,directory=directory,version=4)!=node:
+        if _node(run,package,claim,directory=directory)!=node:
             raise ValueError('incremental Scout execution seal changed')
     with _safe(directory,'execution.json').open('x',encoding='utf8') as stream:
         import json
@@ -555,13 +594,13 @@ def advance_incremental(run):
         directory.mkdir()
     except FileExistsError:
         return dict(status='unresolved',round=index)
-    claim=dict(execution_version=4,round=index,fork_limit=limit,run_id=run.name,task_id=task['task_id'],
+    claim=dict(round=index,fork_limit=limit,run_id=run.name,task_id=task['task_id'],
         manifest_sha256=group['manifest_sha256'],group_revision=group['request_revision'],request_id=start['request_id'],
         config_sha256=_digest(config),history_sha256=_digest(history),parent=history['parent'],scope=parent['scope'],
         settings=parent['settings'],period=parent['measurement_period'],feedback=feedback,feedback_sha256=_digest(feedback),
         limits=limits,claimed_at=datetime.now(timezone.utc).isoformat())
     _write(_safe(directory,'claim.json'),claim)
-    owner=dict(mode='incremental_v4',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
+    owner=dict(mode='incremental_scout',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
     def verify_source():
         current_forks=[]
         if _history(run,index,hypothesis_forks=current_forks)!=history or current_forks!=forks:

@@ -26,7 +26,7 @@ def _adaptive_original(root):
     """Read only the immutable original Scout publication, never the mutable output."""
     from wqb.research_group import group_for_run
     group=group_for_run(root)
-    if not group or group.get('scout_review_version') != 4:
+    if not group or group.get('scout_fork_limit') is None:
         return None
     from wqb.tree_runtime import verify_adaptive_import, _canonical_rows
     _, view=verify_adaptive_import(root,require_publication=False)

@@ -34,11 +34,11 @@ class ParentPreloadTests(unittest.TestCase):
 
     scope=dict(instrument_type='EQUITY',region='FICTION',universe='OFFLINE',delay=1)
 
-    def _task(self, parents, cap=12, version=1):
+    def _task(self, parents, cap=12):
         return dict(brief=dict(scope=self.scope,plan_depth=1,max_width=1,
             scout_fork_limit=3,tool_limits=dict(max_queries=cap),
-            objective=dict(scout_review=dict(version=version,parent=dict(fields=parents)))),
-            identity=dict(config=dict(retrieval_review_owner=dict(mode='incremental_v4'))))
+            objective=dict(scout_review=dict(parent=dict(fields=parents)))),
+            identity=dict(config=dict(retrieval_review_owner=dict(mode='incremental_scout'))))
 
     def _rows(self, pair, kind='MATRIX'):
         dataset,field=pair
@@ -114,12 +114,3 @@ class ParentPreloadTests(unittest.TestCase):
             planning_context(self._task([['d','x','MATRIX']]),
                 self._query([parent,dict(parent,description='conflicting descriptor')],log))
         self.assertEqual(len(log),1)
-
-    def test_legacy_review_sample_stays_unchanged(self):
-        from wqb.compact_tree import planning_context
-        log=[]
-        rows=[self._rows(('d','x'),'VECTOR')]
-        _,aliases=planning_context(self._task([['d','x','MATRIX']],version=0),self._query(rows,log))
-        self.assertEqual(aliases,[['d','x']])
-        self.assertEqual(log[0],('get_datafields',dict(limit=3)))
-        self.assertEqual(len(log),2)

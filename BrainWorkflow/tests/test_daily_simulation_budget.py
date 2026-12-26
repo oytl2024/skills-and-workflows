@@ -102,7 +102,7 @@ class DailySimulationBudgetTests(unittest.TestCase):
         create_group(runs,[dict(run_id='lane-x',plan_digest='a'*64),
             dict(run_id='lane-y',plan_digest='b'*64)],
             dict(enable_live_api=True,max_runtime_seconds=600,max_recoveries=1),
-            task_simulation_cap=5,scout_review_version=4,scout_fork_limit=4,scout_launch_version=1)
+            task_simulation_cap=5,scout_fork_limit=4,scout_launch=True)
         api=self.api()
         api.ensure_daily_policy(self.root)
         x,y=runs/'lane-x',runs/'lane-y'

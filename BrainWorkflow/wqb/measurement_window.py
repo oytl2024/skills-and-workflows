@@ -300,7 +300,7 @@ def _pin_adaptive_window(envelope):
         return
     run=Path(owner)
     group=group_for_run(run)
-    if not group or group.get('scout_review_version')!=4:
+    if not group or group.get('scout_fork_limit') is None:
         return
     receipt=envelope['receipt']
     rebuilt=make_window_evidence(receipt['alpha_id'],envelope['alpha_detail'],envelope['pnl_recordset'])

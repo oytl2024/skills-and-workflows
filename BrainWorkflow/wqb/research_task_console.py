@@ -63,7 +63,7 @@ def project_tasks(paths, state: dict, epoch: str, sequence: int, selected_task_i
         if selected['status'] == 'prepared':
             result['start_mode'] = 'resume'
             if (result['group'].get('scout_fork_limit') is not None
-                    and result['group'].get('scout_launch_version') != 1):
+                    and result['group'].get('scout_launch') is not True):
                 result['allowed_actions']['start'] = False
         request = read_start_request(scoped.runs_root)
         if selected['status'] == 'prepared' and request.get('group_dispatch', {}).get('status') != 'prepared':
@@ -174,9 +174,9 @@ def resume_prepared_task(paths, task_id: str) -> dict:
             group = _prepared_group(scoped, request)
             from wqb.research_group import read_group
             frozen_group = read_group(group)
-            if frozen_group.get('scout_review_version') == 4 and (
-                    frozen_group.get('scout_launch_version') != 1
-                    or request['preplanned_config'].get('scout_launch_version') != 1):
+            if frozen_group.get('scout_fork_limit') is not None and (
+                    frozen_group.get('scout_launch') is not True
+                    or request['preplanned_config'].get('scout_launch') is not True):
                 return dict(status='refused', task_id=task_id, message='Incremental Scout continuation not enabled')
         except (ValueError, OSError, KeyError) as error:
             return dict(status='refused', task_id=task_id, message=str(error))

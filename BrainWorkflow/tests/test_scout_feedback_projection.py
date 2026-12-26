@@ -3,7 +3,7 @@ from copy import deepcopy
 import unittest
 
 from wqb.research_group import _digest
-from wqb.scout_rounds import (_feedback, _feedback_bytes, _legacy_feedback, _verify_feedback,
+from wqb.scout_rounds import (_feedback, _feedback_bytes, _verify_feedback,
                               FEEDBACK_MAX_BYTES, _current_feedback, _hypothesis_fork, HYPOTHESIS_TEXT_BYTES)
 
 
@@ -30,7 +30,7 @@ class ScoutFeedbackProjectionTests(unittest.TestCase):
         original=deepcopy(source)
         compact=_feedback(source,2,3)
         self.assertEqual(source,original)
-        self.assertGreater(_feedback_bytes(_legacy_feedback(source,2,3)),FEEDBACK_MAX_BYTES)
+        self.assertGreater(_feedback_bytes(source),FEEDBACK_MAX_BYTES)
         self.assertLess(_feedback_bytes(compact),2000)
         self.assertEqual(compact['parent']['metrics'],
             dict(sharpe=.2,fitness=.1,returns=.01,turnover=.2,drawdown=.03))
@@ -71,7 +71,7 @@ class ScoutFeedbackProjectionTests(unittest.TestCase):
         current=_current_feedback(source,3,4,forks)
         self.assertEqual(source,original)
         self.assertEqual(forks,saved)
-        self.assertEqual(current['version'],2)
+        self.assertNotIn('version',current)
         self.assertLessEqual(_feedback_bytes(current),FEEDBACK_MAX_BYTES)
         context=current['hypothesis_context']
         latest=context['latest_fork']
@@ -109,7 +109,7 @@ class ScoutFeedbackProjectionTests(unittest.TestCase):
         first=dict(round=1,baseline_identity=source['rows'][0]['expression_hash'],
             treatment_identity=source['rows'][1]['expression_hash'],outcome='rejected',
             hypothesis_status='proposed_unverified',hypothesis='x'*10000)
-        # Fill parent expression until the old v1 wire is exactly within the limit.
+        # Fill the exact parent expression close to the limit.
         source['parent']['row']['expression']='x'
         overhead=_feedback_bytes(_feedback(source,2,3))-1
         source['parent']['row']['expression']='x'*(FEEDBACK_MAX_BYTES-overhead-5)
@@ -120,23 +120,21 @@ class ScoutFeedbackProjectionTests(unittest.TestCase):
         self.assertEqual(current['parent'],compact['parent'])
         self.assertEqual(current['metric_changes'],compact['metric_changes'])
 
-    def test_versioned_and_original_wire_are_reconstructed_and_changed_receipts_rejected(self):
+    def test_single_wire_is_reconstructed_and_changed_receipts_rejected(self):
         source=history()
-        # Old valid claim must be below its original bound.
-        for row in source['rows']:
-            row['metrics'].pop('checks')
-        for feedback in (_legacy_feedback(source,2,3),_feedback(source,2,3)):
-            claim=dict(feedback=feedback,feedback_sha256=_digest(feedback))
-            _verify_feedback(claim,source,2,3)
+        forks=[dict(round=1,baseline_identity=source['rows'][0]['expression_hash'],
+                    treatment_identity=source['rows'][1]['expression_hash'],outcome='rejected',
+                    hypothesis_status='proposed_unverified',hypothesis='A contrast.')]
+        feedback=_current_feedback(source,2,3,forks)
+        claim=dict(feedback=feedback,feedback_sha256=_digest(feedback))
+        _verify_feedback(claim,source,2,3,forks)
+        for key in ('fitness', 'version'):
             mutated=deepcopy(claim)
-            mutated['feedback']['parent']['metrics']['fitness']=7
+            if key=='fitness': mutated['feedback']['parent']['metrics']['fitness']=7
+            else: mutated['feedback']['version']=2
             mutated['feedback_sha256']=_digest(mutated['feedback'])
             with self.assertRaisesRegex(ValueError,'differs from verified history'):
-                _verify_feedback(mutated,source,2,3)
-        changed=_feedback(source,2,3)
-        changed['version']=True
-        with self.assertRaisesRegex(ValueError,'unknown.*version'):
-            _verify_feedback(dict(feedback=changed,feedback_sha256=_digest(changed)),source,2,3)
+                _verify_feedback(mutated,source,2,3,forks)
 
 
 if __name__=='__main__':

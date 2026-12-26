@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from tests.test_expression_tools import SCOPE
 from tests.test_expression_planning import design
+from wqb.account_identity_inventory import advance_inventory
 
 
 def _fictional_field_page(path, parent_case=None, lanes=1, *, continuation=False):
@@ -55,14 +56,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 measurement_period=dict(start='2014-01-01', end='2023-12-29'),
                 live_mcp_version=1, expression_tool_version=1, direct_knowledge_version=1,
                 independent_tasks_version=1, parallel_workflows=1, plan_depth=4, initial_hypotheses=7,
-                scout_review_version=4, pause_after_seal=True, task_simulation_cap=8,
+                pause_after_seal=True, task_simulation_cap=8,
                 retrieval_owner=dict(runs_root=str(paths.run_root), request_id='synthetic'),
                 research_policy=dict(preplanned_tree_version=1, retrieval_design_version=1,
                                      execution_package_version=1, live_mcp_version=1))
             # Seed the real private-inventory mechanism with fictional history only.
             from wqb.client import WQBClient
             from wqb.generator import build_settings
-            from wqb.account_identity_inventory import advance_inventory
             import time
             paths.run_root.mkdir()
             session = Mock()
@@ -101,6 +101,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertFalse(check['valid'], check)
                     self.assertIn('current Scout fork', check['diagnostics'][0]['message'])
                     resolved.assert_not_called()
+                    empty=deepcopy(answer)
+                    empty['designs'][0]['hypothesis']='  '
+                    check=query_design_task(directory,'validate',dict(answer=empty))
+                    self.assertFalse(check['valid'],check)
+                    self.assertIn('hypothesis',check['diagnostics'][0]['message'])
+                    resolved.assert_not_called()
                 return answer
             with (patch('wqb.client.WQBClient', return_value=client),
                   patch('wqb.console_start.read_start_request', return_value=dict(status='preparing', request_id='synthetic', source_intent='owned')),
@@ -120,7 +126,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(read_design_task(calls[0])['identity']['policy'], dict(plan_depth=1, initial_hypotheses=1))
             group = initialize_group_runtime(paths, prepared['group'])
-            self.assertEqual(group['scout_review_version'], 4)
+            self.assertNotIn('scout_review_version',group)
             self.assertEqual(group['scout_fork_limit'], 4)
             run = paths.run_root / group['lanes'][0]['run_id']
             from wqb.execution_package import load_active_execution_package
@@ -139,7 +145,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             spawn.assert_not_called()
             self.assertEqual(read_group(Path(group['group_dir']))['desired_state'], 'paused')
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, static=False, parent_case=None):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -151,27 +157,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
         host = PreplannedConsoleStartTests()
         host.setUp()
         self.addCleanup(host.doCleanups)
-        config = dict(host.config, independent_tasks_version=1, scout_review_version=4,
+        config = dict(host.config, independent_tasks_version=1,
             pause_after_seal=True, task_simulation_cap=cap, parallel_workflows=lanes, plan_depth=depth,
             initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=True)
-        if static:
-            config.update(scout_review_version=0,initial_hypotheses=1)
-        elif launch:
-            config['scout_launch_version'] = 1
+        if launch:
+            config['scout_launch'] = True
         config['research_policy'] = dict(preplanned_tree_version=1, execution_package_version=1,
             retrieval_design_version=1, direct_knowledge_version=1, live_mcp_version=1)
         (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config), encoding='utf8')
         answer = dict(summary='One controlled experiment.', designs=[design()], selection=[], history_selection=[],
             data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(node_id='r', parent_id=None,
                 parent_arm_id=None, design_index=0, targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
-        if static:
-            from tests.test_expression_tools import call,field,literal
-            answer['designs'].append(dict(design_version=4,hypothesis='Precommit distinct longer horizon.',
-                baseline=call('rank',call('ts_delta',field('signal','d'),literal(22))),
-                treatment=call('rank',call('ts_delta',field('signal','d'),literal(44))),repair_recipe={}))
-            answer['tree']['nodes'][0]['targets']['treatment']=['child']
-            answer['tree']['nodes'].append(dict(node_id='child',parent_id='r',parent_arm_id='treatment',
-                design_index=1,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={}))
         client = Mock()
         def resources(path):
             if path.startswith('/data-fields?'):
@@ -195,10 +191,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             directory=next(jobs[0][0].runs_root.glob(f'start_preflight/preplanned/*/retrieval/lane-{index}'))
             brief=read_design_task(directory)['brief']
             models.append(directory)
-            if static:
-                self.assertEqual((brief['plan_depth'],brief['max_width']),(depth,1))
-            else:
-                self.assertEqual((brief['plan_depth'],brief['max_width'],brief['scout_fork_limit']),(1,1,depth))
+            self.assertEqual((brief['plan_depth'],brief['max_width'],brief['scout_fork_limit']),(1,1,depth))
             from copy import deepcopy
             planned=deepcopy(answer)
             if index==1:
@@ -240,24 +233,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
             projection=project_tasks(host.paths,{},'fictional-server',1,task['task_id'])
             self.assertEqual(projection['start_mode'],'resume')
             self.assertEqual(projection['allowed_actions']['start'],launch)
-            if static:
-                self.assertNotIn('scout_launch_version',group)
-                from wqb.research_tree import _load
-                planned,_=_load(scoped.runs_root/group['lanes'][0]['run_id'])
-                self.assertEqual(len(planned['tree']['nodes']),2)
-                nodes={node['node_id']:node for node in planned['tree']['nodes']}
-                self.assertEqual(nodes['r']['expected']['treatment'],nodes['child']['expected']['baseline'])
-                return host, scoped, task, group, client, models
             if launch:
-                self.assertEqual(frozen['preplanned_config']['scout_launch_version'],1)
-                self.assertEqual(group['scout_launch_version'],1)
+                self.assertEqual(frozen['preplanned_config']['scout_launch'],True)
+                self.assertEqual(group['scout_launch'],True)
                 preparation=next(scoped.runs_root.glob('start_preflight/preplanned/*/preparation.json'))
-                self.assertEqual(json.loads(preparation.read_text())['identity']['scout_launch_version'],1)
+                self.assertEqual(json.loads(preparation.read_text())['identity']['scout_launch'],True)
                 return host, scoped, task, group, client, models
-            self.assertNotIn('scout_launch_version',group)
+            self.assertNotIn('scout_launch',group)
             # Editing defaults after preparation cannot upgrade the old preview.
             (host.paths.workflow_root/'configs/workflow_local.json').write_text(
-                json.dumps(dict(config,scout_launch_version=1)),encoding='utf8')
+                json.dumps(dict(config,scout_launch=True)),encoding='utf8')
             self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
             self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
             self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
@@ -278,39 +263,39 @@ class LiveResearchPlanningTests(unittest.TestCase):
         host.setUp()
         self.addCleanup(host.doCleanups)
         path=host.paths.workflow_root/'configs/workflow_local.json'
-        original=dict(host.config,scout_launch_version=1,scout_review_version=4,
-            independent_tasks_version=1,pause_after_seal=True)
-        for change in (dict(scout_launch_version=True),dict(scout_launch_version=0),
-                       dict(scout_review_version=3),dict(independent_tasks_version=0),
-                       dict(pause_after_seal=False),dict(research_policy={})):
+        original=dict(host.config,scout_launch=True, independent_tasks_version=1,
+            pause_after_seal=True, task_simulation_cap=8, live_mcp_version=1, expression_tool_version=1,
+            research_policy=dict(preplanned_tree_version=1,execution_package_version=1,
+                retrieval_design_version=1,live_mcp_version=1))
+        for change in (dict(scout_launch=1),dict(scout_launch=False),
+                       dict(independent_tasks_version=0),dict(research_policy={})):
             path.write_text(json.dumps(dict(original,**change)),encoding='utf8')
-            with self.assertRaisesRegex(ValueError,'Scout launch|pause_after_seal'):
+            with self.assertRaisesRegex(ValueError,'Scout launch|pause_after_seal|independent tasks'):
                 load_start_config(host.paths)
 
-    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, static=False, parent_case=None):
+    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, parent_case=None):
         from types import SimpleNamespace
         from wqb import console_start, research_group_driver as driver
         from wqb.research_group import read_group, resume_group
         from wqb.research_task_console import start_task
         from wqb.research_tasks import read_task
         from wqb.orchestrator import OrchestratorPaths
-        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,static=static,parent_case=parent_case)
+        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,parent_case=parent_case)
         path=Path(group['group_dir'])
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
         frozen=console_start.read_start_request(scoped.runs_root)
         config=frozen['preplanned_config']
         spawn=Mock(return_value=SimpleNamespace(pid=123456))
-        if not static:
-            with self.assertRaises(ValueError):
-                resume_group(path,group['request_revision'])
-            with self.assertRaises(ValueError):
-                driver.start_group_workers(paths,path,expected_revision=group['request_revision'],config=config,spawn_runner=spawn)
-            spawn.assert_not_called()
+        with self.assertRaises(ValueError):
+            resume_group(path,group['request_revision'])
+        with self.assertRaises(ValueError):
+            driver.start_group_workers(paths,path,expected_revision=group['request_revision'],config=config,spawn_runner=spawn)
+        spawn.assert_not_called()
         # A changed local default is not a new grant and cannot alter the
         # configuration passed through this original prepared dispatch.
         defaults=host.paths.workflow_root/'configs/workflow_local.json'
         updated=json.loads(defaults.read_text())
-        updated.pop('scout_launch_version',None)
+        updated.pop('scout_launch',None)
         defaults.write_text(json.dumps(updated),encoding='utf8')
         real=driver.start_group_workers
         def launch(*args,**kwargs):
@@ -337,10 +322,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, policy=None, large_feedback=False, measure_feedback=False, parent_case=None, economic_feedback=False, legacy_first=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False):
         import os, subprocess, time
         started=time.monotonic()
-        static=policy=='static'
         from contextlib import redirect_stdout
         from urllib.parse import urlsplit
         import requests
@@ -355,7 +339,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import wire_answer
         from tests.test_preplanned_research_acceptance import OfflineResearchTransport
-        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,static=static,parent_case=parent_case)
+        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case)
         runs=[scoped.runs_root/lane['run_id'] for lane in group['lanes']]
         metrics={}
         expected={}
@@ -365,16 +349,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
             baseline,treatment=(node['expected'][key] for key in ('baseline','treatment'))
             period=baseline['period']
             name,dataset=('signal','d') if index==0 else ('other','e')
-            child_expression=(f'rank(add(ts_delta({name}, 22), novel))' if parent_case else f'rank(ts_delta({name}, 44))')
+            child_expression=(f'rank(add(ts_delta({name}, 22), novel))' if parent_case else f'ts_mean(rank(ts_delta({name}, 22)), 5)')
             expected[member]=(baseline,treatment,name,dataset)
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
-                treatment['simulation_identity']:dict(sharpe=1.0 if policy else .3,fitness=.2,turnover=.2,returns=.02),
-                cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=1.1 if policy else .4,fitness=.3,turnover=.2,returns=.03)})
+                treatment['simulation_identity']:dict(sharpe=.3,fitness=.2,turnover=.2,returns=.02),
+                cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=.4,fitness=.3,turnover=.2,returns=.03)})
         if economic_feedback:
             self.assertEqual((lanes,cap,depth),(1,4,3))
             baseline,treatment,name,dataset=expected[runs[0]]
             # First extension fails; retain actual incumbent, not the failed branch.
-            metrics[cli.simulation_identity_hash(f'rank(ts_delta({name}, 44))',baseline['settings'])].update(
+            metrics[cli.simulation_identity_hash(f'ts_mean(rank(ts_delta({name}, 22)), 5)',baseline['settings'])].update(
                 sharpe=.05,fitness=.01,returns=.001)
             metrics[cli.simulation_identity_hash(f'rank(add(ts_delta({name}, 22), novel))',baseline['settings'])]=dict(
                 sharpe=.5,fitness=.4,turnover=.2,returns=.04)
@@ -384,7 +368,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             for row in metrics.values():
                 row.update(drawdown=.03,margin=.004,fictional_audit='raw-only-'+'x'*3500)
             baseline,treatment,name,dataset=expected[runs[0]]
-            metrics[cli.simulation_identity_hash(f'rank(ts_delta({name}, 66))',baseline['settings'])]=dict(
+            metrics[cli.simulation_identity_hash(f'ts_std(ts_mean(rank(ts_delta({name}, 22)), 5), 5)',baseline['settings'])]=dict(
                 sharpe=.5,fitness=.4,turnover=.2,returns=.04,drawdown=.02,
                 margin=.005,fictional_audit='raw-only-'+'y'*3500)
         transport=OfflineResearchTransport(metrics)
@@ -407,7 +391,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     return response
                 if path=='/operators' and method=='GET':
                     response=requests.Response();response.status_code=200
-                    response._content=json.dumps([dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]+([dict(name='add',definition='add(x,y)')] if parent_case or economic_feedback else [])).encode()
+                    response._content=json.dumps([dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)'),dict(name='ts_std',definition='ts_std(x,d)')]+([dict(name='add',definition='add(x,y)')] if parent_case or economic_feedback else [])).encode()
                     return response
                 if path.startswith('/alphas/') and method=='GET' and not path.endswith('/check'):
                     details=transport.details[path.split('/')[2]]
@@ -433,7 +417,6 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 with patch.object(codex_ai_worker.sys,'argv',['worker',argv[-2],argv[-1]]):
                     code=codex_ai_worker.main()
                 return subprocess.CompletedProcess(argv,code,'','worker error' if code else '')
-            self.assertFalse(static,'Frozen planning cannot call a late model')
             round_index=2+len(list((run/'scout_rounds').glob('round-*/checked.json')))
             directory=run/f'scout_rounds/round-{round_index}'
             claim=json.loads((directory/'claim.json').read_text())
@@ -443,17 +426,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertIn(baseline['simulation_identity'],transport.posted)
             self.assertIn(treatment['simulation_identity'],transport.posted)
             model_calls.append(parent)
-            if policy=='mock_masked':
-                # Mock policy precommits child and parent; the actual v4 prompt is NOT masked.
-                base=call('rank',call('ts_delta',field(name,dataset),literal(22)))
-            else:
-                base=call('rank',field(name,dataset)) if parent==baseline['expression'] else call('rank',call('ts_delta',field(name,dataset),literal(22)))
+            base=call('rank',field(name,dataset)) if parent==baseline['expression'] else call('rank',call('ts_delta',field(name,dataset),literal(22)))
             if large_feedback:
-                expected_horizon=22 if round_index==2 else 44
-                self.assertEqual(parent,f'rank(ts_delta({name}, {expected_horizon}))')
-                base=call('rank',call('ts_delta',field(name,dataset),literal(expected_horizon)))
+                first=call('rank',call('ts_delta',field(name,dataset),literal(22)))
+                self.assertEqual(parent,f'rank(ts_delta({name}, 22))' if round_index==2 else f'ts_mean(rank(ts_delta({name}, 22)), 5)')
+                base=first if round_index==2 else call('ts_mean',first,literal(5))
                 feedback=claim['feedback']
-                self.assertEqual(feedback['version'],2)
+                self.assertNotIn('version',feedback)
                 self.assertEqual(feedback['parent']['fields'],[[dataset,name,'MATRIX']])
                 self.assertEqual(feedback['parent']['expression'],parent)
                 self.assertEqual(feedback['parent']['metrics']['drawdown'],.03)
@@ -465,18 +444,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertNotIn('raw-only-',argv[-1])
                 self.assertIn(parent,argv[-1])
                 self.assertEqual(claim['parent']['row']['metrics']['fictional_audit'],'raw-only-'+'x'*3500)
-                from wqb.scout_rounds import _history, _legacy_feedback
-                legacy=_legacy_feedback(_history(run,round_index),round_index,depth)
-                feedback_sizes.append(dict(legacy=len(json.dumps(legacy,allow_nan=False).encode()),
+                from wqb.scout_rounds import _history
+                raw=_history(run,round_index)
+                feedback_sizes.append(dict(raw=len(json.dumps(raw,allow_nan=False).encode()),
                     compact=len(json.dumps(feedback,allow_nan=False).encode()),
                     full_parent=len(json.dumps(claim['parent']['row']['metrics'],allow_nan=False).encode()),
                     prompt=len(argv[-1].encode())))
-            if economic_feedback and legacy_first and round_index==2:
-                self.assertEqual(claim['feedback']['version'],1)
-                self.assertNotIn('hypothesis_context',claim['feedback'])
-            if economic_feedback and not (legacy_first and round_index==2):
+            if economic_feedback:
                 feedback=claim['feedback']
-                self.assertEqual(feedback['version'],2)
+                self.assertNotIn('version',feedback)
                 facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
                 self.assertEqual(facts['objective']['scout_review'],feedback)
                 self.assertIn('not proof of economic causation',argv[-1])
@@ -493,7 +469,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertEqual(latest['outcome'],'accepted')
                 else:
                     self.assertEqual(origin['hypothesis'],design()['hypothesis'])
-                    self.assertEqual(latest['hypothesis'],'Does extending horizon help?')
+                    self.assertEqual(latest['hypothesis'],'Does smoothing reduce transitory noise?')
                     self.assertEqual(latest['round'],2)
                     self.assertEqual(latest['outcome'],'rejected')
                     self.assertEqual(latest['baseline_identity'],treatment['simulation_identity'])
@@ -524,15 +500,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
                             _history(run,round_index)
                     finally:
                         previous.write_bytes(original_task)
-            if measure_feedback:
-                from wqb.scout_rounds import _feedback_bytes
-                feedback_sizes.append(dict(feedback=_feedback_bytes(claim['feedback']),prompt=len(argv[-1].encode()),
-                    version=claim['feedback'].get('version')))
-            if policy:
-                self.assertEqual(parent,treatment['expression'])
             proposed=dict(summary='Test distinct horizon after measured result.',selection=[],history_selection=[],data_characteristics=[],
-                designs=[dict(design_version=4,hypothesis='Does extending horizon help?',baseline=base,
-                    treatment=call('rank',call('ts_delta',field(name,dataset),literal(66 if (large_feedback or economic_feedback) and round_index==3 else 44))),repair_recipe={})],
+                designs=[dict(design_version=4,hypothesis='Does smoothing reduce transitory noise?',baseline=base,
+                    treatment=call('ts_std' if large_feedback and round_index==3 else 'ts_mean',base,literal(5)),repair_recipe={})],
                 tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
             schema=read_design_task(directory)['brief']['output_schema']
@@ -544,7 +514,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     hypothesis='A distinct factor may offset a transitory effect; competing explanation is noise. Test positive increment; reject on lower fitness.',
                     treatment=call('rank',call('add',call('ts_delta',field(name,dataset),literal(22)),field('novel','new'))))
             if parent_case:
-                self.assertIn(parent_case,('hidden','legacy_hidden'),'Missing or changed parent must not start a model')
+                self.assertIn(parent_case,('hidden',),'Missing or changed parent must not start a model')
                 facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
                 if parent_case=='hidden':
                     self.assertIn(['d','signal','MATRIX',''],facts['fields'])
@@ -569,15 +539,6 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 worker=json.loads((run/'runtime/group_worker.json').read_text())
                 cfg=json.loads((Path(worker['evidence_dir'])/'config.json').read_text())['config']
                 result=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
-                if parent_case=='legacy_hidden':
-                    self.assertNotEqual(result.get('status'),'completed')
-                    self.assertEqual(len(transport.posted),2)
-                    self.assertEqual(len(model_calls),1)
-                    self.assertEqual(read_daily_budget(run)['task_used'],2)
-                    receipt=read_design_task(run/'scout_rounds/round-2')
-                    self.assertIn('field was not returned',receipt.get('reason',''))
-                    self.assertFalse((run/'scout_rounds/round-2/checked.json').exists())
-                    return
                 if parent_case in ('missing','changed'):
                     self.assertNotEqual(result.get('status'),'completed')
                     self.assertEqual(len(transport.posted),2)
@@ -678,8 +639,6 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertFalse((run/'scout_rounds/finish.json').exists())
                     return
                 self.assertEqual(result.get('status'),'completed',dict(result=result,errors=errors,posted=transport.posted))
-                if policy:
-                    self.assertEqual(result.get('execution_package_retirement',{}).get('status'),'retired',result)
                 seen=list(transport.posted)
                 count=len(model_calls)
                 reentered=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
@@ -689,16 +648,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(len(model_calls),count)
         self.assertEqual(len(transport.posted),cap)
         self.assertEqual(len(set(transport.posted)),cap)
-        self.assertEqual(len(model_calls),0 if static else cap-2*lanes)
+        self.assertEqual(len(model_calls),cap-2*lanes)
         self.assertEqual(read_daily_budget(run)['task_used'],cap)
         ended=refresh_task(host.paths,task['task_id'])
         self.assertEqual(ended['status'],'completed_no_candidate',ended)
         self.assertTrue(ended['report_path'])
         report=Path(ended['report_path']).read_text()
-        if not static:
-            self.assertIn('adaptive_scout',report)
+        self.assertIn('adaptive_scout',report)
         self.assertNotIn('unverified_incremental_scout',report)
-        tokens=lanes*240+(0 if static else (cap-2*lanes)*120)
+        tokens=lanes*240+(cap-2*lanes)*120
         self.assertIn(f'"measured_input_plus_output_tokens": {tokens}',report)
         metadata=json.loads(report.split('```json\n',1)[1].split('\n```',1)[0])
         costs=metadata['model_cost_evidence']
@@ -716,30 +674,24 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 checkpoint_token_cap=10000,wall_seconds_cap=10000,
                 train_window=['2010-01-01','2020-12-31'],holdout_window=['2021-01-01','2021-12-31']),
             episodes=[dict(episode_id='fixture-episode',regime='fixture',initial_pair_sha256='d'*64,
-                scenario_sha256='e'*64,tasks=dict(static=task['task_id'] if static else 'unrun-static',visible='unrun-visible' if static else task['task_id'],masked='unrun-masked'))]))
+                scenario_sha256='e'*64,tasks=dict(static='unrun-static',visible=task['task_id'],masked='unrun-masked'))]))
         observed=assess_cohort(manifest,[load_task_report(ended['report_path'])])
-        observed_arm='static' if static else 'visible'
+        observed_arm='visible'
         self.assertEqual(observed['by_arm'][observed_arm]['observed_checkpoint_token_subtotal'],tokens)
         self.assertEqual(observed['by_arm'][observed_arm]['observed_simulation_attempt_subtotal'],cap)
         self.assertFalse(observed['matched_synthetic_comparison'])
         self.assertIsNone(observed['paired_contrasts'])
         self.assertIsNone(observed['by_arm'][observed_arm]['historical_passes_per_checkpoint_token'])
         self.assertIsNone(observed['by_arm'][observed_arm]['independent_passes'])
-        if not static:
-            self.assertIn('"independent_confirmation": "untested"',report)
+        self.assertIn('"independent_confirmation": "untested"',report)
         from wqb.execution_package_lifecycle import load_retired_summary
         for run in runs:
             summary=load_retired_summary(run)
-            if not static:
-                self.assertIn(summary['adaptive_scout']['stop_reason'],('budget','depth_limit'))
-            elif policy:
-                self.assertEqual(summary['routes']['r']['selected_node_ids'],['child'])
-                self.assertEqual(summary['comparisons']['child']['outcome'],'accepted')
-                self.assertEqual(summary['comparisons']['r']['outcome'],'accepted')
+            self.assertIn(summary['adaptive_scout']['stop_reason'],('budget','depth_limit'))
         self.assertFalse(any(path.endswith('/submit') for _,path in transport.calls))
         if large_feedback:
             self.assertEqual(len(feedback_sizes),2)
-            self.assertTrue(all(s['legacy']>8192 and s['compact']<s['full_parent'] for s in feedback_sizes))
+            self.assertTrue(all(s['raw']>8192 and s['compact']<s['full_parent'] for s in feedback_sizes))
             self.assertEqual(summary['adaptive_scout']['forks_completed'],3)
             self.assertEqual(len(summary['checked_rows']),4)
             self.assertTrue(all('fictional_audit' in r['metrics'] for r in summary['checked_rows']))
@@ -762,43 +714,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(filters[1]['search'],['signal'])
             self.assertEqual(filters[2]['dataset.id'],['new'])
             print('Fictional parent lookup paths:',json.dumps(filters))
-        if measure_feedback:
-            return feedback_sizes
-        if policy:
-            baseline,treatment,_,_=expected[runs[0]]
-            measured={row['expression_hash']:{key:row['metrics'][key] for key in metrics[row['expression_hash']]}
-                      for row in summary['checked_rows']}
-            self.assertEqual(measured,metrics)
-            if not static:
-                self.assertEqual(summary['adaptive_scout']['round_decisions'][0]['comparison']['outcome'],'accepted')
-                self.assertEqual(summary['adaptive_scout']['independent_confirmation'],'untested')
-            return dict(scope_period_settings=[baseline['scope'],baseline['period'],baseline['settings']],
-                identities=list(transport.posted),metrics=measured,gate_passes=metadata['observed_efficiency']['unique_gate_pass_expression_count'],charged=read_daily_budget(runs[0])['task_used'],
-                unique_checked=metadata['unique_checked_simulation_identity_count'],attempts=costs['measured_attempts'],
-                tokens=costs['measured_input_plus_output_tokens'],cost_per_checked=costs['checkpoint_tokens_per_checked_identity'],
-                simulation_posts=fake_http.count(('POST','/simulations')),fixture_worker_http_requests=len(fake_http),
-                fixture_wall_seconds=time.monotonic()-started,full_workflow_tokens=costs['full_workflow_tokens'],
-                all_http_attempts=metadata['http_cost_evidence']['all_http_attempts'],
-                independent_passes=observed['by_arm'][observed_arm]['independent_passes'],
-                report_receipt=load_task_report(ended['report_path']))
-
 
     def test_measured_rejection_preserves_parent_economic_hypothesis_in_next_model(self):
         self._incremental_normal_driver(cap=4,depth=3,economic_feedback=True)
 
-    def test_existing_v1_round_is_revalidated_before_new_v2_round(self):
-        from wqb.scout_rounds import _current_feedback, _feedback
-        with patch('wqb.scout_rounds._current_feedback',
-                   side_effect=lambda h,i,l,f:_feedback(h,i,l) if i==2 else _current_feedback(h,i,l,f)):
-            self._incremental_normal_driver(cap=4,depth=3,economic_feedback=True,legacy_first=True)
-
     def test_late_parent_outside_sample_is_fetched_and_new_factor_remains_searchable(self):
         self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden')
-
-    def test_legacy_hidden_parent_actually_fails_compiler_after_model_call(self):
-        from wqb.scout_rounds import _legacy_feedback
-        with patch('wqb.scout_rounds._current_feedback',side_effect=lambda h,i,l,f:_legacy_feedback(h,i,l)):
-            self._incremental_normal_driver(cap=3,depth=2,parent_case='legacy_hidden')
 
     def test_late_parent_missing_or_changed_stops_before_model(self):
         for case in ('missing','changed'):
@@ -807,63 +728,6 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_large_raw_metrics_do_not_stop_incremental_scout_before_next_fork(self):
         self._incremental_normal_driver(cap=4,depth=3,large_feedback=True)
-
-    def test_normal_compact_and_legacy_v4_round_receipts_both_retire(self):
-        from wqb.scout_rounds import _legacy_feedback, _feedback
-        current=self._incremental_normal_driver(cap=3,depth=2,measure_feedback=True)
-        with patch('wqb.scout_rounds._current_feedback',side_effect=lambda h,i,l,f:_feedback(h,i,l)):
-            compact=self._incremental_normal_driver(cap=3,depth=2,measure_feedback=True)
-        with patch('wqb.scout_rounds._current_feedback',side_effect=lambda h,i,l,f:_legacy_feedback(h,i,l)):
-            legacy=self._incremental_normal_driver(cap=3,depth=2,measure_feedback=True)
-        self.assertEqual(len(current),1)
-        self.assertEqual(len(compact),1)
-        self.assertEqual(len(legacy),1)
-        self.assertEqual(current[0]['version'],2)
-        self.assertEqual(compact[0]['version'],1)
-        self.assertIsNone(legacy[0]['version'])
-        print('Small fictional measurement wire bytes:',json.dumps(dict(current=current,compact=compact,legacy=legacy)))
-
-    def test_matched_static_visible_and_mock_masked_production_driver_cost(self):
-        """Same fictional initial pair, evaluator, cap and child; compare actual execution receipts."""
-        static=self._incremental_normal_driver(cap=3,depth=2,policy='static')
-        visible=self._incremental_normal_driver(cap=3,depth=2,policy='visible')
-        masked=self._incremental_normal_driver(cap=3,depth=2,policy='mock_masked')
-        for other in (visible,masked):
-            self.assertEqual(static['scope_period_settings'],other['scope_period_settings'])
-            self.assertEqual(static['identities'],other['identities'])
-            self.assertEqual(static['metrics'],other['metrics'])
-            self.assertEqual(static['gate_passes'],other['gate_passes'])
-        for result,calls,tokens in ((static,1,240),(visible,2,360),(masked,2,360)):
-            self.assertEqual(result['charged'],3)
-            self.assertEqual(result['unique_checked'],3)
-            self.assertEqual(result['attempts'],calls)
-            self.assertEqual(result['tokens'],tokens)
-            self.assertEqual(result['cost_per_checked'],tokens/3)
-            self.assertEqual(result['simulation_posts'],2)
-            self.assertEqual(result['gate_passes'],0)
-            self.assertIsNone(result['full_workflow_tokens'])
-            self.assertIsNone(result['all_http_attempts'])
-            self.assertIsNone(result['independent_passes'])
-        from wqb.matched_efficiency import freeze_cohort,assess_cohort
-        from hashlib import sha256
-        digest=lambda x:sha256(json.dumps(x,sort_keys=True).encode()).hexdigest()
-        results=dict(static=static,visible=visible,masked=masked)
-        receipts=[row.pop('report_receipt') for row in results.values()]
-        manifest=freeze_cohort(dict(schema_version=1,source='task_report',cohort_id='driver-fixture',
-            conditions=dict(model='fixture',reasoning='low',cache_sha256='a'*64,resource_sha256='b'*64,
-                validator_sha256='c'*64,simulation_cap=3,checkpoint_token_cap=1000,wall_seconds_cap=10000,
-                train_window=['2020-01-01','2025-01-01'],holdout_window=['2025-01-02','2025-12-31']),
-            episodes=[dict(episode_id='driver-fixture',regime='same-path',initial_pair_sha256=digest(static['identities'][:2]),
-                scenario_sha256=digest(static['metrics']),tasks=dict(zip(results,(r['task_id'] for r in receipts))))]))
-        cohort=assess_cohort(manifest,receipts)
-        self.assertFalse(cohort['matched_synthetic_comparison'])
-        self.assertIsNone(cohort['paired_contrasts'])
-        for arm,out in cohort['by_arm'].items():
-            self.assertEqual(out['missing_episodes'],0)
-            self.assertEqual(out['observed_checkpoint_token_subtotal'],results[arm]['tokens'])
-            self.assertEqual(out['observed_simulation_attempt_subtotal'],3)
-            self.assertIsNone(out['holdout_tested_episodes'])
-        print('Synthetic production driver evidence:',json.dumps(results))
 
     def test_incremental_normal_start_drives_actual_worker_to_terminal_using_fake_http(self):
         self._incremental_normal_driver()
@@ -1091,7 +955,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                         execution_package_version=1, live_mcp_version=1))
                 from tests.test_workflow_stage_adapters import valid_option
                 paths = SimpleNamespace(knowledge_root=knowledge, run_root=root / 'runs', project_root=root, workflow_root=root)
-                config.update(scout_review_version=1, task_simulation_cap=8,
+                config.update(task_simulation_cap=8, pause_after_seal=True,
                               retrieval_owner=dict(runs_root=str(paths.run_root), request_id='synthetic'))
                 with (patch('wqb.console_start.read_start_request', return_value=dict(
                           status='preparing', request_id='synthetic', source_intent='owned')),
@@ -1100,29 +964,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
                         dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=3), config,
                         model_runner=lambda _: self.fail('second model call'), retrieval_model_runner=model)
                 self.assertEqual(prepared['status'], 'completed', prepared)
-                self.assertEqual(prepared['group']['scout_review_version'], 1)
+                self.assertEqual(prepared['group']['scout_fork_limit'], 2)
                 self.assertFalse((knowledge / 'machine').exists())
                 from wqb import cli
                 from wqb.research_group_driver import initialize_group_runtime, start_group_workers
                 from wqb.tree_runtime import continue_tree
                 group = initialize_group_runtime(paths, prepared['group'])
-                start_group_workers(paths, group, expected_revision=group['request_revision'],
-                                    config={}, spawn_runner=Mock(return_value=Mock(pid=123)))
-                run = paths.run_root / group['lanes'][0]['run_id']
-
-                def dispatch(config, metadata):
-                    """Input: ordinary frozen source config. Output: serializable local source status."""
-                    recorder = cli.RunRecorder(cli.make_run_dir(config))
-                    cli.run_field_batch(client, recorder, config, workflow_stage='scout', submit_mode='multi')
-                    return dict(run_dir=str(recorder.run_dir))
-
-                with patch('wqb.cli.submit_candidate_payloads', return_value=[]) as submit:
-                    continue_tree(run, config, '2026-12-02T00:00:00Z', enable_live_api=True,
-                                  source_batch_runner=dispatch)
-                    submit.assert_called_once()
-                    self.assertEqual(len(submit.call_args.args[2]), 2)
-                    self.assertIn('rank(rank(rank(ts_delta(signal, 22))))',
-                                  [row['regular'] for row in submit.call_args.args[2]])
+                launcher = Mock()
+                with self.assertRaisesRegex(ValueError, 'continuation not enabled'):
+                    start_group_workers(paths, group, expected_revision=group['request_revision'],
+                                        config={}, spawn_runner=launcher)
+                launcher.assert_not_called()
 
 
 if __name__ == '__main__':

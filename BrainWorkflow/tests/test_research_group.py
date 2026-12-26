@@ -21,17 +21,17 @@ class ResearchGroupTests(unittest.TestCase):
             root=Path(tmp)
             runs=Path(create_task(root,'fictional-preview',{})['runs_root'])
             group=create_group(runs,plans(1),self.authority(),task_simulation_cap=3,
-                scout_review_version=4,scout_fork_limit=2)
+                scout_fork_limit=2)
             path=Path(group['group_dir'])
             intent=path/'group_intent.json'
             row=json.loads(intent.read_text())
-            for change in (dict(scout_launch_version=1),dict(task_simulation_cap=300),
+            for change in (dict(scout_launch=True),dict(task_simulation_cap=300),
                            dict(authority=dict(enable_live_api=True))):
                 intent.write_text(json.dumps(dict(row,**change)))
                 with self.assertRaisesRegex(ValueError,'launch grant'):
                     read_group(path)
             intent.write_text(json.dumps(row))
-            self.assertNotIn('scout_launch_version',read_group(path))
+            self.assertNotIn('scout_launch',read_group(path))
 
     def test_incremental_lanes_racing_same_identity_retain_one_unknown_owner(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -43,7 +43,7 @@ class ResearchGroupTests(unittest.TestCase):
             root=Path(tmp)
             runs=Path(create_task(root,'fictional-launch',{})['runs_root'])
             create_group(runs,plans(2),self.authority(),task_simulation_cap=5,
-                scout_review_version=4,scout_fork_limit=2,scout_launch_version=1)
+                scout_fork_limit=2,scout_launch=True)
             start=Barrier(2,timeout=5)
             payload=dict(regular='rank(fictional)',settings={})
             def reserve(lane):

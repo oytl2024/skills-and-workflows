@@ -161,7 +161,7 @@ def _task_balance(run: Path, ledger: dict) -> dict:
         raise ValueError('invalid frozen task simulation cap')
     used = sum(ledger['run_totals'].get(lane['run_id'], 0) for lane in group['lanes'])
     result = dict(task_limit=cap, task_used=used, task_remaining=max(0, cap - used))
-    if group.get('scout_launch_version') == 1 and len(group['lanes']) > 1:
+    if group.get('scout_launch') is True and len(group['lanes']) > 1:
         # Every new adaptive lane starts with two charged evaluations. Preserve
         # that minimum attempt capacity for its peers before spending on extra
         # Scout forks or Repair. Counts are from the same locked lifetime

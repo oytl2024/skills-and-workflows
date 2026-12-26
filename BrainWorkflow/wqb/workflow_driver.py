@@ -86,7 +86,7 @@ def _repair_cooldown_result(run: Path, result: dict[str, Any], now: str) -> dict
     if stage=='scout_seed':
         from wqb.research_group import group_for_run
         group=group_for_run(run)
-        if not group or group.get('scout_review_version')!=4:
+        if not group or group.get('scout_fork_limit') is None:
             return result
     if stage not in {"repair", "batch_generation", "backtest", "scout_seed"} or result.get("status") != "paused":
         return result
@@ -172,7 +172,7 @@ def _daily_reconciliation_due(run: Path, stage: str, now: str) -> bool:
     if stage == 'scout_seed':
         from wqb.research_group import group_for_run
         group=group_for_run(run)
-        if group and group.get('scout_review_version')==4:
+        if group and group.get('scout_fork_limit') is not None:
             receipt=_read(run/'stages/backtest/check_recovery.json')
             wake=receipt.get('rate_limit_retry_at')
             if receipt.get('recovery_eligible') is True and wake and _seconds_until(wake,now)==0:
@@ -302,10 +302,6 @@ def run_workflow_driver(
                     break
                 reason = ('research_simulation_budget_exhausted'
                           if runtime_status == 'blocked' and str(error) == 'simulation attempt budget exhausted' else str(error))
-                break
-            from wqb.scout_review import review_unresolved
-            if review_unresolved(run):
-                runtime_status, reason = 'paused', 'scout_review_reconciliation_required'
                 break
             result = _repair_cooldown_result(run, result, now_func())
             if result.get('next_action') == 'task-simulation-budget-exhausted':

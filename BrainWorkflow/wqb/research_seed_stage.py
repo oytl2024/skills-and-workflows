@@ -70,7 +70,7 @@ def prepare_seed_selection(run: Path, rows: list[dict]) -> dict:
     normalized = [normalize_measured_row(row, run.name) for row in rows]
     from wqb.research_group import group_for_run
     group = group_for_run(run)
-    if group and group.get('scout_review_version') == 4:
+    if group and group.get('scout_fork_limit') is not None:
         from wqb.tree_runtime import verify_adaptive_import
         tree, view = verify_adaptive_import(run, require_publication=False)
         from wqb.pending_check_recovery import verify_adaptive_check_recovery

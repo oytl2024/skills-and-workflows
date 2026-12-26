@@ -224,7 +224,7 @@ class MeasurementWindowTests(unittest.TestCase):
             client=Client([Response(self.series),Response(self.series)])
             with (patch.dict(os.environ,{CONTROL_ENV:str(root)}),
                   patch('wqb.measurement_window.check_submission_allowed'),
-                  patch('wqb.research_group.group_for_run',return_value={'scout_review_version':4})):
+                  patch('wqb.research_group.group_for_run',return_value={'scout_fork_limit':2})):
                 original=deepcopy(self.detail)
                 first=fetch_window_evidence(client,'fixture1',original)
                 changed=dict(original,name='new check metadata')

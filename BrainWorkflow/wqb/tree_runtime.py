@@ -210,7 +210,7 @@ def verify_tree_results(run: Path) -> dict:
     run = Path(run).resolve()
     from wqb.research_group import group_for_run
     group = group_for_run(run)
-    if group and group.get('scout_review_version') == 4:
+    if group and group.get('scout_fork_limit') is not None:
         tree, view = verify_adaptive_import(run)
         return dict(tree, adaptive_scout=view)
     receipt = json.loads(_safe(run, 'stages/scout_seed/scout_seed_import.json').read_text(encoding='utf-8'))
@@ -229,63 +229,6 @@ def verify_tree_results(run: Path) -> dict:
     if hashlib.sha256(_safe(run, 'all_alphas.jsonl').read_bytes()).hexdigest() != imported['sha256']:
         raise ValueError('tree measurement publication changed')
     return tree
-
-
-def scout_feedback(tree: dict, outcome: dict) -> dict:
-    """Project one verified terminal comparison as data. Never authorize a model or simulation."""
-    from wqb.seed_policy import DEFAULT_SEED_POLICY, REQUIRED_METRICS, _check_names, _research_errors
-
-    base = dict(schema_version=1, tree_digest=tree['tree_digest'], decision_id=tree['decision_id'],
-                dispatch_allowed=False)
-    if tree['status'] != 'finished' or tree['waits'] or outcome['outcome'] != 'no_signal':
-        return dict(base, decision='keep_workflow')
-    rows = outcome['rows']
-    if not rows or any(_research_errors(row) for row in rows):
-        return dict(base, decision='inconclusive')
-    if any(row['pending'] or row['hard_pass'] or row['benchmark_label'] != 'weak_discard'
-           or row['metrics']['sharpe'] > DEFAULT_SEED_POLICY['sharpe_floor'] for row in rows):
-        return dict(base, decision='keep_workflow')
-    if set(tree['routes']) != set(tree['comparisons']):
-        return dict(base, decision='inconclusive')
-    by_identity = {row['expression_hash']: row for row in rows}
-    if len(by_identity) != len(rows):
-        return dict(base, decision='inconclusive')
-    weak = None
-    review = None
-    for key, route in sorted(tree['routes'].items()):
-        pair = tree['comparisons'][key]
-        if pair['outcome'] not in ('accepted', 'rejected'):
-            return dict(base, decision='inconclusive')
-        if route['status'] != 'finished':
-            continue
-        parent, child = pair['baseline'], pair['measured_child']
-        for row in (parent, child):
-            measured = by_identity.get(row['expression_hash'])
-            if not measured or any(measured.get(k) != row.get(k) for k in (
-                    'alpha_id', 'expression', 'settings', 'measurement_period', 'metrics', 'failed', 'pending')):
-                return dict(base, decision='inconclusive')
-        states = route['arm_states']
-        tradeoff = (states == dict(baseline='positive', treatment='no_signal')
-                    and pair['policy']['target_metric'] == 'fitness'
-                    and pair['metric_changes']['fitness']['delta'] > 0
-                    and pair['metric_changes']['sharpe']['delta'] < 0
-                    and child['metrics']['returns'] > 0)
-        if not tradeoff and states != dict(baseline='no_signal', treatment='no_signal'):
-            continue
-        item = dict(base, node_id=key, decision='review_tradeoff' if tradeoff else 'weak_pair',
-                    target=pair['policy']['target_metric'], reasons=pair['reasons'])
-        for arm, row in [('baseline', parent), ('treatment', child)]:
-            item[arm] = dict(identity=row['expression_hash'], signal=states[arm],
-                expression=row['expression'][:120], truncated=len(row['expression']) > 120,
-                metrics={k: row['metrics'][k] for k in REQUIRED_METRICS},
-                failed=sorted(_check_names(row['failed'], 'FAIL'))[:4])
-        if len(json.dumps(item).encode()) > 2048:
-            continue
-        if tradeoff:
-            review = item
-        else:
-            weak = item
-    return review or weak or dict(base, decision='no_review')
 
 
 def _correction_inputs(plan: dict, rejections: dict) -> list[dict]:
@@ -454,7 +397,7 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
             _boundary(run)
             from wqb.research_group import group_for_run
             group = group_for_run(run)
-            if group and group.get('scout_review_version') == 4:
+            if group and group.get('scout_fork_limit') is not None:
                 if not enable_live_api:
                     return dict(next_action='enable-live-api-required',tree=tree)
                 from wqb.scout_rounds import advance_incremental

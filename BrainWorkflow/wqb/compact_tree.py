@@ -46,7 +46,7 @@ def _node(value, fields: list, depth: int = 0) -> dict:
 
 
 def expand_answer(answer: dict, fields: list) -> dict:
-    """Input: normalized model answer and ordered field pairs. Output: existing v4 tree for full validation."""
+    """Input: normalized model answer and ordered field pairs. Output: existing AST tree for full validation."""
     result = deepcopy(answer)
     for design in result['designs']:
         for arm in ('baseline', 'treatment'):
@@ -77,9 +77,9 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     config = task.get('identity', {}).get('config', {})
     focus = config.get('planning_field_focus')
     feedback = data['objective'].get('scout_review', {})
-    incremental = (config.get('retrieval_review_owner') or {}).get('mode') == 'incremental_v4'
+    incremental = (config.get('retrieval_review_owner') or {}).get('mode') == 'incremental_scout'
     parents = {}
-    if incremental and feedback.get('version') in (1, 2):
+    if incremental:
         for binding in feedback['parent']['fields']:
             if (not isinstance(binding, list) or len(binding) != 3
                     or not all(isinstance(value, str) and value for value in binding)):
@@ -268,22 +268,20 @@ depth and width. Don't pad. One input difference per experiment. Keep output con
 
 
 def instructions_for(task: dict) -> str:
-    """Keep legacy prompts byte-identical; new Scout plans only the current fork."""
+    """Scout plans only the current fork; other local planning contracts are separate."""
     if 'scout_fork_limit' not in task['brief']:
         return INSTRUCTIONS
-    incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_v4'
-    feedback_version = task['brief'].get('objective',{}).get('scout_review',{}).get('version')
-    compact_feedback = incremental and feedback_version in (1, 2)
+    incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
     return INSTRUCTIONS.split('Use zero-based design_index.', 1)[0] + (
         'Design only the current fork: one hypothesis and one root pair. Use design_index=0, null parents, '
         'empty baseline/treatment targets, fallback and reverse. No future forks until measured feedback. '
         'The total Scout fork limit is not a tree depth. Keep output concise. '
-        + ('Use the measured parent as baseline. If no worthwhile new hypothesis, explicitly return empty designs, selection, history_selection, data_characteristics, tree.roots and tree.nodes; explain why in summary. ' if incremental else '')
+        + ('Use the measured parent as baseline. Extend exactly one AST subtree, retaining that original subtree within the extension and introducing a new field or named operator not present in the parent; keep the rest unchanged. Parameter-only or replacement-only changes belong outside Scout. If no worthwhile new hypothesis, explicitly return empty designs, selection, history_selection, data_characteristics, tree.roots and tree.nodes; explain why in summary. ' if incremental else '')
         + ('Feedback metrics not present are unknown. Prior expression_prefix is partial text, never executable; '
-           'use identity for history, and the exact parent expression and field bindings for the baseline. ' if compact_feedback else '')
+           'use identity for history, and the exact parent expression and field bindings for the baseline. ' if incremental else '')
         + ('Prior hypotheses in hypothesis_context are proposed contrasts, not proof of economic causation. '
            'Use the latest measured outcome and metric changes to assess the previous mechanism; distinguish a rejected '
            'contrast from the parent origin. Propose a distinct economic factor or competing explanation with a '
            'direction, condition and falsifier, not blind parameter search. Prefixes are incomplete; missing text '
-           'or semantics are unknown. Same-window metrics are exploratory. ' if incremental and feedback_version == 2 else '')
+           'or semantics are unknown. Same-window metrics are exploratory. ' if incremental else '')
         + 'Task facts:\n')

@@ -30,8 +30,8 @@ def prepare_group_lanes(paths, resources: list[dict], scope: dict, selected_opti
                         direct_knowledge_version: int | None = None,
                         retrieval_design_version: int | None = None,
                         expression_tool_version: int | None = None,
-                        task_simulation_cap: int | None = None, scout_review_version: int = 0,
-                        scout_fork_limit: int | None = None, scout_launch_version: int | None = None) -> dict:
+                        task_simulation_cap: int | None = None,
+                        scout_fork_limit: int | None = None, scout_launch: bool | None = None) -> dict:
     """Input: existing paths, lane resources/scope/option/authority dicts and depth/width ints.
 
     Output: paused group and pre-model source certificates. No model, live request,
@@ -40,7 +40,7 @@ def prepare_group_lanes(paths, resources: list[dict], scope: dict, selected_opti
     from wqb.benchmark_rules import benchmark_rules_path_for_knowledge
     if any(type(value) is not int or not 1 <= value <= 16 for value in (plan_depth, initial_hypotheses)):
         raise ValueError('bounded positive depth and initial hypothesis count required')
-    if scout_review_version == 4 and (plan_depth, initial_hypotheses) != (1, 1):
+    if scout_fork_limit is not None and (plan_depth, initial_hypotheses) != (1, 1):
         raise ValueError('incremental Scout requires a single initial fork')
     if not isinstance(resources, list) or not resources:
         raise ValueError('at least one sourced lane resource plan required')
@@ -88,8 +88,7 @@ def prepare_group_lanes(paths, resources: list[dict], scope: dict, selected_opti
         policy['technical_exploration_version']=1
     plans = [dict(run_id='lane-' + uuid4().hex, plan_digest=_digest(item)) for item in resources]
     group = create_group(paths.run_root, plans, authority, task_simulation_cap=task_simulation_cap,
-                         scout_review_version=scout_review_version, scout_fork_limit=scout_fork_limit,
-                         scout_launch_version=scout_launch_version)
+                         scout_fork_limit=scout_fork_limit, scout_launch=scout_launch)
     certificates = []
     now = datetime.now(timezone.utc).isoformat()
     for lane, resource in zip(group['lanes'], resources):

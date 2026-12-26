@@ -406,10 +406,10 @@ def project_group(group: Path) -> dict:
         if elapsed >= row['authority']['max_runtime_seconds']:
             raise ValueError('group runtime authority exhausted')
         result['allowed_actions']['start'] = row['desired_state'] == 'paused'
-        if row.get('scout_review_version') == 4:
+        if row.get('scout_fork_limit') is not None:
             result['group']['scout_fork_limit'] = row['scout_fork_limit']
-            if row.get('scout_launch_version') == 1:
-                result['group']['scout_launch_version'] = 1
+            if row.get('scout_launch') is True:
+                result['group']['scout_launch'] = True
             else:
                 result['allowed_actions']['start'] = False
                 result['blocker'] = 'Incremental Scout continuation not enabled; initial fork preview only'

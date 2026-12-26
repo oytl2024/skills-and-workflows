@@ -28,7 +28,7 @@ original identities even when the old inventory is retired.
 | Owner | Inputs and outputs |
 | --- | --- |
 | console_start | Selected option/scope -> task-owned preplanned configuration. No full-vault capture/compile. |
-| retrieval_research_planning | One initial model plan per lane; task rules, Skill, resources and diagnostics -> complete tree and finite Repair recipes. |
+| retrieval_research_planning | One initial model plan per lane; task rules, Skill, resources and diagnostics -> exactly one initial paired fork and finite Repair recipes. Further forks use measured results. |
 | research_mcp / research_tool_service | Task-bound named read tools and local construction/validation; original owner checks, Stop and query accounting. |
 | live_research_resources | WQBClient GET/OPTIONS -> bounded resource pages and provenance. Same-query memoization is task-local, not a global inventory. |
 | research_skill_resources | Only research Skill/report Markdown -> paged guidance. Text is untrusted data, not execution authority. |
@@ -131,9 +131,10 @@ incumbent. Scope rejection cannot change region, delay or universe. Without an
 executable alternative, record platform feedback separately from script faults.
 This does not yet launch an additional model planner.
 
-Frozen live MCP preplanned trees use their verified expression/binding contract
-instead of the legacy Scout heuristic depth cap. Pair completeness, dedup and
-authority checks remain mandatory.
+Live MCP research uses only the [result-driven Scout](../scout-feedback.md).
+Its cumulative fork limit is not an up-front tree depth. Each later contrast
+must pass the structural extension gate and reuse verified identical parent
+evidence. Pair completeness, dedup and launch/Stop authority remain mandatory.
 
 ## Skill Maintenance
 

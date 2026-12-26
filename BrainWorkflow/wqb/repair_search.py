@@ -1127,7 +1127,7 @@ def _frozen_policy(run: Path) -> tuple[dict, str]:
         raise ValueError('deterministic Repair requires explicit frozen run policy')
     from wqb.research_group import group_for_run
     group = group_for_run(run)
-    if group and group.get('scout_review_version') == 4:
+    if group and group.get('scout_fork_limit') is not None:
         if successor:
             raise ValueError('adaptive Repair cannot use a successor tree')
         adaptive, manifest_digest = _adaptive_policy(run,snapshot,manifest_digest)

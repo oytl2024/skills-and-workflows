@@ -142,8 +142,8 @@ def authenticated_design_task(directory: Path) -> dict:
     identity = task['identity']
     review = identity['config'].get('retrieval_review_owner')
     if review is not None:
-        from wqb.scout_review import verify_review_owner
-        verify_review_owner(directory, review, identity)
+        from wqb.scout_rounds import verify_round_owner
+        verify_round_owner(directory, review, identity)
     correction_owner = identity['config'].get('retrieval_correction_owner')
     if correction_owner is not None:
         _check_correction_owner(directory, correction_owner)
@@ -392,7 +392,7 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     _validate_generation(task)
     _check_schema(task['brief']['output_schema'], answer)
     owner = identity.get('config',{}).get('retrieval_review_owner') or {}
-    if check_plan_content(answer, incremental_stop=owner.get('mode')=='incremental_v4'):
+    if check_plan_content(answer, incremental_stop=owner.get('mode')=='incremental_scout'):
         from wqb.scout_rounds import verify_round_owner
         verify_round_owner(Path(identity['task_directory']),owner,identity)
         return (dict(valid=True,validated_kind='scout_stop',authority='offline_only',diagnostics=[]) if draft
@@ -405,6 +405,8 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
                 or nodes[0]['design_index'] != 0 or nodes[0]['fallback'] or nodes[0]['reverse']
                 or any(nodes[0]['targets'].values())):
             raise ValueError('design only the current Scout fork; no future targets, fallback or reverse')
+        if not answer['designs'][0]['hypothesis'].strip():
+            raise ValueError('current Scout fork requires an explicit hypothesis')
     from wqb.expression_planning import expression_mode, selected_fields
     generic=expression_mode(identity['config'])
     if generic:
@@ -460,13 +462,10 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
             raise ValueError('review requires one root pair with unchanged settings')
         ids = set(tree['nodes'][0]['expected_simulation_identities'].values())
         from wqb.cli import run_root_expression_hashes
-        if review.get('mode') == 'incremental_v4':
-            from wqb.scout_rounds import validate_parent_plan
-            reusable_baseline = validate_parent_plan(task, tree, tree_resources)
-            if (ids - {reusable_baseline}) & run_root_expression_hashes(Path(review['runs_root'])):
-                raise ValueError('incremental Scout treatment already measured or possible account duplicate')
-        elif len(ids) != 2 or ids & run_root_expression_hashes(Path(review['runs_root'])):
-            raise ValueError('review requires two novel identities')
+        from wqb.scout_rounds import validate_parent_plan
+        reusable_baseline = validate_parent_plan(task, tree, tree_resources)
+        if (ids - {reusable_baseline}) & run_root_expression_hashes(Path(review['runs_root'])):
+            raise ValueError('incremental Scout treatment already measured or possible account duplicate')
     _check_shared_roots(task, tree, reusable_baseline=reusable_baseline)
     if draft:
         return dict(valid=True, validated_kind='tree', expressions=[], annotation_context=base_annotation,

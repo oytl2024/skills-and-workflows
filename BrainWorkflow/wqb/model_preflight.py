@@ -42,7 +42,7 @@ def _owner(source):
     if (not isinstance(payload, dict) or payload.get('checkpoint_type') != 'retrieval_research_plan'
             or payload.get('checkpoint_id') != source.parent.parent.name
             or payload.get('evidence_paths') != [TASK_PATH]
-            or (task['identity']['config'].get('retrieval_review_owner') or {}).get('mode') != 'incremental_v4'):
+            or (task['identity']['config'].get('retrieval_review_owner') or {}).get('mode') != 'incremental_scout'):
         raise ValueError('preflight source is not incremental Scout')
     return source, raw, task
 

@@ -334,7 +334,7 @@ class RepairRuntimeExecutor:
         client = cli.build_client({**self.config, 'max_retries': 0, 'request_timeout_seconds': 20})
         from wqb.research_group import group_for_run
         group = group_for_run(Path(root))
-        adaptive = bool(group and group.get('scout_review_version') == 4)
+        adaptive = bool(group and group.get('scout_fork_limit') is not None)
         if adaptive:
             # A later measured arm must satisfy the same identity/window contract
             # as Scout. Never rely on the inherited parent period alone.
