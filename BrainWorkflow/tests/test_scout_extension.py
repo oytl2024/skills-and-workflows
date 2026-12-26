@@ -156,7 +156,13 @@ class ScoutExtensionTests(unittest.TestCase):
         self.assertTrue(loaded.get('pause_after_seal'), loaded)
         self.assertNotIn('scout_review_version', loaded)
         self.assertNotIn('scout_launch_version', loaded)
-        self.assertNotIn('scout_launch', loaded)  # no implicit real execution authority
+        # The user's ordinary live_api permission is the launch intent;
+        # preparation still pauses for the explicit second application Start.
+        self.assertIs(loaded['scout_launch'],True)
+        (host.paths.workflow_root/'configs/workflow_local.json').write_text(
+            json.dumps(dict(config,live_api_enabled=False,scout_launch=True)))
+        preview=load_start_config(host.paths)
+        self.assertNotIn('scout_launch',preview)
 
     def test_old_unbounded_live_group_cannot_reenter_submission_gate(self):
         from tempfile import TemporaryDirectory

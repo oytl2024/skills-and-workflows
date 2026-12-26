@@ -128,6 +128,15 @@ def load_start_config(paths) -> dict:
         raise ValueError('Preregistered field and hypothesis contract requires incremental live Scout')
     if 'scout_launch' in clean and (not modern or clean['scout_launch'] is not True):
         raise ValueError('Scout launch requires explicit true and an independent prepared Start')
+    if modern:
+        # The ordinary user's saved live-API permission supplies the first
+        # Start's frozen launch intent. There is no separate hidden switch.
+        # The second application Start still must explicitly acknowledge the
+        # prepared group; previously sealed previews cannot be upgraded.
+        if clean.get('live_api_enabled') is True:
+            clean['scout_launch']=True
+        else:
+            clean.pop('scout_launch',None)
     correction = clean['research_policy'].get('platform_correction_model_attempts', 0)
     if type(correction) is not int or correction not in (0, 1):
         raise ValueError('platform_correction_model_attempts must be integer 0 or 1')

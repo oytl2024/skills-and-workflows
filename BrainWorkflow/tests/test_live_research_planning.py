@@ -347,7 +347,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.addCleanup(host.doCleanups)
         config = dict(host.config, independent_tasks_version=1,
             pause_after_seal=True, task_simulation_cap=cap, parallel_workflows=lanes, plan_depth=depth,
-            initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=True)
+            initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=launch)
         if token_budget is not None:
             config['planning_token_budget']=token_budget
         if required_case:
@@ -360,8 +360,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             config.update(planning_hypothesis=value['hypothesis'],planning_required_fields=dict(
                 baseline=[['d','signal']],treatment=[['d','signal']]),
                 planning_contrast={key:value[key] for key in ('baseline','treatment','repair_recipe')})
-        if launch:
-            config['scout_launch'] = True
+        # Ordinary saved live_api permission, no hidden Scout launch override.
         config['research_policy'] = dict(preplanned_tree_version=1, execution_package_version=1,
             retrieval_design_version=1, direct_knowledge_version=1, live_mcp_version=1)
         (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config), encoding='utf8')
@@ -470,7 +469,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertNotIn('scout_launch',group)
             # Editing defaults after preparation cannot upgrade the old preview.
             (host.paths.workflow_root/'configs/workflow_local.json').write_text(
-                json.dumps(dict(config,scout_launch=True)),encoding='utf8')
+                json.dumps(dict(config,live_api_enabled=True)),encoding='utf8')
             self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
             self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
             self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
@@ -552,7 +551,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         # configuration passed through this original prepared dispatch.
         defaults=host.paths.workflow_root/'configs/workflow_local.json'
         updated=json.loads(defaults.read_text())
-        updated.pop('scout_launch',None)
+        updated['plan_depth']=depth+1
         defaults.write_text(json.dumps(updated),encoding='utf8')
         real=driver.start_group_workers
         def launch(*args,**kwargs):

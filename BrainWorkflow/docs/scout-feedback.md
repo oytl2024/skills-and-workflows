@@ -11,8 +11,9 @@ upgrading an old execution record; do not replay its unknown requests.
    and lanes. Each lane starts with exactly one hypothesis and one paired
    contrast. The compiler rejects future targets, fallback or reverse nodes.
 2. Seal the first pair; the sealed configuration is immutable. The first Start
-   prepares only. With explicit `scout_launch: true` and existing live API
-   authorization, a second Start acknowledges actual worker dispatch. No launch
+   prepares only. The saved ordinary `live_api_enabled: true` setting freezes
+   the launch intent (`scout_launch: true` is internal evidence, not another
+   setting the user must supply). A second Start acknowledges actual worker dispatch. No launch
    grant is inferred from old config keys, a prepared group or an unknown POST.
    The execution fence also requires `scout_launch: true` in both the original
    frozen Start and its group; an apparent dispatch acknowledgement cannot turn
@@ -106,9 +107,11 @@ It derives its initial plan depth and width as 1, and the total fork limit from
 `plan_depth`. It uses the explicit `task_simulation_cap`, or the already
 configured `max_simulation_budget` if no task cap is supplied; no new budget is
 invented. It always pauses after sealing, even if the old setting requested
-immediate start. Configure `scout_launch: true` only when actual execution is
-authorized; otherwise preview stays paused. The explicit launch grant must be
-present in the original Start and the second Start must be acknowledged.
+immediate start. A new Start with the saved ordinary live API setting enabled
+freezes the launch grant automatically; no extra hidden switch is required.
+With live API disabled the preview stays paused. Sealed old previews cannot
+be upgraded by changing defaults. The grant must be present in the original
+Start and the second Start must be acknowledged.
 
 Local testing is limited to code validation and fictional interface fixtures;
 actual strategy backtests occur only on WorldQuant BRAIN's server. No synthetic
