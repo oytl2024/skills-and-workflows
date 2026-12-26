@@ -312,6 +312,27 @@ class LiveResearchPlanningTests(unittest.TestCase):
             spawn.assert_not_called()
             self.assertEqual(read_group(Path(group['group_dir']))['desired_state'], 'paused')
 
+    def _application_button(self, host, command_id, *, task_id=None, option_id=None):
+        """Exactly the application's Start command protocol, including durable replay receipt."""
+        from types import SimpleNamespace
+        from wqb.console_api import project_application, submit_command
+        from wqb.console_server import _run_application_command
+        state={'option_cards':[host.case.option]}
+        server=SimpleNamespace()
+        snapshot=project_application(host.paths,state,'fictional-server',1,task_id)
+        command=dict(action='start',command_id=command_id,
+            expected_revision=snapshot['request_revision'],group_id=snapshot['group']['group_id'])
+        if task_id:
+            command['task_id']=task_id
+        if option_id:
+            command['selected_option_id']=option_id
+        def post():
+            return submit_command(host.paths,command,state_reader=lambda:state,
+                action_runner=lambda request,observed:_run_application_command(server,host.paths,request,observed))
+        response=post()
+        self.assertEqual(post(),response)
+        return response
+
     def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, required_case=None, deterministic=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
@@ -407,9 +428,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
               patch('wqb.initial_model_worker.create_initial_model_runner',side_effect=AssertionError('legacy model')),
               patch('wqb.research_group_driver.start_group_workers',side_effect=AssertionError('preview worker launch')) as launcher,
               patch.object(console_server,'_record_async_console_job_context')):
-            accepted=start_task(host.paths,dict(action='start',command_id='incremental-preview',
-                selected_option_id=host.case.option['option_id']))
-            self.assertEqual(accepted['status'],'accepted')
+            accepted=self._application_button(host,'incremental-preview',
+                option_id=host.case.option['option_id'])
+            self.assertEqual(accepted['status'],'accepted',accepted)
+            self.assertEqual(len(jobs),1)
             scoped,form,job,request=jobs[0]
             result=console_start.execute_start(scoped,form,request['request_id'])
             if expect_preparation_block:
@@ -537,9 +559,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
             return real(*args,**kwargs,spawn_runner=spawn)
         with (patch.object(driver,'start_group_workers',side_effect=launch),
               patch('wqb.research_task_console.watch_task')):
-            result=start_task(host.paths,dict(action='start',task_id=task['task_id']))
+            result=self._application_button(host,'incremental-second-start',task_id=task['task_id'])
             self.assertEqual(result['status'],'accepted',result)
-            self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
+            self.assertEqual(self._application_button(host,'incremental-new-duplicate',task_id=task['task_id'])['status'],'refused')
         self.assertEqual(spawn.call_count,lanes)
         current=read_group(path)
         receipt=console_start.read_start_request(scoped.runs_root)

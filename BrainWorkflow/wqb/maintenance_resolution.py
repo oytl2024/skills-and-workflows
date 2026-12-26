@@ -16,7 +16,9 @@ from wqb.runtime_control import _read, _write, read_runtime_control, update_runt
 from wqb.source_run_lock import acquire_source_run_lock, release_source_run_lock
 
 
-VERIFICATION_TIMEOUT_SECONDS = 600
+# Full discovery is now thousands of offline tests, including real-driver
+# integration fixtures. Preserve a finite bound without a ten-minute cut-off.
+VERIFICATION_TIMEOUT_SECONDS = 5400
 MAX_CONFIRMATION_LENGTH = 256
 
 
@@ -131,8 +133,24 @@ def verify_and_resolve(run_dir: Path, case_id: str, approval_id: str) -> dict:
         command = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"]
         environment = {key: value for key, value in os.environ.items()
                        if not any(word in key.upper() for word in ("PASSWORD", "SECRET", "TOKEN", "API_KEY", "WQB_"))}
-        completed = subprocess.run(command, cwd=project, env=environment, capture_output=True,
-                                   text=True, timeout=VERIFICATION_TIMEOUT_SECONDS, check=False, shell=False)
+        evidence.update(command=command, timeout_seconds=VERIFICATION_TIMEOUT_SECONDS,
+                        code_digest=before, tests_run=None)
+        try:
+            completed = subprocess.run(command, cwd=project, env=environment, capture_output=True,
+                                       text=True, timeout=VERIFICATION_TIMEOUT_SECONDS, check=False, shell=False)
+        except subprocess.TimeoutExpired as error:
+            # A killed runner cannot certify any final suite count. Keep only
+            # bounded test-name diagnostics, not raw potentially private output.
+            fragments = []
+            for value in (error.stdout, error.stderr):
+                if isinstance(value, bytes):
+                    value = value.decode('utf-8', errors='replace')
+                if isinstance(value, str):
+                    fragments.append(value)
+            partial = '\n'.join(fragments)
+            evidence.update(finished_at=utc_now(), test_result_complete=False,
+                test_failures=[name[:200] for name in re.findall(r'^(?:FAIL|ERROR): ([^\n]+)', partial, re.MULTILINE)[:20]])
+            raise
         output = (completed.stdout or "") + "\n" + (completed.stderr or "")
         counts = re.findall(r"^Ran (\d+) tests? in ", output, re.MULTILINE)
         test_count = int(counts[-1]) if counts else 0

@@ -83,6 +83,23 @@ class MaintenanceResolutionTests(unittest.TestCase):
         receipt = json.loads((self.run / "runtime" / "maintenance_verification" / (self.case["case_id"] + ".json")).read_text())
         self.assertEqual(receipt["status"], "failed")
 
+    def test_large_full_suite_timeout_keeps_command_and_partial_failure_evidence(self):
+        approved=approve_repair(self.run,self.case['case_id'],'human-confirmation')
+        failure=subprocess.TimeoutExpired('tests',5400,output=b'partial',
+            stderr=b'FAIL: test_fictional (test_fixture.Case)\n')
+        with patch('wqb.maintenance_resolution.subprocess.run',side_effect=failure) as execute:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                verify_and_resolve(self.run,self.case['case_id'],approved['repair_approval']['approval_id'])
+        self.assertEqual(execute.call_args.kwargs['timeout'],5400)
+        self.assertEqual(execute.call_args.args[0][-5:],['unittest','discover','-s','tests','-q'])
+        receipt=json.loads((self.run/'runtime'/'maintenance_verification'/(self.case['case_id']+'.json')).read_text())
+        self.assertEqual(receipt['status'],'failed')
+        self.assertEqual(receipt['command'],execute.call_args.args[0])
+        self.assertEqual(receipt['timeout_seconds'],5400)
+        self.assertIsNone(receipt['tests_run'])
+        self.assertEqual(receipt['test_failures'],['test_fictional (test_fixture.Case)'])
+        self.assertEqual(read_current_recovery_case(self.run)['status'],'maintenance_approved')
+
     def test_approval_cannot_replace_another_active_blocker(self):
         update_runtime_status(self.run, recovery_case={"case_id": "b" * 24, "status": "awaiting_maintenance_confirmation"})
         with self.assertRaises(ValueError):
