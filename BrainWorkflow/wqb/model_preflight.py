@@ -12,7 +12,8 @@ from wqb.research_tasks import _safe
 REASONS = frozenset({'parent_binding_invalid', 'parent_binding_conflict',
     'parent_type_or_scope_changed', 'parent_observation_conflict',
     'parent_lookup_filter_limit', 'parent_resource_missing',
-    'parent_lookup_budget', 'parent_lookup_failed'})
+    'parent_lookup_budget', 'parent_lookup_failed','required_field_budget','required_field_missing',
+    'required_field_type_or_scope','required_field_conflict','required_field_lookup_failed','required_operator_context_missing'})
 
 
 class ParentResourcePreflight(ValueError):
@@ -39,12 +40,24 @@ def _owner(source):
     raw = source.read_bytes()
     payload = json.loads(raw)
     task = read_design_task(source.parents[5])
+    config=task['identity']['config']
+    late=(config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
+    initial=bool(config.get('scout_fork_limit') and config.get('retrieval_owner') and config.get('planning_required_fields'))
     if (not isinstance(payload, dict) or payload.get('checkpoint_type') != 'retrieval_research_plan'
             or payload.get('checkpoint_id') != source.parent.parent.name
             or payload.get('evidence_paths') != [TASK_PATH]
-            or (task['identity']['config'].get('retrieval_review_owner') or {}).get('mode') != 'incremental_scout'):
+            or not (late or initial)):
         raise ValueError('preflight source is not incremental Scout')
     return source, raw, task
+
+
+def _reason_matches(task,reason):
+    if reason not in REASONS:
+        return False
+    config=task['identity']['config']
+    if reason.startswith('required_'):
+        return bool(config.get('planning_required_fields') and not config.get('retrieval_review_owner'))
+    return (config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
 
 
 def record_preflight(source, output, source_bytes, task, error):
@@ -54,7 +67,7 @@ def record_preflight(source, output, source_bytes, task, error):
     from wqb.retrieval_research_planning import authenticated_design_task
     source, raw, current = _owner(source)
     if (raw != source_bytes or task != current or current != authenticated_design_task(source.parents[5])
-            or _safe(output) != source.parent / 'output.json' or error.code not in REASONS
+            or _safe(output) != source.parent / 'output.json' or not _reason_matches(current,error.code)
             or not _checkpoint_matches(source, 'running')):
         raise ValueError('preflight owner changed')
     guard = _safe(source.parent / 'model_usage')
@@ -103,7 +116,7 @@ def verified_preflight(source, *, terminal=True):
                 or receipt['checkpoint_type'] != 'retrieval_research_plan'
                 or receipt['input_sha256'] != _sha(raw) or receipt['task_input_sha256'] != task['input_sha256']
                 or receipt['attempts'] != [] or receipt['outcome'] != 'not_dispatched'
-                or receipt['preflight_reason'] not in REASONS
+                or not _reason_matches(task,receipt['preflight_reason'])
                 or not isinstance(receipt['diagnostic'], str) or not 1 <= len(receipt['diagnostic']) <= 400
                 or not _checkpoint_matches(source, 'failed' if terminal else 'running',
                                            _sha(encoded) if terminal else None)):

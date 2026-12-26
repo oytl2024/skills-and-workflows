@@ -145,7 +145,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             spawn.assert_not_called()
             self.assertEqual(read_group(Path(group['group_dir']))['desired_state'], 'paused')
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, required_case=None):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -162,6 +162,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
             initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=True)
         if token_budget is not None:
             config['planning_token_budget']=token_budget
+        if required_case:
+            config['planning_field_focus']=['new','novel']
+            config['planning_required_fields']=dict(baseline=[['d','signal']],
+                treatment=[['d','signal'],['new','missing' if required_case=='missing' else 'novel']])
+            config['retrieval_max_queries']=4 if required_case=='no_lookups' else 5
         if launch:
             config['scout_launch'] = True
         config['research_policy'] = dict(preplanned_tree_version=1, execution_package_version=1,
@@ -173,9 +178,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
         client = Mock()
         def resources(path):
             if path.startswith('/data-fields?'):
-                return _fictional_field_page(path,parent_case,lanes)
+                return _fictional_field_page(path,parent_case or ('hidden' if required_case else None),lanes)
             if path=='/operators':
-                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]
+                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)')]+([dict(name='add',definition='add(x,y)')] if required_case else [])
             self.fail('unexpected fictional resource '+path)
         client.get_json.side_effect=resources
         models, jobs = [], []
@@ -201,6 +206,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertNotIn('tree',actual_schema['properties'])
             from copy import deepcopy
             planned=deepcopy(answer)
+            if required_case:
+                facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
+                self.assertEqual(facts['required_fields_by_arm'],config['planning_required_fields'])
+                self.assertEqual([row[:2] for row in facts['fields']],[['d','signal'],['new','novel']])
+                if required_case=='no_lookups':
+                    self.assertEqual(facts['remaining_model_lookups'],0)
+                    self.assertIn('mcp_servers.brain_research.enabled=false',argv)
+                    self.assertIn('mcp_servers.brain_research.required=false',argv)
+                if required_case in ('valid','no_lookups'):
+                    from tests.test_expression_tools import call,field,literal
+                    planned['designs'][0]['treatment']=call('rank',call('add',call('ts_delta',field('signal','d'),literal(22)),field('novel','new')))
             if index==1:
                 from tests.test_expression_tools import call,field,literal
                 planned['designs'][0]['baseline']=call('rank',field('other','e'))
@@ -227,12 +243,19 @@ class LiveResearchPlanningTests(unittest.TestCase):
             result=console_start.execute_start(scoped,form,request['request_id'])
             if expect_preparation_block:
                 self.assertFalse(result['passed'],result)
-                self.assertEqual(len(models),1)
+                self.assertEqual(len(models),0 if required_case=='missing' else 1)
                 launcher.assert_not_called()
+                if required_case=='missing':
+                    from wqb.model_preflight import verified_preflight
+                    source,=scoped.runs_root.glob('start_preflight/preplanned/*/retrieval/lane-0/stages/ai/ai_checkpoint_runs/*/*/input.json')
+                    self.assertEqual(verified_preflight(source)['reason'],'required_field_missing')
                 return
             self.assertTrue(result['passed'],result)
             Path(job.stdout_path).write_text(json.dumps(result),encoding='utf8')
             completed=finish_job(job,'completed',exit_code=0)
+            from wqb.research_task_console import refresh_task
+            # Reader may win the race between worker completion and callback.
+            self.assertEqual(refresh_task(host.paths,accepted['task_id'])['status'],'prepared')
             console_server._complete_start_job(scoped,completed)
             console_server._complete_start_job(scoped,completed)
             task=read_task(host.paths.runs_root,accepted['task_id'])
@@ -267,6 +290,18 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_incremental_independent_console_start_prepares_but_cannot_launch_preview(self):
         self._incremental_console_prepare()
+
+    def test_two_preregistered_fields_preloaded_and_seal_valid(self):
+        self._incremental_console_prepare(launch=True,required_case='valid')
+
+    def test_zero_remaining_lookup_disables_only_per_process_brain_server(self):
+        self._incremental_console_prepare(launch=True,required_case='no_lookups')
+
+    def test_preregistered_treatment_missing_required_field_refuses_seal(self):
+        self._incremental_console_prepare(launch=True,required_case='wrong',expect_preparation_block=True)
+
+    def test_missing_scoped_required_field_never_invokes_model(self):
+        self._incremental_console_prepare(launch=True,required_case='missing',expect_preparation_block=True)
 
     def test_incremental_launch_opt_in_is_frozen_in_new_independent_start(self):
         self._incremental_console_prepare(launch=True)

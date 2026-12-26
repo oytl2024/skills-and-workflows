@@ -164,6 +164,9 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
     totals = _planning_tokens(bound)
     totals.setdefault('confirmed_no_dispatch', 0)
     totals.setdefault('no_dispatch_reasons', {})
+    if totals['measured_subtotal'] is not None:
+        measured=totals['measured_subtotal']
+        totals['measured_uncached_input_plus_output_tokens']=(measured['input_tokens']-measured['cached_input_tokens']+measured['output_tokens'])
     parents = {source.parent for source in inputs}
     return dict(**totals, checkpoint_attempt_directories=len(inputs),
                 missing_or_unbound_checkpoint_receipts=missing,

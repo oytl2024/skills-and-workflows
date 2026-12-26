@@ -528,7 +528,13 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
     if retrieval:
         from wqb.research_mcp import codex_config
         overrides = []
-        for key, value in codex_config(run).items():
+        settings=codex_config(run)
+        # The worker-owned local broker is still available for final validation.
+        # An explicitly preregistered task with no remaining model lookups does
+        # not advertise its BRAIN MCP server to the CLI model.
+        if scout_wire and json.loads(compact_data).get('remaining_model_lookups')==0:
+            settings=dict(settings,enabled=False,required=False)
+        for key, value in settings.items():
             overrides.extend(['-c', 'mcp_servers.brain_research.' + key + '=' + json.dumps(value)])
         argv[2:2] = overrides
     usage_binding = dict(input_sha256=hashlib.sha256(source_bytes).hexdigest(),
@@ -553,7 +559,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             try:
                 if scout_wire:
                     from wqb.compact_tree import normalize_scout_wire
-                    normalized = normalize_scout_wire(retrieval_task['brief']['output_schema'],proposed,compact_fields,
+                    normalized = normalize_scout_wire(retrieval_task['brief']['output_schema'],proposed,
                         incremental=(retrieval_config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout')
                 else:
                     normalized = normalize_worker_answer(retrieval_task['brief']['output_schema'], proposed)

@@ -22,6 +22,8 @@ def seal_review(run, claim, config, directory, owner, objective, verify_source):
         bounded[key] = settings[wire]
     bounded['scout_fork_limit'] = claim['fork_limit']
     bounded.update({key: claim['scope'][key] for key in ('instrument_type','region','delay','universe')})
+    bounded.pop('planning_hypothesis', None)
+    bounded.pop('planning_required_fields', None)  # previous measured parent, not a rejected initial contrast, governs extension
     bounded.pop('retrieval_owner', None)
     bounded.pop('retrieval_correction_owner', None)
     def check():

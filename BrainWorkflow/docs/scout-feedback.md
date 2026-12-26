@@ -107,3 +107,32 @@ unchanged. This cuts the strict output schema from 3,810 to 1,358 serialized
 UTF-8 bytes in the standard expression contract. The provider's actual billed
 input tokens include other context; byte savings do not prove proportional
 token savings.
+
+For a preregistered economic contrast, `planning_required_fields` may specify
+exact per-arm pairs, for example
+`{"baseline":[["dataset","signal"]],"treatment":[["dataset","signal"],["dataset","condition"]]}`.
+These are prerequisites, not a whitelist. Both scoped metadata cards must
+be independently retrieved before a model call (and bounded by the existing
+tool quota); a missing/ambiguous/changed resource records a pre-dispatch
+block. The model uses exact dataset/field pairs, never numeric aliases.
+The final validator checks per-arm AST membership before retrieving or
+compiling the design; this does not prove economic direction or that a field
+was used meaningfully. The initial requirements do not constrain a new
+feedback hypothesis: the measured parent and structural-extension guard do.
+For explicitly required fields, the program preloads the operator catalog
+within the existing query budget, leaving mandatory final-validation capacity
+and announcing remaining model-visible lookups. More catalog entries remain
+available within the configured quota. This avoids costly LLM tool turns
+rather than pretending local prompt bytes equal total billed tokens.
+Sealing a paused Start also writes its prepared dispatch receipt atomically,
+before a job monitor can observe completion; execution still needs the
+original explicit second Start acknowledgment.
+An optional `planning_hypothesis` (at most 1000 UTF-8 bytes) freezes the
+economically meaningful research question alongside the initial per-arm field
+requirements. Both are passed as data, never execution or tool authority.
+Feedback from actual measurements supersedes initial preregistration for
+later forks.
+If the preregistered preloads consume all non-final-validation lookup slots,
+the worker additionally disables its BRAIN MCP server for that **one** CLI
+invocation. The task-owned local broker still validates the returned answer.
+No global Codex configuration or other application settings are changed.

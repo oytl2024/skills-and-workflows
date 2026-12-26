@@ -63,6 +63,12 @@ def load_start_config(paths) -> dict:
                 any(not isinstance(v, str) or not v.strip() or len(v) > 256 for v in focus)):
             raise ValueError('planning_field_focus requires [dataset_id, field_id]')
         clean['planning_field_focus'] = list(focus)
+    if 'planning_hypothesis' in config:
+        from wqb.scout_field_contract import preregistered_hypothesis
+        clean['planning_hypothesis']=preregistered_hypothesis(config)
+    if 'planning_required_fields' in config:
+        from wqb.scout_field_contract import required_fields
+        clean['planning_required_fields']=required_fields(config)
     policy = config.get('research_policy', {})
     if not isinstance(policy, dict):
         raise ValueError('research_policy must be an object')
@@ -114,6 +120,8 @@ def load_start_config(paths) -> dict:
             clean['research_policy'].get('parallel_workflows', 2)))
         clean['pause_after_seal'] = True
         clean['incremental_scout'] = True
+    if ('planning_required_fields' in clean or 'planning_hypothesis' in clean) and not modern:
+        raise ValueError('Preregistered field and hypothesis contract requires incremental live Scout')
     if 'scout_launch' in clean and (not modern or clean['scout_launch'] is not True):
         raise ValueError('Scout launch requires explicit true and an independent prepared Start')
     correction = clean['research_policy'].get('platform_correction_model_attempts', 0)
@@ -843,6 +851,13 @@ def _execute_preplanned_start(paths, original: dict) -> dict:
             if extra:
                 row = {**row, 'multiplier_preparation': {
                     **row.get('multiplier_preparation', {}), 'stage': 'ready', 'status': 'completed'}}
+            # Publish the original paused group receipt atomically with the
+            # seal, before the worker can exit and the monitor can observe it.
+            if row['preplanned_config'].get('pause_after_seal') is True:
+                current=read_group(Path(group['group_dir']))
+                if current['desired_state']!='paused' or current['request_revision']!=row['group_request_revision']:
+                    raise ValueError('prepared group authority changed before seal')
+                row=dict(row,group_dispatch=dict(status='prepared',expected_revision=row['group_request_revision']))
             return _write_request(paths.runs_root, {**row, 'status': 'completed', 'passed': True,
                 'warnings': result.get('warnings', []), 'prepared_lanes': result.get('prepared_lanes')})
     except Exception as error:

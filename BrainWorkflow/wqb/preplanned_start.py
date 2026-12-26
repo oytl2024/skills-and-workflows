@@ -561,6 +561,8 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
         if (authority.get('enable_live_api') is True and not incremental
                 and (config.get('independent_tasks_version') == 1 or task_for_root(Path(paths.run_root)))):
             raise ValueError('Independent live research requires incremental Scout')
+        if ('planning_required_fields' in config or 'planning_hypothesis' in config) and not incremental:
+            raise ValueError('Preregistered field and hypothesis contract requires incremental live Scout')
         if live_mode(config) and not incremental:
             raise ValueError('live Scout requires retrieval and expression planning')
         if 'scout_fork_limit' in config:
@@ -613,6 +615,11 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
             from wqb.scout_token_budget import token_limit
             planning_budget = token_limit(config, policy['parallel_workflows'])
             identity['planning_token_budget'] = planning_budget
+            from wqb.scout_field_contract import required_fields, preregistered_hypothesis
+            if 'planning_hypothesis' in config:
+                identity['planning_hypothesis']=preregistered_hypothesis(config)
+            if 'planning_required_fields' in config:
+                identity['planning_required_fields']=required_fields(config)
             identity['scout_fork_limit'] = fork_limit
             if launch is not None:
                 identity['scout_launch'] = launch

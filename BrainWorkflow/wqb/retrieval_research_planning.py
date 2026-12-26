@@ -28,7 +28,7 @@ LIVE_RESPONSES_PATH = 'runtime/retrieval_research_planning/resources.json'
 CONTRACT_SECTIONS = ('overview', 'composition_contract', 'tool_contracts', 'output_schema')
 LOCK_SECONDS = 5.0
 LOCK_POLL_SECONDS = 0.05
-CONFIG_KEYS = ('planning_field_focus', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
+CONFIG_KEYS = ('planning_field_focus', 'planning_required_fields', 'planning_hypothesis', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'language',
     'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',
@@ -407,6 +407,8 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
             raise ValueError('design only the current Scout fork; no future targets, fallback or reverse')
         if not answer['designs'][0]['hypothesis'].strip():
             raise ValueError('current Scout fork requires an explicit hypothesis')
+        from wqb.scout_field_contract import required_fields, verify_required_fields
+        verify_required_fields(required_fields(identity['config']),answer['designs'][0])
     from wqb.expression_planning import expression_mode, selected_fields
     generic=expression_mode(identity['config'])
     if generic:
