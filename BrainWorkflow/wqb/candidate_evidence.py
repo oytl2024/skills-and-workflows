@@ -42,18 +42,53 @@ def _identity(alpha_id: str, detail: dict) -> dict | None:
     return identity
 
 
+def _raw_checks(payload):
+    metrics=payload.get('is') if isinstance(payload,dict) else None
+    checks=metrics.get('checks') if isinstance(metrics,dict) else None
+    return checks if isinstance(checks,list) else []
+
+
+def _check_severity(item):
+    # Unknown/failed results are never more permissive than PENDING.
+    return {'PASS':0,'WARNING':1,'PENDING':2}.get(item['result'].upper(),3)
+
+
+def _theme_occurrences(payload):
+    return [item for item in _raw_checks(payload) if isinstance(item,dict) and item.get('name')=='MATCHES_THEMES']
+
+
 def _checks(payload: dict) -> list | None:
-    """Input: dict platform payload. Output: list[dict] or None; reject absent or malformed checks."""
-    metrics = payload.get("is") if isinstance(payload, dict) else None
-    checks = metrics.get("checks") if isinstance(metrics, dict) else None
-    if not isinstance(checks, list) or not checks:
+    """Validate checks, projecting only established multi-theme records conservatively.
+
+    A recurring theme name describes different platform theme observations,
+    not a duplicate of a core threshold. All other repeated names are ambiguous.
+    Raw payloads remain unmodified.
+    """
+    checks = _raw_checks(payload)
+    if not checks or any(not isinstance(item,dict) or not isinstance(item.get('name'),str) or not item['name'].strip()
+            or not isinstance(item.get('result'),str) or not item['result'].strip() for item in checks):
         return None
-    if any(not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip()
-           or not isinstance(item.get("result"), str) or not item["result"].strip() for item in checks):
-        return None
-    if len({item["name"] for item in checks}) != len(checks):
-        return None
-    return checks
+    unique={}
+    for item in checks:
+        name=item['name']
+        if name in unique and name!='MATCHES_THEMES':
+            return None
+        if name not in unique or _check_severity(item)>_check_severity(unique[name]):
+            unique[name]=item
+    return list(unique.values())
+
+
+def merge_checks(detail, response, baseline, full):
+    """Merge observed checks without clearing an unresolved repeated theme by name alone."""
+    merged={item['name']:item for item in baseline}
+    merged.update({item['name']:item for item in full})
+    themes=_theme_occurrences(detail)+_theme_occurrences(response)
+    if len(_theme_occurrences(detail))>1 or len(_theme_occurrences(response))>1:
+        # No verified per-theme identity links an individual result across
+        # payloads. A fresh later detail may prove all of them resolved;
+        # one partial response cannot erase the earlier pending/fail.
+        merged['MATCHES_THEMES']=max(themes,key=_check_severity)
+    return merged
 
 
 def check_identity_matches(alpha_id: str, detail: dict, response: dict) -> bool:
@@ -85,8 +120,7 @@ def _verified_payload(alpha_id: str, detail: dict, response: dict) -> tuple[dict
     correlations = {item["name"] for item in full if item["result"].upper() == "PASS"}
     if not REQUIRED_CORRELATION_CHECKS.issubset(correlations):
         return None
-    merged = {item["name"]: item for item in baseline}
-    merged.update({item["name"]: item for item in full})
+    merged = merge_checks(detail,response,baseline,full)
     if any(item["result"].upper() not in {"PASS", "WARNING"} for item in merged.values()):
         return None
     return {"is": {"checks": list(merged.values())}}, detail["is"]

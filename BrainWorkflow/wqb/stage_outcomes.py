@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from wqb.benchmark import benchmark_alpha_record
-from wqb.checker import SUBMISSION_ONLY_CHECKS
+from wqb.checker import SUBMISSION_ONLY_CHECKS, research_failed_view
 
 
 DEFERRED_RESEARCH_CHECKS = SUBMISSION_ONLY_CHECKS
@@ -15,8 +15,9 @@ REQUIRED_RESEARCH_METRICS = ("sharpe", "fitness", "returns", "turnover")
 
 def research_benchmark_label(row: dict[str, Any], root: Path) -> str:
     """Input: checked row dict and run Path. Output: label str. Separate research triage from final check eligibility."""
+    research_failed=research_failed_view(row)
     if not row["pending"]:
-        return benchmark_alpha_record(row, run_dir=root, consumer="triage").label
+        return benchmark_alpha_record({**row,"failed":research_failed}, run_dir=root, consumer="triage").label
     metrics = row.get("metrics", {})
     names = []
     for item in row["pending"]:
@@ -26,7 +27,7 @@ def research_benchmark_label(row: dict[str, Any], root: Path) -> str:
         if isinstance(item, dict) and item.get("result", "PENDING") != "PENDING":
             return "pending_review"
         names.append(name)
-    if not row["failed"] or not names:
+    if not research_failed or not names:
         return "pending_review"
     try:
         if not all(type(metrics[key]) in (int, float) and math.isfinite(metrics[key])
@@ -35,7 +36,7 @@ def research_benchmark_label(row: dict[str, Any], root: Path) -> str:
     except (KeyError, TypeError):
         return "pending_review"
     # Only the assessment view defers correlations; persisted checks and candidate gates stay unchanged.
-    assessment = {**row, "pending": [], "hard_pass": False}
+    assessment = {**row, "pending": [], "hard_pass": False,"failed":research_failed}
     return benchmark_alpha_record(assessment, run_dir=root, consumer="triage").label
 
 

@@ -391,7 +391,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, deterministic=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, deterministic=False,theme_case=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -426,6 +426,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=.3,fitness=.2,turnover=.2,returns=.02),
                 cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=.4,fitness=.3,turnover=.2,returns=.03)})
+        if theme_case:
+            baseline,treatment,name,dataset=expected[runs[0]]
+            metrics[baseline['simulation_identity']].update(sharpe=1.15,fitness=.58,returns=.1001,turnover=.3966)
+            metrics[treatment['simulation_identity']].update(sharpe=1.10,fitness=.54,returns=.0958,turnover=.4035)
         if negative_pair:
             self.assertEqual(lanes,1)
             baseline,treatment,name,dataset=expected[runs[0]]
@@ -475,6 +479,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 if path.startswith('/alphas/') and method=='GET' and not path.endswith('/check'):
                     details=transport.details[path.split('/')[2]]
                     details['is'].update(startDate=period['start'],endDate=period['end'])
+                    if theme_case:
+                        details['is']['checks']=[
+                            dict(name='LOW_SHARPE',result='WARNING',value=details['is']['sharpe'],limit=1.58),
+                            dict(name='LOW_FITNESS',result='WARNING',value=details['is']['fitness'],limit=1.),
+                            dict(name='LOW_2Y_SHARPE',result='WARNING',value=1.46,limit=1.58),
+                            dict(name='MATCHES_THEMES',result='WARNING'),
+                            dict(name='MATCHES_THEMES',result='PENDING'),
+                            *[dict(name=name,result='PENDING') for name in ('SELF_CORRELATION','PROD_CORRELATION','POWER_POOL_CORRELATION','DATA_DIVERSITY','REGULAR_SUBMISSION')]]
                 if unknown_child and path=='/simulations' and method=='POST' and len(transport.posted)==2:
                     unknown_posts.append(kwargs['json'])
                     raise requests.Timeout('fictional lost response')
@@ -750,6 +762,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(report['model_cost_evidence']['preregistered_contrast_without_cli_model_count'],1)
             self.assertEqual(report['model_cost_evidence']['measured_attempts'],0)
             self.assertIsNone(report['model_cost_evidence']['full_workflow_tokens'])
+            if theme_case:
+                self.assertEqual(sum(path.endswith('/check') for _,path in transport.calls),2)
+                from wqb.execution_package_lifecycle import load_retired_summary
+                summary=load_retired_summary(run)
+                self.assertEqual(summary['candidate_evidence'],[])
+                for row in summary['checked_rows']:
+                    self.assertFalse(row['hard_pass'])
+                    self.assertEqual(len(row['pending']),6)
+                    self.assertNotIn('NO_CHECKS',{item['name'] if isinstance(item,dict) else item for item in row['pending']})
+                    self.assertEqual(sum(x['name']=='MATCHES_THEMES' for x in row['metrics']['checks']),2)
             return
         if token_case:
             expected_count=5 if token_case=='shared' else 3 if token_case=='late' else 2
@@ -845,6 +867,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_large_raw_metrics_do_not_stop_incremental_scout_before_next_fork(self):
         self._incremental_normal_driver(cap=4,depth=3,large_feedback=True)
+
+    def test_realistic_duplicate_theme_and_threshold_warning_pair_retires_without_check_retry(self):
+        self._incremental_normal_driver(cap=2,depth=1,deterministic=True,theme_case=True)
 
     def test_explicit_typed_preregistered_pair_drives_actual_worker_without_model(self):
         self._incremental_normal_driver(cap=2,depth=1,deterministic=True)

@@ -1,9 +1,10 @@
 import time
 from dataclasses import replace
+import math
 from typing import Any
 
 from wqb.candidate_evidence import (capture_evidence_revision, load_candidate_evidence, save_candidate_evidence,
-    check_identity_matches, _checks, REQUIRED_BASELINE_CHECKS, REQUIRED_CORRELATION_CHECKS, SUBMISSION_CHECKS)
+    check_identity_matches, _checks, merge_checks, _theme_occurrences, REQUIRED_BASELINE_CHECKS, REQUIRED_CORRELATION_CHECKS, SUBMISSION_CHECKS)
 from wqb.models import CheckItem, CheckSummary
 from wqb.measurement_window import EVIDENCE_KEY, fetch_window_evidence
 
@@ -24,6 +25,49 @@ def _window_metrics(client, alpha_id: str, metrics: dict, alpha: dict | None = N
     if alpha is None:
         alpha = client.get_json(f'/alphas/{alpha_id}')
     return {**metrics, EVIDENCE_KEY: fetch_window_evidence(client, alpha_id, alpha)}
+
+
+def reported_baseline_shortfalls(metrics):
+    """Research-only diagnostic from numeric platform WARNING threshold evidence."""
+    checks=_checks({'is':metrics}) or []
+    names=set()
+    for item in checks:
+        if (item['name'] not in ('LOW_SHARPE','LOW_FITNESS','LOW_2Y_SHARPE')
+                or item['result'].upper()!='WARNING'):
+            continue
+        value=item.get('value')
+        limit=next((item[key] for key in ('limit','threshold','cutoff') if item.get(key) is not None),None)
+        try:
+            if (type(value) in (int,float) and type(limit) in (int,float)
+                    and math.isfinite(value) and math.isfinite(limit) and value<limit):
+                names.add(item['name'])
+        except OverflowError:
+            continue
+    return names
+
+
+def research_failed_view(row):
+    """Add numeric shortfalls only to an analysis copy, never platform check evidence."""
+    items=list(row.get('failed',[]))
+    names={item.get('name') if isinstance(item,dict) else item for item in items}
+    metrics=row.get('metrics',{})
+    try:
+        complete_metrics=isinstance(metrics,dict) and all(type(metrics.get(key)) in (int,float) and math.isfinite(metrics[key])
+            for key in ('sharpe','fitness','returns','turnover'))
+    except OverflowError:
+        complete_metrics=False
+    if not row.get('hard_pass') and complete_metrics:
+        # A newer platform summary may have updated a stale detail warning.
+        raw_warnings=row.get('warnings',[])
+        confirmed=set()
+        if isinstance(raw_warnings,list):
+            for item in raw_warnings:
+                name=item if isinstance(item,str) else (item.get('name') if isinstance(item,dict)
+                    and item.get('result')=='WARNING' else None)
+                if isinstance(name,str):
+                    confirmed.add(name)
+        items.extend(sorted((reported_baseline_shortfalls(metrics) & confirmed)-names))
+    return items
 
 
 def classify_check_response(alpha_id: str, check_response: dict[str, Any], metrics: dict[str, Any]) -> CheckSummary:
@@ -119,7 +163,9 @@ def fetch_check_summary(
         merged["NO_CHECKS"] = {"name": "NO_CHECKS", "result": "PENDING"}
     else:
         latest = {item['name']: item for item in latest_checks}
-        merged.update(latest)
+        merged=merge_checks(alpha,check_response,baseline_checks,latest_checks)
+        if len(_theme_occurrences(alpha))>1 or len(_theme_occurrences(check_response))>1:
+            metrics={**metrics,'theme_check_observations':dict(detail=_theme_occurrences(alpha),check_response=_theme_occurrences(check_response))}
         for name in sorted(REQUIRED_CORRELATION_CHECKS):
             if name not in latest or latest[name]['result'].upper() == 'WARNING':
                 merged[name] = {'name': name, 'result': 'PENDING'}

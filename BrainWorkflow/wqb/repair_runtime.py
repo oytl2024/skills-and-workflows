@@ -28,10 +28,10 @@ def _iteration_key(root: Path, digest: str) -> str:
 
 def _checks_need_recovery(row: dict) -> bool:
     """Input: checked row dict. Output: bool. Keep baseline-pending or otherwise unqualified checks resumable."""
-    from wqb.checker import SUBMISSION_ONLY_CHECKS
+    from wqb.checker import SUBMISSION_ONLY_CHECKS, research_failed_view
     pending = row.get('pending', [])
     names = [item.get('name') if isinstance(item, dict) else item for item in pending]
-    return bool(names) and (not row.get('failed') or any(name not in SUBMISSION_ONLY_CHECKS for name in names))
+    return bool(names) and (not research_failed_view(row) or any(name not in SUBMISSION_ONLY_CHECKS for name in names))
 
 
 class RepairRecoveryPending(RuntimeError):

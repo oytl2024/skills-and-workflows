@@ -66,7 +66,7 @@ def _recovered_metrics(original, observed):
     """Only the checker audit and raw check list may be refreshed in this view."""
     from copy import deepcopy
     metrics=deepcopy(original['metrics'])
-    for key in ('checks','candidate_evidence'):
+    for key in ('checks','candidate_evidence','theme_check_observations'):
         metrics.pop(key,None)
         if key in observed:
             metrics[key]=deepcopy(observed[key])

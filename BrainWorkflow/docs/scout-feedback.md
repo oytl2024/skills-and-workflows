@@ -153,3 +153,17 @@ research cost/full-workflow tokens remain unknown. New feedback hypotheses
 still use the normal bounded Scout planning mechanism. A model's voluntary
 initial no-plan decision is explicit, not a syntactic success or a reason
 to replay the model.
+
+Real platform check responses can contain distinct `MATCHES_THEMES` rows
+with the same name. Preserve the raw observations and project the most
+conservative status (unknown/failure, pending, warning, pass); do not reject
+the entire check list solely for this established theme multiplicity.
+Repeated core or correlation check names remain ambiguous and fail closed.
+A partial later theme response cannot erase a pending multi-theme result
+without a new authoritative detail. Confirmed numeric WARNING values below
+reported LOW_SHARPE/LOW_FITNESS/LOW_2Y_SHARPE limits can establish a
+research-only baseline shortfall; if all pending checks are submission-only,
+do not block research retirement or repeatedly poll them for an already
+below-threshold result. Original platform status, pending checks, candidate
+proofs and strict Seed thresholds remain unchanged. The analysis view is not
+a fabricated platform FAIL or a new submission guarantee.

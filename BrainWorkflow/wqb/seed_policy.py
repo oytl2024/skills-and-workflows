@@ -7,7 +7,7 @@ from pathlib import Path
 from wqb.benchmark import benchmark_alpha_record
 from wqb.benchmark_rules import (BenchmarkRule, benchmark_rule_to_dict,
                                 default_benchmark_rules, validate_benchmark_rule_row)
-from wqb.checker import SUBMISSION_ONLY_CHECKS
+from wqb.checker import SUBMISSION_ONLY_CHECKS, research_failed_view
 from wqb.measurement_window import EVIDENCE_KEY, verified_window_period
 
 
@@ -228,7 +228,7 @@ def select_seeds(rows: list[dict], policy: dict, *, benchmark_rules: list[Benchm
             rejected.append({'identity': identity, 'reasons': reasons})
             continue
         # Correlations may be deferred for research, but persisted evidence stays unchanged.
-        assessment = {**row, 'pending': [item for item in row['pending']
+        assessment = {**row, 'failed':research_failed_view(row), 'pending': [item for item in row['pending']
                       if (item.get('name') if isinstance(item, dict) else item) not in SUBMISSION_ONLY_CHECKS]}
         benchmark = benchmark_alpha_record(assessment, benchmark_rules=rules, consumer='triage')
         entry = {'identity': identity, 'score': benchmark.score,
