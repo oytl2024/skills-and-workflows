@@ -31,7 +31,7 @@ START_CONFIG_FIELDS = (
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor',
     'request_timeout_seconds', 'max_retries', 'base_backoff_seconds', 'max_alphas_per_round',
     'max_rounds', 'runtime_max_steps', 'runtime_no_progress_limit', 'max_runtime_seconds',
-    'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'scout_launch', 'pause_after_seal',
+    'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'planning_token_budget', 'scout_launch', 'pause_after_seal',
     'retrieval_max_queries', 'retrieval_max_validations', 'retrieval_max_returned_bytes', 'expression_tool_version', 'independent_tasks_version', 'live_mcp_version',
 )
 START_POLICY_FIELDS = ('preplanned_tree_version', 'paired_scout', 'exploration_scout',
@@ -54,7 +54,7 @@ def load_start_config(paths) -> dict:
     clean = {key: config[key] for key in START_CONFIG_FIELDS if key in config}
     if any(type(value) not in (str, int, float, bool) for value in clean.values()):
         raise ValueError('Console Start settings must be scalar values')
-    for key in ('retrieval_max_queries', 'retrieval_max_validations', 'retrieval_max_returned_bytes', 'task_simulation_cap'):
+    for key in ('retrieval_max_queries', 'retrieval_max_validations', 'retrieval_max_returned_bytes', 'task_simulation_cap', 'planning_token_budget'):
         if key in clean and (type(clean[key]) is not int or clean[key] <= 0):
             raise ValueError(key + ' must be a positive integer')
     if 'planning_field_focus' in config:
@@ -109,6 +109,9 @@ def load_start_config(paths) -> dict:
             if type(cap) is not int or cap < 1:
                 raise ValueError('incremental Scout requires explicit task_simulation_cap or max_simulation_budget')
             clean['task_simulation_cap'] = cap
+        from wqb.scout_token_budget import token_limit
+        clean['planning_token_budget'] = token_limit(clean, clean.get('parallel_workflows',
+            clean['research_policy'].get('parallel_workflows', 2)))
         clean['pause_after_seal'] = True
         clean['incremental_scout'] = True
     if 'scout_launch' in clean and (not modern or clean['scout_launch'] is not True):

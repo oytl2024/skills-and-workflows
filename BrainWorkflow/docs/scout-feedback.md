@@ -57,3 +57,29 @@ present in the original Start and the second Start must be acknowledged.
 Local testing is limited to code validation and fictional interface fixtures;
 actual strategy backtests occur only on WorldQuant BRAIN's server. No synthetic
 metric, fixture token receipt or local estimate establishes live performance.
+
+## Model-cost admission
+
+Normal Start freezes a positive integer `planning_token_budget` for the entire
+research task (default 18,000 reported model tokens per requested lane). The
+total includes both cached and uncached input tokens exactly once, plus output
+tokens, including failed returned drafts. Before another initial design or
+feedback fork may invoke the model, input-bound checkpoint receipts must cover
+the previous initial lanes and attempted rounds. Unknown, detached, duplicate,
+missing or unreadable receipts stop further model admission. A task-level lock
+serializes feedback planning across lanes, but is released before executing its
+WQ simulation. Already sealed legal experiments, deterministic screening and
+Repair remain subject to their existing execution budget and authorization.
+
+This is a **post-receipt admission limit**, not a provider-enforced total token
+cap. One admitted call can overshoot before its receipt arrives; the next call
+is refused. A completed measured pair still publishes normally if further
+planning stops for `token_budget` or `token_usage_unknown`. If a multi-lane
+Start runs out of planning budget before all lanes are sealed, it stops rather
+than invents or silently launches a partial plan. Usage receipts also include
+locally serialized prompt and output-schema byte counts; these are not the full
+provider input context or token count.
+
+Do not include a concrete economic strategy as a syntax example. Field aliases,
+operator signatures and vector reduction guidance are syntax/resource facts,
+not recommendations to repeat a familiar operator or arbitrary window pair.

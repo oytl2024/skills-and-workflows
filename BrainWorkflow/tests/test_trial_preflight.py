@@ -55,15 +55,16 @@ class OfflinePreflight(unittest.TestCase):
         self.assertEqual(calls, ['get_datafields', 'get_operators'])
         return json.loads(text), aliases
 
-    def test_matrix_example_compiles_without_inventing_output_type(self):
+    def test_matrix_signature_compiles_without_prompting_specific_factor(self):
         from tests.test_expression_tools import resources, SCOPE
         from wqb.expression_tools import compile_expression
         data, aliases = self.context()
-        self.assertEqual(data['matrix_example'], ['ts_zscore', ['$', 1], 22])
+        self.assertNotIn('matrix_example',data)
+        self.assertIn('ts_zscore(x, d)',data['signatures'])
         snapshot = resources()
         snapshot.update(technical_exploration_version=1, call_shape_version=1, direct_knowledge_version=1)
         snapshot['operator_rows'].append(dict(operator='ts_zscore', raw_definition='ts_zscore(x, d)'))
-        receipt = compile_expression(_node(data['matrix_example'], aliases), snapshot, SCOPE)
+        receipt = compile_expression(_node(['ts_zscore',['$',1],22], aliases), snapshot, SCOPE)
         self.assertTrue(receipt['valid'], receipt)
         self.assertEqual(receipt['output_type'], 'UNKNOWN')
 

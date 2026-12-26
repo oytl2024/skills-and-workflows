@@ -528,7 +528,9 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
     usage_binding = dict(input_sha256=hashlib.sha256(source_bytes).hexdigest(),
                          checkpoint_type=payload['checkpoint_type'],
                          requested_model=EXPERIMENT_TREE_MODEL if planning else None,
-                         requested_reasoning=effort)
+                         requested_reasoning=effort,
+                         initial_prompt_utf8_bytes=len(prompt.encode('utf-8')),
+                         output_schema_utf8_bytes=schema_path.stat().st_size)
     if source.read_bytes() != source_bytes:
         raise ValueError('checkpoint input changed before model dispatch')
     if retrieval:

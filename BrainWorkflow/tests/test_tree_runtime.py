@@ -287,6 +287,14 @@ class TreeRuntimeTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.run = lane = self.fixture.run
         group = self.group
+        import hashlib
+        for i in range(len(group['lanes'])):
+            source = lane.parent / f'start_preflight/preplanned/fixture/retrieval/lane-{i}/stages/ai/ai_checkpoint_runs/plan-{i}/attempt/input.json'
+            source.parent.mkdir(parents=True)
+            source.write_text(json.dumps(dict(checkpoint_type='retrieval_research_plan')))
+            source.with_name('planning_token_usage.json').write_text(json.dumps(dict(schema_version=1,
+                checkpoint_type='retrieval_research_plan',input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                attempts=[dict(attempt=1,status='measured',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))])))
         self.fixture.tree['nodes'] = [n for n in self.fixture.tree['nodes'] if n['node_id'] == 'root']
         self.fixture.tree['nodes'][0]['targets'] = dict(baseline=[], treatment=[])
         if terminal:
@@ -804,7 +812,7 @@ class TreeRuntimeTests(unittest.TestCase):
         report=render_report(task)
         self.assertIn('"adaptive_scout"',report)
         self.assertIn('"independent_confirmation": "untested"',report)
-        self.assertIn('"measured_input_plus_output_tokens": 120',report)
+        self.assertIn('"measured_input_plus_output_tokens": 240',report)
         self.assertEqual(tree_path.read_bytes(),tree_before)
         projection=json.loads(tree_before)
         projection['retained_expression_hashes']=[result['adaptive_scout']['incumbent']['expression_hash']]

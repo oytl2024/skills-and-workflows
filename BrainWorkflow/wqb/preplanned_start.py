@@ -610,6 +610,9 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
             if (config.get('pause_after_seal') is not True or correction_attempts
                     or type(task_cap) is not int or task_cap < 2 * policy['parallel_workflows']):
                 raise ValueError('incremental Scout preview requires pause_after_seal, no extra correction model and full initial-pair budget')
+            from wqb.scout_token_budget import token_limit
+            planning_budget = token_limit(config, policy['parallel_workflows'])
+            identity['planning_token_budget'] = planning_budget
             identity['scout_fork_limit'] = fork_limit
             if launch is not None:
                 identity['scout_launch'] = launch
@@ -665,6 +668,11 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                         def retrieve(brief, owner=task_directory):
                             """Input: saved compact brief. Output: original caller's one bounded design answer."""
                             check()
+                            if incremental:
+                                from wqb.scout_token_budget import inspect_budget
+                                cost = inspect_budget(runs, planning_budget, lane_index)
+                                if cost['reason']:
+                                    raise ValueError('Scout model admission denied: ' + cost['reason'])
                             return retrieval_model_runner(owner, brief)
 
                         designed = prepare_retrieval_design(task_directory, root, scope, selected_option,

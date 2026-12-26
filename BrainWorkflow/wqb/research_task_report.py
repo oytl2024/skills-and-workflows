@@ -120,6 +120,7 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
     for path in receipts:
         by_parent.setdefault(path.parent, []).append(path)
     bound, stages, missing, ambiguous, legacy = [], {}, 0, 0, 0
+    wire_sizes = dict(receipts_with_sizes=0,initial_prompt_utf8_bytes=0,output_schema_utf8_bytes=0)
     for owners in by_attempt.values():
         if len(owners) != 1:
             missing += len(owners)
@@ -155,6 +156,11 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
             continue
         bound.append(path)
         stages.setdefault(kind, []).append(path)
+        if all(type(receipt.get(key)) is int and receipt[key]>0 for key in
+               ('initial_prompt_utf8_bytes','output_schema_utf8_bytes')):
+            wire_sizes['receipts_with_sizes'] += 1
+            for key in ('initial_prompt_utf8_bytes','output_schema_utf8_bytes'):
+                wire_sizes[key] += receipt[key]
     totals = _planning_tokens(bound)
     totals.setdefault('confirmed_no_dispatch', 0)
     totals.setdefault('no_dispatch_reasons', {})
@@ -166,7 +172,8 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
                 detached_receipts=sum(path.parent not in parents for path in receipts),
                 by_checkpoint_type={key: _planning_tokens(paths) for key, paths in sorted(stages.items())},
                 full_workflow_tokens=None,
-                coverage='checkpoint_bound_reported_cli_usage_only')
+                coverage='checkpoint_bound_reported_cli_usage_only',
+                **(dict(observed_wire_sizes=wire_sizes) if wire_sizes['receipts_with_sizes'] else {}))
 
 
 def _http_costs(paths: list[Path]) -> dict:

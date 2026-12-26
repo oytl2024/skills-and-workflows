@@ -505,7 +505,7 @@ def _finished_view(run, *, readonly=False):
             or receipt['request_id']!=start['request_id'] or receipt['config_sha256']!=_digest(config)
             or receipt['group_revision']!=start['group_dispatch']['request_revision']
             or type(index) is not int or not 2<=index<=group['scout_fork_limit']+1
-            or reason not in ('depth_limit','budget','qualified','resource_budget','context_bound','model_stop')):
+            or reason not in ('depth_limit','budget','qualified','resource_budget','context_bound','model_stop','token_budget','token_usage_unknown')):
         raise ValueError('incremental Scout finish receipt changed')
     history=_history(run,index,readonly=readonly)
     if receipt['history_sha256']!=_digest(history) or receipt['incumbent_sha256']!=_digest(history['parent']):
@@ -519,10 +519,20 @@ def _finished_view(run, *, readonly=False):
         raise ValueError('incremental Scout depth finish changed')
     if reason=='qualified' and not history['parent']['row']['hard_pass']:
         raise ValueError('incremental Scout qualification changed')
+    if reason in ('token_budget','token_usage_unknown'):
+        from wqb.scout_token_budget import token_limit
+        cost=receipt.get('budget_evidence')
+        if (not isinstance(cost,dict) or set(cost)!={'limit','used_tokens','reason'}
+                or cost['limit']!=token_limit(config,len(group['lanes'])) or cost['reason']!=reason
+                or (cost['used_tokens'] is not None and
+                    (type(cost['used_tokens']) is not int or cost['used_tokens']<0))
+                or (reason=='token_budget' and
+                    (cost['used_tokens'] is None or cost['used_tokens']<cost['limit']))):
+            raise ValueError('Scout token finish evidence changed')
     return dict(status='finished',rows=history['rows'],incumbent=history['parent']['row'],rounds=history['rounds'],stop_reason=reason)
 
 
-def _finish(run,history,index,reason):
+def _finish(run,history,index,reason,*,cost=None):
     import json
     group,task,start,config=_authority(run)
     path=_finish_path(run);path.parent.mkdir(exist_ok=True)
@@ -530,6 +540,8 @@ def _finish(run,history,index,reason):
         request_id=start['request_id'],config_sha256=_digest(config),group_revision=start['group_dispatch']['request_revision'],
         next_round=index,reason=reason,
         history_sha256=_digest(history),incumbent_sha256=_digest(history['parent']))
+    if cost is not None:
+        receipt['budget_evidence']=cost
     try:
         with path.open('x',encoding='utf8') as stream:
             json.dump(dict(receipt,receipt_sha256=_digest(receipt)),stream,sort_keys=True,allow_nan=False)
@@ -588,25 +600,38 @@ def advance_incremental(run):
     # If essential evidence itself is oversized, stop rather than truncate it.
     if _feedback_bytes(feedback) > FEEDBACK_MAX_BYTES:
         return _finish(run,history,index,'context_bound')
-    check_account_cooldown(_safe(task_for_root(run.parent)[0],'research_groups/account_cooldown'),submission=True)
-    directory=_directory(run,index);directory.parent.mkdir(exist_ok=True)
-    try:
-        directory.mkdir()
-    except FileExistsError:
-        return dict(status='unresolved',round=index)
-    claim=dict(round=index,fork_limit=limit,run_id=run.name,task_id=task['task_id'],
-        manifest_sha256=group['manifest_sha256'],group_revision=group['request_revision'],request_id=start['request_id'],
-        config_sha256=_digest(config),history_sha256=_digest(history),parent=history['parent'],scope=parent['scope'],
-        settings=parent['settings'],period=parent['measurement_period'],feedback=feedback,feedback_sha256=_digest(feedback),
-        limits=limits,claimed_at=datetime.now(timezone.utc).isoformat())
-    _write(_safe(directory,'claim.json'),claim)
-    owner=dict(mode='incremental_scout',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
-    def verify_source():
-        current_forks=[]
-        if _history(run,index,hypothesis_forks=current_forks)!=history or current_forks!=forks:
-            raise ValueError('incremental Scout source changed')
-    objective=dict(title='Use the measured parent as baseline and test one novel treatment.',scout_review=feedback)
-    package=seal_review(run,claim,config,directory,owner,objective,verify_source)
+    # All lanes share one measured-cost admission gate. Hold it only across
+    # the claim and model invocation, not the subsequent WQ backtest.
+    from wqb.lockfile import json_lock_transition_guard
+    from wqb.scout_token_budget import inspect_budget, token_limit
+    guard = _safe(run.parent, 'scout_model_budget')
+    _safe(run.parent, 'scout_model_budget.guard')
+    with json_lock_transition_guard(guard, 120, .1, 'Scout model budget busy'):
+        group,task,start,config=_authority(run)
+        if float(prior)-time.monotonic()<240:
+            return dict(status='unresolved',round=index,reason='runtime deadline after waiting for model budget')
+        cost = inspect_budget(run.parent, token_limit(config,len(group['lanes'])),len(group['lanes']))
+        if cost['reason']:
+            return _finish(run,history,index,cost['reason'],cost=cost)
+        check_account_cooldown(_safe(task_for_root(run.parent)[0],'research_groups/account_cooldown'),submission=True)
+        directory=_directory(run,index);directory.parent.mkdir(exist_ok=True)
+        try:
+            directory.mkdir()
+        except FileExistsError:
+            return dict(status='unresolved',round=index)
+        claim=dict(round=index,fork_limit=limit,run_id=run.name,task_id=task['task_id'],
+            manifest_sha256=group['manifest_sha256'],group_revision=group['request_revision'],request_id=start['request_id'],
+            config_sha256=_digest(config),history_sha256=_digest(history),parent=history['parent'],scope=parent['scope'],
+            settings=parent['settings'],period=parent['measurement_period'],feedback=feedback,feedback_sha256=_digest(feedback),
+            limits=limits,claimed_at=datetime.now(timezone.utc).isoformat())
+        _write(_safe(directory,'claim.json'),claim)
+        owner=dict(mode='incremental_scout',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
+        def verify_source():
+            current_forks=[]
+            if _history(run,index,hypothesis_forks=current_forks)!=history or current_forks!=forks:
+                raise ValueError('incremental Scout source changed')
+        objective=dict(title='Use the measured parent as baseline and test one novel treatment.',scout_review=feedback)
+        package=seal_review(run,claim,config,directory,owner,objective,verify_source)
     if package['status']=='stopped':
         _verified_stop(run,index)
         return _finish(run,history,index,'model_stop')

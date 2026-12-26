@@ -33,6 +33,8 @@ class FieldFocusTests(unittest.TestCase):
         prompt = instructions_for(task)
         self.assertIn('only the current fork', prompt.lower())
         self.assertNotIn('Preplan signal targets', prompt)
+        self.assertNotIn('[5,22]',prompt)
+        self.assertIn('Catalog order',prompt)
         self.assertEqual(instructions_for(dict(brief={})), INSTRUCTIONS)
 
     def test_brief_omits_explicitly_non_regular_scope_but_preserves_unknown(self):
@@ -53,7 +55,8 @@ class FieldFocusTests(unittest.TestCase):
         self.assertEqual(pairs, [['b','signal']])
         self.assertEqual(focused['fields'], full['fields'][1:])
         self.assertLess(len(json.dumps(focused)), len(json.dumps(full)))
-        self.assertEqual(focused['matrix_example'][1], ['$',0])
+        self.assertNotIn('matrix_example',focused)
+        self.assertEqual(focused['signatures'],full['signatures'])
 
     def test_focus_beyond_default_page_uses_scoped_search_without_extra_queries(self):
         from unittest.mock import Mock
@@ -80,7 +83,7 @@ class FieldFocusTests(unittest.TestCase):
         self.assertEqual(aliases, [['target', 'late']])
         self.assertEqual(client.get_json.call_count, 2)
         resources = selected_resources(list(reader.cache.values()), [('target','late')], SCOPE, {})
-        self.assertTrue(compile_expression(_node(json.loads(data)['matrix_example'], aliases),
+        self.assertTrue(compile_expression(_node(['ts_zscore',['$',0],22], aliases),
             resources, SCOPE)['valid'])
 
     def test_missing_pair_never_substitutes_or_fabricates(self):

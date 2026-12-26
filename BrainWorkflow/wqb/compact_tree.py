@@ -90,7 +90,6 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             parents[dataset, field] = kind
     observed_parents = {}
     fields, cards, operators = [], [], []
-    zscore_available = False
     field_scope = operator_page = None
     data.update(fields=cards, signatures=operators)
     def encode():
@@ -180,10 +179,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                     continue
                 signature = row.get('definition') or row.get('name')
                 if isinstance(signature, str) and len(signature) <= 180:
-                    if (append_card(operators, signature) and row.get('name') == 'ts_zscore'
-                            and signature == 'ts_zscore(x, d)' and isinstance(row.get('scope'), list)
-                            and 'REGULAR' in row['scope']):
-                        zscore_available = True
+                    append_card(operators, signature)
     # Only missing parent bindings need another lookup. Preserve one active
     # model lookup and the mandatory final validation, even for multi-field parents.
     missing = sorted(set(parents) - set(observed_parents))
@@ -206,13 +202,6 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         collect_fields(page, parent_only=True)
         if (dataset, field) not in observed_parents:
             raise ParentResourcePreflight('parent_resource_missing', 'Scout parent field not returned by bounded scoped lookup: ' + dataset + '/' + field)
-    if zscore_available:
-        for index, card in enumerate(cards):
-            if card[2] == 'MATRIX':
-                data['matrix_example'] = ['ts_zscore', ['$', index], 22]
-                if len(encode().encode('utf-8')) > MAX_BRIEF_BYTES:
-                    del data['matrix_example']
-                break
     vector = next((i for i, card in enumerate(cards) if card[2] == 'VECTOR'), None)
     if vector is not None and field_scope and field_scope == brief.get('scope') and operator_page:
         def supports_average(page):
@@ -256,10 +245,9 @@ Use empty selection/history_selection/data_characteristics arrays unless providi
 Each design_version=4 needs a hypothesis with mechanism, direction, condition, competing explanation and falsifier.
 baseline and treatment: one JSON string each. Operator first, no outer list.
 ["$",0] selects fields[0] [dataset,id,type,description]; ["$","dataset","id"] also works. Scalars are literals.
-Call shape: ["rank",["$",0],{"rate":2}]. MATRIX needs no reduction.
+Call shape: ["operator",arg1,arg2,{"named":value}] (schematic only; use exact signatures). MATRIX needs no reduction.
 Reduce VECTOR explicitly. GROUP is a grouping input. Unknown properties are hypotheses, not facts.
-repair_recipe is a JSON-encoded object like {"rules":[{"edit":"wrap","template":["ts_mean",["parent"],["parameter"]],
-"grid":[5,22],"target_metric":"turnover","target_direction":"decrease"}]}. Original full AST and finite recipes also work.
+repair_recipe is a JSON-encoded object ({} if no justified repair). A wrap rule has edit, template with ["parent"] and ["parameter"], finite grid, target_metric and target_direction. Choose grid from the economic hypothesis. Original full AST also works.
 Use zero-based design_index. Only referenced designs. Roots have null parents. Preplan signal targets, fallback
 and optional justified reverse (negate both arms; same arm_id); missing reverse arms null. Empty targets are [].
 Each child baseline equals its parent's selected expression, except independent fallback. Respect supplied maximum
@@ -273,7 +261,7 @@ def instructions_for(task: dict) -> str:
         return INSTRUCTIONS
     incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
     return INSTRUCTIONS.split('Use zero-based design_index.', 1)[0] + (
-        'Design only the current fork: one hypothesis and one root pair. Use design_index=0, null parents, '
+        'Design only the current fork: one hypothesis and one root pair. Catalog order and syntax illustrations are not economic recommendations. Prefer a mechanism supported by field meaning over arbitrary smoothing or horizon comparison. Use design_index=0, null parents, '
         'empty baseline/treatment targets, fallback and reverse. No future forks until measured feedback. '
         'The total Scout fork limit is not a tree depth. Keep output concise. '
         + ('Use the measured parent as baseline. Extend exactly one AST subtree, retaining that original subtree within the extension and introducing a new field or named operator not present in the parent; keep the rest unchanged. Parameter-only or replacement-only changes belong outside Scout. If no worthwhile new hypothesis, explicitly return empty designs, selection, history_selection, data_characteristics, tree.roots and tree.nodes; explain why in summary. ' if incremental else '')

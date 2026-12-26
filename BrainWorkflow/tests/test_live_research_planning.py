@@ -145,7 +145,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             spawn.assert_not_called()
             self.assertEqual(read_group(Path(group['group_dir']))['desired_state'], 'paused')
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -160,6 +160,8 @@ class LiveResearchPlanningTests(unittest.TestCase):
         config = dict(host.config, independent_tasks_version=1,
             pause_after_seal=True, task_simulation_cap=cap, parallel_workflows=lanes, plan_depth=depth,
             initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=True)
+        if token_budget is not None:
+            config['planning_token_budget']=token_budget
         if launch:
             config['scout_launch'] = True
         config['research_policy'] = dict(preplanned_tree_version=1, execution_package_version=1,
@@ -218,6 +220,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(accepted['status'],'accepted')
             scoped,form,job,request=jobs[0]
             result=console_start.execute_start(scoped,form,request['request_id'])
+            if expect_preparation_block:
+                self.assertFalse(result['passed'],result)
+                self.assertEqual(len(models),1)
+                launcher.assert_not_called()
+                return
             self.assertTrue(result['passed'],result)
             Path(job.stdout_path).write_text(json.dumps(result),encoding='utf8')
             completed=finish_job(job,'completed',exit_code=0)
@@ -250,6 +257,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(len(models),1)
         self.assertFalse((Path(task['group_dir'])/'worker_start.json').exists())
 
+    def test_second_initial_lane_not_planned_if_first_overshoots_shared_budget(self):
+        self._incremental_console_prepare(launch=True,lanes=2,token_budget=200,expect_preparation_block=True)
+
     def test_incremental_independent_console_start_prepares_but_cannot_launch_preview(self):
         self._incremental_console_prepare()
 
@@ -273,14 +283,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Scout launch|pause_after_seal|independent tasks'):
                 load_start_config(host.paths)
 
-    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, parent_case=None):
+    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None):
         from types import SimpleNamespace
         from wqb import console_start, research_group_driver as driver
         from wqb.research_group import read_group, resume_group
         from wqb.research_task_console import start_task
         from wqb.research_tasks import read_task
         from wqb.orchestrator import OrchestratorPaths
-        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,parent_case=parent_case)
+        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=token_budget)
         path=Path(group['group_dir'])
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
         frozen=console_start.read_start_request(scoped.runs_root)
@@ -322,7 +332,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -339,8 +349,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import wire_answer
         from tests.test_preplanned_research_acceptance import OfflineResearchTransport
-        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case)
+        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=200 if token_case=="overshoot" else 300 if token_case=="late" else 500 if token_case=="shared" else None)
         runs=[scoped.runs_root/lane['run_id'] for lane in group['lanes']]
+        if token_case == 'missing':
+            receipt,=scoped.runs_root.glob('start_preflight/preplanned/*/retrieval/lane-0/stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json')
+            receipt.unlink()
         metrics={}
         expected={}
         for index,member in enumerate(runs):
@@ -646,6 +659,18 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertTrue(reentered.get('read_only'))
                 self.assertEqual(transport.posted,seen)
                 self.assertEqual(len(model_calls),count)
+        if token_case:
+            expected_count=5 if token_case=='shared' else 3 if token_case=='late' else 2
+            self.assertEqual(len(transport.posted),expected_count)
+            self.assertEqual(len(model_calls),expected_count-2*lanes)
+            self.assertEqual(read_daily_budget(run)['task_used'],expected_count)
+            from wqb.execution_package_lifecycle import load_retired_summary
+            summaries=[load_retired_summary(member) for member in runs]
+            self.assertTrue(all(summary['adaptive_scout']['stop_reason']==
+                ('token_usage_unknown' if token_case=='missing' else 'token_budget') for summary in summaries))
+            self.assertEqual(sum(len(summary['checked_rows']) for summary in summaries),expected_count)
+            self.assertEqual(refresh_task(host.paths,task['task_id'])['status'],'completed_no_candidate')
+            return
         self.assertEqual(len(transport.posted),cap)
         self.assertEqual(len(set(transport.posted)),cap)
         self.assertEqual(len(model_calls),cap-2*lanes)
@@ -728,6 +753,18 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_large_raw_metrics_do_not_stop_incremental_scout_before_next_fork(self):
         self._incremental_normal_driver(cap=4,depth=3,large_feedback=True)
+
+    def test_overshot_initial_plan_still_runs_pair_and_retires_without_next_model(self):
+        self._incremental_normal_driver(token_case='overshoot')
+
+    def test_missing_initial_receipt_stops_new_model_but_preserves_pair(self):
+        self._incremental_normal_driver(token_case='missing')
+
+    def test_lanes_share_measured_token_budget_before_next_claim(self):
+        self._incremental_normal_driver(lanes=2,cap=6,depth=3,token_case='shared')
+
+    def test_cumulative_late_usage_stops_third_fork(self):
+        self._incremental_normal_driver(cap=4,depth=3,token_case='late')
 
     def test_incremental_normal_start_drives_actual_worker_to_terminal_using_fake_http(self):
         self._incremental_normal_driver()
