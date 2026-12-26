@@ -237,6 +237,13 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 del data['vector_syntax_only']
     if focus is not None and not fields and not parents:
         raise ValueError('planning_field_focus exact pair not returned by scoped field query; check the field before planning')
+    # A soft prior never displaces actual resource cards or parent evidence.
+    if 'historical_exploration' in brief and 'scout_fork_limit' in brief and not review:
+        from wqb.historical_exploration import valid_profile
+        if valid_profile(brief['historical_exploration']):
+            data['historical_exploration'] = brief['historical_exploration']
+            if len(encode().encode('utf-8')) > MAX_BRIEF_BYTES:
+                del data['historical_exploration']
     return encode(), fields
 
 

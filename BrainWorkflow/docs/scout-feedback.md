@@ -316,3 +316,36 @@ Concurrent identity and task-budget reservations are tested locally. These
 are synthetic results, not evidence of real platform performance, real
 token consumption, independent uplift or a submit-ready Alpha. The normal
 real execution prerequisites and user-authorized budget still apply.
+
+## Workspace-local historical exploration hint
+
+The initial incremental Scout may now receive one small, optional summary of
+its same-scope, locally retained IS inventory. In the motivating real partial
+negative-history audit, structurally parsing the compatible subset found no
+additional duplicate beyond the existing projected identity hash, while the
+most frequent call patterns were concentrated. This motivates a **soft
+diversity hint**, not another hard duplicate rule or an operator ban.
+
+For a new owned initial fork only, the planner freezes a summary of committed
+receipt rows with verified envelope/source identity and matching
+instrument/region/universe/delay. It groups repeated observations by the
+existing exact/possible projected identity (not confirmed economic
+equivalence). The summary contains only counts of Python-compatible bounded
+ordered call patterns. Five explicitly public frequently observed names are
+shown; all other names are represented as OTHER. It never exposes formula
+text, field identifiers, account or Alpha identifiers, file paths, or the
+unverified negative outcome as a causal label. Expressions that cannot be
+parsed in the bounded view are counted as unknown, not judged invalid.
+
+No receipt, corrupt evidence, excessive input, invalid output, or insufficient
+existing prompt space means no optional hint and no change to validation or
+execution. The bounded summary (at most 900 bytes) is appended only after
+existing resource/field cards are allocated, does not call the broker or the
+model, and does not alter an existing sealed task. A checkpoint must still
+pass its ordinary real model authorization, resource and execution gates.
+Frequency in a partial ordered IS list does not establish operator efficacy
+or failure probability; the instruction is to consider a distinct
+evidence-supported mechanism, without excluding any operator.
+
+Actual incremental-versus-baseline token/quality uplift from this hint remains
+unmeasured; evaluation requires matched budgets and independent measurement.

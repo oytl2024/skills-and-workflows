@@ -59,6 +59,25 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 retrieval_owner=dict(runs_root=str(paths.run_root), request_id='synthetic'),
                 research_policy=dict(preplanned_tree_version=1, retrieval_design_version=1,
                                      execution_package_version=1, live_mcp_version=1))
+            # Seed the real private-inventory mechanism with fictional history only.
+            from wqb.client import WQBClient
+            from wqb.generator import build_settings
+            from wqb.account_identity_inventory import advance_inventory
+            import time
+            paths.run_root.mkdir()
+            session = Mock()
+            session.headers = {}
+            session.auth = ('fictional-owner@example.invalid','fictional-secret')
+            inventory = WQBClient(session=session)
+            inventory.authenticated = True
+            response = Mock(status_code=200,headers={})
+            settings = build_settings(config)
+            response.json.return_value = dict(count=1, next=None,results=[dict(
+                id='fictional-old', type='REGULAR',stage='IS', regular={'code':'rank(vec_avg(private_old_field))'},
+                settings=settings)])
+            session.request.return_value = response
+            advance_inventory(paths.run_root,inventory,generation='fictional-history',page_limit=50,
+                              max_requests=1,expires_at=time.time()+120)
             answer = dict(summary='One controlled experiment.', designs=[design()], selection=[], history_selection=[],
                 data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(node_id='r', parent_id=None,
                     parent_arm_id=None, design_index=0, targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
@@ -70,6 +89,8 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 calls.append(directory)
                 self.assertEqual((brief['plan_depth'], brief['max_width']), (1, 1))
                 self.assertEqual(brief['scout_fork_limit'], 4)
+                self.assertEqual(brief['historical_exploration']['unique_projected_identities'],1)
+                self.assertNotIn('private_old_field',json.dumps(brief['historical_exploration']))
                 query_design_task(directory, 'get_datafields', {})
                 query_design_task(directory, 'get_operators', {})
                 extra = deepcopy(answer)
