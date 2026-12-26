@@ -28,7 +28,7 @@ LIVE_RESPONSES_PATH = 'runtime/retrieval_research_planning/resources.json'
 CONTRACT_SECTIONS = ('overview', 'composition_contract', 'tool_contracts', 'output_schema')
 LOCK_SECONDS = 5.0
 LOCK_POLL_SECONDS = 0.05
-CONFIG_KEYS = ('planning_field_focus', 'planning_required_fields', 'planning_hypothesis', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
+CONFIG_KEYS = ('planning_field_focus', 'planning_required_fields', 'planning_hypothesis', 'planning_contrast', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'language',
     'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',
@@ -407,7 +407,10 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
             raise ValueError('design only the current Scout fork; no future targets, fallback or reverse')
         if not answer['designs'][0]['hypothesis'].strip():
             raise ValueError('current Scout fork requires an explicit hypothesis')
-        from wqb.scout_field_contract import required_fields, verify_required_fields
+        from wqb.scout_field_contract import required_fields, verify_required_fields, preregistered_answer
+        declared=preregistered_answer(identity['config'])
+        if declared is not None and answer!=declared:
+            raise ValueError('typed preregistered answer differs from frozen research contrast')
         verify_required_fields(required_fields(identity['config']),answer['designs'][0])
     from wqb.expression_planning import expression_mode, selected_fields
     generic=expression_mode(identity['config'])
@@ -838,6 +841,28 @@ def create_retrieval_model_runner(directory: Path, config: dict, check_cancelled
         task = authenticated_design_task(directory)
         if task['brief'] != brief:
             raise ValueError('retrieval model brief changed')
+        from wqb.scout_field_contract import preregistered_answer
+        declared=preregistered_answer(task['identity']['config'])
+        if declared is not None:
+            if (declared!=preregistered_answer(config) or not task['identity']['config'].get('retrieval_owner')
+                    or task['identity']['config'].get('retrieval_review_owner')):
+                raise ValueError('typed contrast differs from original initial Start')
+            from wqb.expression_planning import selected_fields
+            pairs=selected_fields(declared['designs'])
+            if brief['tool_limits']['max_queries']<len(pairs)+2:
+                raise ValueError('preregistered contrast lacks scoped field/operator validation budget')
+            # No CLI checkpoint, no fake model receipt. Retrieve only the
+            # exact used resources and the actual operator catalog.
+            for row in pairs:
+                check_cancelled()
+                query_design_task(directory,'get_datafields',dict(dataset_id=row['dataset_id'],search=row['field_id'],limit=12),origin='worker_preload')
+            query_design_task(directory,'get_operators',dict(limit=50),origin='worker_preload')
+            validation=query_design_task(directory,'validate',dict(selection=[],answer=declared,history_selection=[]),origin='worker_final_validation')
+            if not validation.get('valid'):
+                raise ValueError('typed preregistered contrast failed final validation: '+str(validation.get('diagnostics',[]))[:500])
+            check_cancelled()
+            authenticated_design_task(directory)
+            return declared
         decisions = directory / 'stages/ai'
         decisions.mkdir(parents=True, exist_ok=True)
         with json_lock_transition_guard(decisions / 'retrieval_model_guard', LOCK_SECONDS,

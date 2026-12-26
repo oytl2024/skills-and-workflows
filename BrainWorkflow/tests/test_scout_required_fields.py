@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from wqb.compact_tree import planning_context, normalize_scout_wire, scout_wire_schema
 from wqb.retrieval_research_planning import design_schema
-from wqb.scout_field_contract import required_fields, verify_required_fields, preregistered_hypothesis
+from wqb.scout_field_contract import required_fields, verify_required_fields, preregistered_hypothesis, preregistered_answer
 from tests.test_model_schema_transport import wire_answer
 from tests.test_expression_tools import call, field, literal
 from wqb.model_preflight import ParentResourcePreflight
@@ -32,6 +32,17 @@ class RequiredFieldTests(unittest.TestCase):
         for invalid in ([],True,' ', 'x'*1001):
             with self.assertRaises(ValueError):
                 preregistered_hypothesis(dict(planning_hypothesis=invalid))
+
+    def test_preregistered_contrast_never_accepts_raw_formula_or_wrong_arms(self):
+        config=dict(planning_hypothesis='One hypothesis.',planning_required_fields=REQ,
+            planning_contrast=dict(baseline=call('rank',field('returns','pv')),
+                treatment=call('add',field('returns','pv'),field('volume','pv')),repair_recipe={}))
+        self.assertEqual(preregistered_answer(config)['tree']['roots'],['r'])
+        for wrong in (dict(baseline='rank(returns)',treatment=config['planning_contrast']['treatment'],repair_recipe={}),
+                      dict(baseline=field('volume','pv'),treatment=field('volume','pv'),repair_recipe={}),
+                      {**config['planning_contrast'],'tree':{}}):
+            with self.assertRaises(ValueError):
+                preregistered_answer(dict(config,planning_contrast=wrong))
 
     def test_invalid_requirements_fail_closed(self):
         for bad in (True,[],dict(baseline=[],treatment=[]),dict(baseline=[['pv','']],treatment=[]),

@@ -136,3 +136,20 @@ If the preregistered preloads consume all non-final-validation lookup slots,
 the worker additionally disables its BRAIN MCP server for that **one** CLI
 invocation. The task-owned local broker still validates the returned answer.
 No global Codex configuration or other application settings are changed.
+
+A researcher or upstream research agent may supply a typed initial
+`planning_contrast` (baseline, treatment, repair_recipe AST objects) with
+`planning_hypothesis` and `planning_required_fields`. This is a single-lane
+preregistered contrast, not a new execution path. The initial design runner
+retrieves exactly its referenced fields and the real operator context, runs
+the original broker's final local validation, seals the identical canonical
+one-fork plan, and uses the ordinary paused Start/ack, deduplication,
+WQ simulation, feedback, Seed/Repair and retirement chain. It never invokes
+the CLI model or creates a fabricated model receipt. The task-wide budget
+accepts the initial no-CLI origin only after binding its completed design to
+the frozen Start and exact contrast, not simply because usage files are
+absent. Reports distinguish this source from measured CLI usage; upstream
+research cost/full-workflow tokens remain unknown. New feedback hypotheses
+still use the normal bounded Scout planning mechanism. A model's voluntary
+initial no-plan decision is explicit, not a syntactic success or a reason
+to replay the model.

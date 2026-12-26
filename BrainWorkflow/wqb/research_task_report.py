@@ -429,6 +429,14 @@ def render_report(task: dict) -> str:
         and isinstance(point.get('expression_hash'), str) and re.fullmatch('[0-9a-f]{64}', point['expression_hash'])}
     unique_identities = len({digest for _, digest in checked_identities})
     cost_evidence = _checkpoint_model_costs(checkpoint_inputs, model_usage_paths)
+    try:
+        from wqb.scout_field_contract import verified_preregistered_initials
+        sources=verified_preregistered_initials(root)
+        if sources:
+            cost_evidence['preregistered_contrast_without_cli_model_count']=len(sources)
+            cost_evidence['preregistered_external_research_tokens']=None
+    except (OSError,ValueError,TypeError,KeyError):
+        cost_evidence['preregistered_source_verification']='unknown'
     # A ratio for bound checkpoint work only; unknown/partial receipts never become zero cost.
     measured = cost_evidence['measured_input_plus_output_tokens']
     complete_local = (measured is not None and all(cost_evidence[key] == 0 for key in

@@ -69,6 +69,10 @@ def load_start_config(paths) -> dict:
     if 'planning_required_fields' in config:
         from wqb.scout_field_contract import required_fields
         clean['planning_required_fields']=required_fields(config)
+    if 'planning_contrast' in config:
+        from wqb.scout_field_contract import preregistered_answer
+        preregistered_answer(config)
+        clean['planning_contrast']=deepcopy(config['planning_contrast'])
     policy = config.get('research_policy', {})
     if not isinstance(policy, dict):
         raise ValueError('research_policy must be an object')
@@ -120,7 +124,7 @@ def load_start_config(paths) -> dict:
             clean['research_policy'].get('parallel_workflows', 2)))
         clean['pause_after_seal'] = True
         clean['incremental_scout'] = True
-    if ('planning_required_fields' in clean or 'planning_hypothesis' in clean) and not modern:
+    if any(key in clean for key in ('planning_required_fields','planning_hypothesis','planning_contrast')) and not modern:
         raise ValueError('Preregistered field and hypothesis contract requires incremental live Scout')
     if 'scout_launch' in clean and (not modern or clean['scout_launch'] is not True):
         raise ValueError('Scout launch requires explicit true and an independent prepared Start')

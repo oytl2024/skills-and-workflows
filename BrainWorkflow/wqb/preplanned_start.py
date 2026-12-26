@@ -561,7 +561,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
         if (authority.get('enable_live_api') is True and not incremental
                 and (config.get('independent_tasks_version') == 1 or task_for_root(Path(paths.run_root)))):
             raise ValueError('Independent live research requires incremental Scout')
-        if ('planning_required_fields' in config or 'planning_hypothesis' in config) and not incremental:
+        if any(key in config for key in ('planning_required_fields','planning_hypothesis','planning_contrast')) and not incremental:
             raise ValueError('Preregistered field and hypothesis contract requires incremental live Scout')
         if live_mode(config) and not incremental:
             raise ValueError('live Scout requires retrieval and expression planning')
@@ -615,7 +615,12 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
             from wqb.scout_token_budget import token_limit
             planning_budget = token_limit(config, policy['parallel_workflows'])
             identity['planning_token_budget'] = planning_budget
-            from wqb.scout_field_contract import required_fields, preregistered_hypothesis
+            from wqb.scout_field_contract import required_fields, preregistered_hypothesis, preregistered_answer
+            if 'planning_contrast' in config:
+                if policy['parallel_workflows']!=1:
+                    raise ValueError('one preregistered typed contrast requires one distinct lane')
+                preregistered_answer(config)
+                identity['planning_contrast']=deepcopy(config['planning_contrast'])
             if 'planning_hypothesis' in config:
                 identity['planning_hypothesis']=preregistered_hypothesis(config)
             if 'planning_required_fields' in config:
@@ -675,7 +680,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                         def retrieve(brief, owner=task_directory):
                             """Input: saved compact brief. Output: original caller's one bounded design answer."""
                             check()
-                            if incremental:
+                            if incremental and 'planning_contrast' not in task_config:
                                 from wqb.scout_token_budget import inspect_budget
                                 cost = inspect_budget(runs, planning_budget, lane_index)
                                 if cost['reason']:
