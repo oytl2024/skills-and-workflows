@@ -38,6 +38,47 @@ def _fictional_field_page(path, parent_case=None, lanes=1, *, continuation=False
 
 
 class LiveResearchPlanningTests(unittest.TestCase):
+    def test_hump_scale_advisories_survive_draft_and_completed_plan_without_syntax_rejection(self):
+        from wqb.config import DEFAULT_CONFIG
+        from wqb.retrieval_research_planning import prepare_retrieval_design, query_design_task
+        from tests.test_expression_tools import call, field, literal
+        from wqb.live_research_resources import verify_resources
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / 'planning'
+            config = dict(DEFAULT_CONFIG, **SCOPE, live_mcp_version=1, expression_tool_version=1,
+                          direct_knowledge_version=1, independent_tasks_version=1,
+                          measurement_period=dict(start='2014-01-01', end='2023-12-29'))
+            proposed = design()
+            proposed['baseline'] = call('hump', call('rank', field()), hump=literal(.01))
+            proposed['treatment'] = call('hump', call('rank', field()), literal(.005))
+            answer = dict(summary='Scale contrast.', designs=[proposed], selection=[], history_selection=[],
+                data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(node_id='r', parent_id=None,
+                    parent_arm_id=None, design_index=0, targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
+            client = Mock()
+            client.get_json.side_effect = [dict(results=[dict(id='signal', dataset=dict(id='d'), type='MATRIX')], count=1),
+                [dict(name='rank', definition='rank(x, rate=2)', scope=['REGULAR']),
+                 dict(name='hump', definition='hump(x, hump=0.01)', scope=['REGULAR'])]]
+            checks = []
+            def model(_):
+                query_design_task(directory, 'get_datafields', {})
+                query_design_task(directory, 'get_operators', {})
+                checks.append(query_design_task(directory, 'compile', dict(expression=proposed['baseline'])))
+                checks.append(query_design_task(directory, 'validate', dict(answer=answer)))
+                return answer
+            with patch('wqb.client.WQBClient', return_value=client):
+                result = prepare_retrieval_design(directory, root/'knowledge', SCOPE, dict(option_id='test'),
+                    config, model_runner=model, check_cancelled=lambda:None)
+            self.assertEqual(result['status'], 'completed', result)
+            self.assertTrue(all(check['valid'] for check in checks))
+            self.assertEqual(checks[0]['usage_advisories'][0]['illustrative_scale']['illustrative_threshold'], 15.)
+            notes = checks[1]['usage_advisories']
+            self.assertEqual([n['illustrative_scale']['illustrative_threshold'] for n in notes], [15., 7.5])
+            self.assertTrue(all(n['severity'] == 'advisory' for n in notes))
+            self.assertEqual(result['selected_context']['operator_usage_advisories'], notes)
+            verify_resources(result['resources'], SCOPE)
+            self.assertEqual(client.get_json.call_count, 2)
+
     def test_incremental_start_seals_only_first_fork_and_retains_total_depth(self):
         from copy import deepcopy
         from types import SimpleNamespace

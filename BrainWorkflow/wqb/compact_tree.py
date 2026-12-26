@@ -217,6 +217,16 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             signature=row.get('definition') or row.get('name')
             if isinstance(signature,str) and len(signature)<=180 and signature not in operators:
                 append_card(operators,signature)
+        # Only reviewed notes for returned, admitted signatures; same brief byte
+        # budget, no extra lookup and no modifications to raw catalog facts.
+        advisories = data.setdefault('operator_usage_advisories', [])
+        admitted = {''.join(signature.split()) for signature in operators}
+        for note in operator_result.get('usage_advisories', []):
+            if (isinstance(note, dict) and note.get('reviewed_signature') in admitted
+                    and note not in advisories):
+                append_card(advisories, note)
+        if not advisories:
+            data.pop('operator_usage_advisories', None)
     for op, args in preloads:
         preload_calls += 1
         if op == 'get_datafields' and (args.get('dataset_id'), args.get('search')) in parents:

@@ -87,6 +87,26 @@ class RequiredFieldTests(unittest.TestCase):
         self.assertEqual(data['signatures'],['op0(x)','op50(x)','op100(x)'])
         self.assertEqual(data['remaining_model_lookups'],0)
 
+    def test_preloaded_operator_semantic_note_reaches_compact_model_context(self):
+        from wqb.live_research_resources import LiveResearchResources
+        from wqb.compact_tree import MAX_BRIEF_BYTES
+        client = Mock()
+        client.get_json.return_value = [dict(name='hump', definition='hump(x, hump=0.01)', scope=['REGULAR'])]
+        reader = LiveResearchResources(client, SCOPE)
+        task = dict(identity=dict(config=dict(planning_required_fields=REQ)),
+            brief=dict(scope=SCOPE, scout_fork_limit=2, tool_limits=dict(max_queries=4)))
+        def query(op, args):
+            if op == 'get_datafields':
+                return dict(scope=SCOPE, items=[dict(dataset=dict(id='pv'), id=args['search'], type='MATRIX')])
+            return reader.query(op, args)
+        raw, _ = planning_context(task, query)
+        data = json.loads(raw)
+        self.assertLessEqual(len(raw.encode()), MAX_BRIEF_BYTES)
+        self.assertIn('hump(x, hump=0.01)', data['signatures'])
+        self.assertIn('cross-section', json.dumps(data.get('operator_usage_advisories', [])))
+        self.assertEqual(data['remaining_model_lookups'], 0)
+        client.get_json.assert_called_once()
+
     def test_positional_alias_is_not_scout_wire(self):
         canonical=design_schema(expression_tool=True)
         wire=wire_answer(scout_wire_schema(canonical),dict(summary='one',action='fork',hypothesis='test',

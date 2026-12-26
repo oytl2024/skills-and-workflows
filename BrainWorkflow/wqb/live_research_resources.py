@@ -280,4 +280,8 @@ class LiveResearchResources:
         value = deepcopy({key: item for key, item in result.items() if key != 'payload'})
         value.update(items=page, payload=page, count=len(rows),
                      next_offset=offset + limit if offset + limit < len(rows) else None)
+        from wqb.operator_usage_advisories import reviewed_advisories
+        notes = reviewed_advisories(page)
+        if notes:
+            value['usage_advisories'] = notes
         return value

@@ -472,9 +472,18 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
         if (ids - {reusable_baseline}) & run_root_expression_hashes(Path(review['runs_root'])):
             raise ValueError('incremental Scout treatment already measured or possible account duplicate')
     _check_shared_roots(task, tree, reusable_baseline=reusable_baseline)
+    # Review-only usage guidance is not an executable gate or technical
+    # receipt. Freeze it with new plans without changing prior resource hashes.
+    notes = []
+    from wqb.live_research_resources import live_mode
+    if generic and live_mode(identity['config']):
+        from wqb.operator_usage_advisories import design_advisories
+        notes = design_advisories(answer['designs'], resources['operator_rows'], identity['scope'])
     if draft:
         return dict(valid=True, validated_kind='tree', expressions=[], annotation_context=base_annotation,
-                    diagnostics=[], authority='offline_only')
+                    diagnostics=[], authority='offline_only', **(dict(usage_advisories=notes) if notes else {}))
+    if notes and task.get('status') != 'completed':
+        selected_context['operator_usage_advisories'] = notes
     return dict(resources=resources, answer=actual_answer, repair_search_policy=repair,
                 selected_context=selected_context, **(dict(review_tree=tree, review_resources=tree_resources) if review else {}))
 
@@ -741,7 +750,11 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
             resources,_,_=_resolved_context(task,_identities(dict(selection=fields)),
                 operator_names=_operator_names(arguments['expression']))
             result=compile_expression(arguments['expression'],resources,identity['scope'])
-            return dict(result,authority='offline_only')
+            notes = []
+            if result.get('valid') and live_mode(identity['config']):
+                from wqb.operator_usage_advisories import expression_advisories
+                notes = expression_advisories([('expression', arguments['expression'])], resources['operator_rows'], identity['scope'])
+            return dict(result,authority='offline_only', **(dict(usage_advisories=notes) if notes else {}))
         except (ValueError,TypeError,KeyError,OSError) as error:
             return dict(valid=False,diagnostics=[dict(code=type(error).__name__,path='$',message=str(error))],authority='offline_only')
     if operation != 'validate':
@@ -791,8 +804,12 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
         else:
             expressions = []
         kind = 'design' if 'design' in arguments else 'resource_context_only'
+        notes = []
+        if generic and designs and live_mode(identity['config']):
+            from wqb.operator_usage_advisories import design_advisories
+            notes = design_advisories([normalized], resources['operator_rows'], identity['scope'])
         return dict(valid=True, validated_kind=kind, expressions=expressions, annotation_context=context,
-                    diagnostics=[], authority='offline_only')
+                    diagnostics=[], authority='offline_only', **(dict(usage_advisories=notes) if notes else {}))
     except (ValueError, TypeError, KeyError, OSError) as error:
         return dict(valid=False, diagnostics=[dict(code=type(error).__name__, message=str(error))],
                     authority='offline_only')

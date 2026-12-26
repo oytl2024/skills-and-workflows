@@ -126,6 +126,54 @@ class LiveResearchResourcesTests(unittest.TestCase):
         self.scope = dict(instrument_type='EQUITY', region='USA', delay=1, universe='TOP3000')
         self.reader = LiveResearchResources(self.client, self.scope, max_requests=3)
 
+    def test_documented_hump_advisory_does_not_modify_platform_evidence(self):
+        from copy import deepcopy
+        from wqb.live_research_resources import selected_resources, verify_resources
+        rows = [dict(name='rank', definition='rank(x, rate=2)', scope=['REGULAR']),
+                dict(name='hump', definition='hump(x, hump=0.01)', scope=['REGULAR']),
+                dict(name='unknown', definition='unknown(x)', scope=['REGULAR'])]
+        self.client.get_json.return_value = deepcopy(rows)
+        first = self.reader.query('get_operators', {'search': 'hump', 'limit': 1})
+        notes = first.get('usage_advisories', [])
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]['operator'], 'hump')
+        self.assertIn('cross-section', notes[0]['message'])
+        self.assertIn('reviewed_at', notes[0]['source'])
+        self.assertIn('documentation', notes[0]['source'])
+        self.assertEqual(first['items'], [rows[1]])
+        self.assertEqual(first['payload'], [rows[1]])
+        raw = self.reader.cache['/operators']
+        self.assertEqual(raw['payload'], rows)
+        self.assertNotIn('usage_advisories', raw)
+        self.assertFalse(self.reader.query('get_operators', {'search': 'unknown'}).get('usage_advisories'))
+        resources = selected_resources([raw], [], self.scope, {}, operators={'hump'})
+        verify_resources(resources, self.scope)
+        self.assertNotIn('usage_advisories', resources['operator_rows'][0])
+        self.client.get_json.assert_called_once()
+
+    def test_hump_scale_scenario_does_not_assume_arbitrary_input_or_active_coverage(self):
+        from wqb.operator_usage_advisories import expression_advisories
+        from tests.test_expression_tools import call, field, literal
+        rank = dict(operator='rank', raw_definition='rank(x, rate=2)')
+        hump = dict(operator='hump', raw_definition='hump(x, hump=0.01)')
+        x = call('rank', field())
+        for node, rows, scope in (
+                (call('hump', field(), literal(.01)), [rank, hump], self.scope),
+                (call('hump', call('subtract', x, literal(.5))), [rank, hump], self.scope),
+                (call('hump', x), [dict(rank, raw_definition='rank(x)'), hump], self.scope),
+                (call('hump', x), [rank, hump], dict(self.scope, universe='UNKNOWN'))):
+            note = expression_advisories([('arm', node)], rows, scope)[0]
+            self.assertNotIn('illustrative_scale', note)
+            self.assertEqual(note['severity'], 'advisory')
+        scale = expression_advisories([('arm', call('hump', x, literal(.00001)))], [rank, hump], self.scope)[0]['illustrative_scale']
+        self.assertAlmostEqual(scale['illustrative_threshold'], .015)
+        self.assertFalse(scale['threshold_exceeds_range'])
+        self.assertIn('unknown', scale['premise'])
+
+    def test_hump_advisory_is_not_granted_to_changed_signature(self):
+        self.client.get_json.return_value = [dict(name='hump', definition='hump(x, limit=1)', scope=['REGULAR'])]
+        self.assertFalse(self.reader.query('get_operators', {}).get('usage_advisories'))
+
     def test_scope_is_owned_and_parameters_are_encoded(self):
         self.client.get_json.return_value = dict(results=[dict(id='a')], count=9)
         result = self.reader.query('get_datafields', dict(search='x&region=CHN', limit=2))
