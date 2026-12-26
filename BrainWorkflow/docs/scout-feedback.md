@@ -132,14 +132,24 @@ not get alternative execution, resource, validation, budget or research rules.
 No other provider is implicitly selected, and a configured arbitrary command
 cannot become a live research adapter.
 
-Scout models author their own hypothesis and a single flat pair. Formula
+Scout models author their own hypothesis and a single flat pair. The closed
+provider contract has only five keys: `action`, `hypothesis`, `baseline`,
+`treatment`, `repair_recipe`. For a stop, `hypothesis` carries the reason,
+the arms are JSON null strings and Repair is empty. Python derives the
+human-readable summary and verified resource annotations; economic assumptions
+or uncertainties belong in the one hypothesis, not a redundant annotation
+request. Only the current fork and the needed scoped cards/feedback are
+presented; the model can preview its exact draft with the existing broker in
+the same invocation. Schema/prompt byte counts are not provider token counts.
+Formula
 strings or compact JSON AST are supported, including bounded JSON encoding
 variants, without guessing field IDs or inserting economic content. The
 scope-bound parser, compiler and validation gate are common to the model's
 preview and the worker's final validation. The existing `brain_research.query`
 tool (`operation=validate`, `arguments_json={"scout_draft": ...}`) accepts
-exactly the same draft object the model will return and produces technical
-diagnostics. The final worker validates independently even when the model has
+exactly the same draft object the model will return and produces a compact
+verdict, technical diagnostics and relevant cautions, without echoing the
+resource annotations. The final worker validates independently even when the model has
 used preview validation. The measured parent reference is resolved from its
 owned receipt, not reconstructed by another agent.
 

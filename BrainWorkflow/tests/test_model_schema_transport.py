@@ -46,11 +46,10 @@ def scout_wire_answer(canonical, answer):
     from wqb.compact_tree import scout_wire_schema
     if answer['designs']:
         design, = answer['designs']
-        value=dict(summary=answer['summary'],action='fork',data_characteristics=answer['data_characteristics'],
+        value=dict(action='fork',
             **{key:design[key] for key in ('hypothesis','baseline','treatment','repair_recipe')})
     else:
-        value=dict(summary=answer['summary'],action='stop',hypothesis='',baseline=None,treatment=None,
-            repair_recipe={},data_characteristics=[])
+        value=dict(action='stop',hypothesis=answer['summary'],baseline=None,treatment=None,repair_recipe={})
     for key in ('baseline','treatment'):
         if not isinstance(value[key],str):
             value[key]=json.dumps(value[key],ensure_ascii=False)

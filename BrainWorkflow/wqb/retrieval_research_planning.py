@@ -858,7 +858,12 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
             if set(arguments)!={'scout_draft'}:
                 raise ValueError('scout_draft must be the only draft validation argument')
             answer=normalize_task_scout_wire(task,arguments['scout_draft'])
-            return _resolve_answer(task,answer,draft=True)
+            receipt=_resolve_answer(task,answer,draft=True)
+            # The model already knows its draft; return the verdict, actionable
+            # diagnostics and semantic cautions, not a duplicate catalog dump.
+            # Worker-final validation still uses the full canonical receipt.
+            return {key:receipt[key] for key in ('valid','validated_kind','diagnostics',
+                'authority','usage_advisories','scout_expansion') if key in receipt}
         if set(arguments) - {'selection', 'design', 'answer', 'history_selection'} or (
                 'design' in arguments and 'answer' in arguments):
             raise ValueError('unknown or conflicting draft validation arguments')

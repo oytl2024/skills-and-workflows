@@ -13,15 +13,16 @@ class ScoutWireTests(unittest.TestCase):
     def setUp(self):
         self.canonical = design_schema(expression_tool=True)
         self.schema = scout_wire_schema(self.canonical)
-        self.fork = dict(summary='One contrast.',action='fork',hypothesis='Hypothesis and falsifier.',
+        self.fork = dict(action='fork',hypothesis='Hypothesis and falsifier.',
             baseline=['rank',['$','d','f']], treatment=['ts_mean',['rank',['$','d','f']],5],
-            repair_recipe={}, data_characteristics=[])
+            repair_recipe={})
 
     def test_smaller_closed_provider_schema_has_no_graph_fields(self):
         strict = strict_worker_schema(self.schema)
         assert_closed_provider_objects(strict)
         self.assertLess(len(json.dumps(strict).encode()),len(json.dumps(strict_worker_schema(self.canonical)).encode())*.5)
-        self.assertEqual(set(strict['properties']),{'summary','action','hypothesis','baseline','treatment','repair_recipe','data_characteristics'})
+        self.assertEqual(set(strict['properties']),{'action','hypothesis','baseline','treatment','repair_recipe'})
+        self.assertLess(len(json.dumps(strict).encode()),700)
 
     def test_retrieved_contract_matches_the_actual_provider_schema(self):
         from wqb.retrieval_research_planning import _task_contract
@@ -42,7 +43,9 @@ class ScoutWireTests(unittest.TestCase):
         self.assertEqual(result['designs'][0]['baseline']['args'][0],dict(kind='field',dataset_id='d',field_id='f'))
         self.assertEqual(result['selection'],[])
         self.assertEqual(result['history_selection'],[])
-        for unexpected in ('tree','designs','selection','history_selection','design_version'):
+        self.assertEqual(result['summary'],self.fork['hypothesis'])
+        self.assertEqual(result['data_characteristics'],[])
+        for unexpected in ('tree','designs','selection','history_selection','design_version','summary','data_characteristics'):
             with self.subTest(unexpected=unexpected),self.assertRaises(ValueError):
                 normalize_scout_wire(self.canonical,{**wire,unexpected:[]},incremental=True)
 
@@ -90,12 +93,29 @@ class ScoutWireTests(unittest.TestCase):
             normalize_scout_wire(self.canonical,wire,incremental=False)
 
     def test_stop_is_late_only_and_never_discards_submitted_plan(self):
-        stop=dict(summary='No supported novel hypothesis.',action='stop',hypothesis='',
-            baseline=None,treatment=None,repair_recipe={},data_characteristics=[])
+        stop=dict(action='stop',hypothesis='No supported novel hypothesis.',
+            baseline=None,treatment=None,repair_recipe={})
         wire=wire_answer(self.schema,stop)
-        self.assertEqual(normalize_scout_wire(self.canonical,wire,incremental=True)['tree'],dict(roots=[],nodes=[]))
+        answer=normalize_scout_wire(self.canonical,wire,incremental=True)
+        self.assertEqual(answer['tree'],dict(roots=[],nodes=[]))
+        self.assertEqual(answer['summary'],stop['hypothesis'])
         with self.assertRaises(ValueError):
             normalize_scout_wire(self.canonical,wire,incremental=False)
-        for extra in (dict(hypothesis='Another hypothesis'),dict(baseline=['rank',['$',0]]),dict(repair_recipe=dict(rules=[{}]))):
+        for extra in (dict(hypothesis=' '),dict(baseline=['rank',['$',0]]),dict(repair_recipe=dict(rules=[{}]))):
             with self.assertRaises(ValueError):
                 normalize_scout_wire(self.canonical,wire_answer(self.schema,{**stop,**extra}),incremental=True)
+
+    def test_prompt_requests_only_necessary_wire_and_one_optional_preview(self):
+        from wqb.compact_tree import instructions_for
+        for incremental in (False,True):
+            task=dict(brief=dict(scout_fork_limit=2), identity=dict(config=dict(
+                retrieval_review_owner=dict(mode='incremental_scout') if incremental else {})))
+            prompt=instructions_for(task)
+            self.assertNotIn('data_characteristics',prompt)
+            self.assertNotIn('summary',prompt)
+            self.assertEqual(prompt.count('scout_draft'),1)
+            self.assertLess(len(prompt.encode()),3000 if incremental else 2300)
+            self.assertIn('hypothesis',prompt)
+            self.assertIn('Repair',prompt)
+            if incremental:
+                self.assertIn('["parent"]',prompt)

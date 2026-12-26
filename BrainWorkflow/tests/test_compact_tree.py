@@ -62,6 +62,22 @@ class ParentPreloadTests(unittest.TestCase):
         self.assertEqual(aliases,[['d','x']])
         self.assertEqual([op for op,_ in log],['get_datafields','get_operators'])
 
+    def test_scout_projection_omits_single_fork_boilerplate_but_retains_resources(self):
+        import json
+        from wqb.compact_tree import planning_context
+        log=[]
+        parents=[['d','x','MATRIX']]
+        task=self._task(parents)
+        text,aliases=planning_context(task,self._query([self._rows(('d','x'))],log))
+        facts=json.loads(text)
+        self.assertFalse({'plan_depth','max_width','scout_instruction','review_budget'} & facts.keys())
+        self.assertEqual(facts['objective']['scout_review']['parent']['fields'],parents)
+        self.assertEqual(facts['scope'],self.scope)
+        self.assertEqual(facts['fields'][0][:3],parents[0])
+        self.assertEqual(facts['signatures'],['rank(x)'])
+        self.assertEqual(facts['remaining_model_lookups'],9)
+        self.assertEqual(aliases,[['d','x']])
+
     def test_minimum_cap_targets_known_parent_and_keeps_exploration_slot(self):
         from wqb.compact_tree import planning_context
         log=[]

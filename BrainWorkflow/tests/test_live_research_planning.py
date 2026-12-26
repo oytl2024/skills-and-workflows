@@ -207,6 +207,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(validated['scout_expansion'],dict(kind='new_economic_interaction',added_fields=[],
                     economic_meaning='proposed_unverified'))
                 self.assertEqual(same_wire['scout_expansion'],validated['scout_expansion'])
+                self.assertNotIn('annotation_context',same_wire)
+                self.assertNotIn('expressions',same_wire)
+                self.assertIn('annotation_context',validated)  # full worker evidence remains available
                 return answer
             with patch('wqb.client.WQBClient',return_value=client):
                 result=prepare_retrieval_design(directory,root/'knowledge',SCOPE,dict(option_id='test'),config,
