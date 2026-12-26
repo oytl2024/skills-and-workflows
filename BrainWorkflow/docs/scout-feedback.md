@@ -83,3 +83,14 @@ provider input context or token count.
 Do not include a concrete economic strategy as a syntax example. Field aliases,
 operator signatures and vector reduction guidance are syntax/resource facts,
 not recommendations to repeat a familiar operator or arbitrary window pair.
+
+A complete, comparable negative pair with no declared reverse is measured
+evidence, not a failed or missing simulation. Preserve the original
+`reverse_not_declared` directional diagnosis (and never flip sign
+automatically); the single current Scout fork may nevertheless proceed to
+its measured-comparison feedback, or finish at the token/depth/quality
+boundary. Missing, conflicting, non-comparable, unknown or unverified
+measurement evidence is still blocked. The independently reconstructed import
+and retirement proof apply the same terminal rule. Drive normal preplanned
+Scout before entering Seed, so the missing initial publication is not reported
+as a Seed failure.

@@ -333,6 +333,23 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result['status'], 'recover')
         self.assertIn('invalid_metrics', [r['code'] for r in result['reasons']])
 
+    def test_incremental_completion_requires_comparable_measurements_and_no_reverse_work(self):
+        from wqb.research_tree import completed_scout_pair
+        tree,resources=fixture()
+        tree['nodes']=tree['nodes'][:1]
+        tree['nodes'][0]['targets']=dict(baseline=[],treatment=[])
+        node=freeze(tree,resources)
+        both=[row('s0',-1.,-.1),row('s1',-1.5,-.2)]
+        route=subject.route_pair(node,both)
+        self.assertEqual(route['status'],'inconclusive')
+        self.assertTrue(completed_scout_pair(node,route,dict(outcome='rejected')))
+        self.assertFalse(completed_scout_pair(node,route,dict(outcome='inconclusive')))
+        for changed in (both[:1], [both[0],row('s1',status='unknown')],
+                        [both[0],dict(both[1],period=dict(start='2021-01-01',end='2025-12-31'))],
+                        [both[0],both[1],row('s1',-2.,-.2)]):
+            self.assertFalse(completed_scout_pair(node,subject.route_pair(node,changed),dict(outcome='rejected')))
+        self.assertFalse(completed_scout_pair(freeze(),route,dict(outcome='rejected')))
+
     def test_negative_requires_declaration_and_actual_confirmation(self):
         node = freeze()
         result = subject.route_pair(node, [row('s0', -0.9, -0.1), row('s1', 0)])

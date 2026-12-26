@@ -462,6 +462,30 @@ def _platform_alternative(node: dict, route: dict, rows: list[dict]) -> dict | N
                         for arm, category in sorted(blocked.items())]}
 
 
+def completed_scout_pair(node: dict, route: dict, comparison: dict) -> bool:
+    """A measured one-fork comparison can end without inventing a reverse.
+
+    Keep the route's original negative-direction diagnosis. Only a complete
+    comparable accepted/rejected measurement, with no successor or reverse
+    work, is a finished *measurement* for the incremental Scout.
+    """
+    if (comparison.get('outcome') not in ('accepted','rejected')
+            or node['reverse'] or node['fallback'] or any(node['targets'].values())
+            or route['selected_node_ids'] or route['confirmation_simulation_identities']):
+        return False
+    if route['status']=='finished':
+        return True
+    states=route['arm_states']
+    if route['status']!='inconclusive' or set(states)!={'baseline','treatment'} or any(
+            state not in ('positive','negative','no_signal') for state in states.values()):
+        return False
+    negatives={arm for arm,state in states.items() if state=='negative'}
+    reasons=route['reasons']
+    return bool(negatives) and len(reasons)==len(negatives) and {
+        (reason['code'],reason['path']) for reason in reasons}=={
+            ('reverse_not_declared',arm) for arm in negatives}
+
+
 def _advance_tree(run: Path, checked_rows: list[dict], maximum: int, *, successor: bool = False) -> dict:
     """Input: run Path, incremental existing checked rows, maximum int. Output: durable bounded candidate plan dict."""
     if type(maximum) is not int or maximum < 0:
@@ -596,6 +620,13 @@ def _advance_tree(run: Path, checked_rows: list[dict], maximum: int, *, successo
                       'inconclusive' if 'inconclusive' in statuses else 'recover' if 'recover' in statuses else
                       'waiting' if 'waiting' in statuses else
                       'platform_rejected' if 'platform_rejected' in statuses else 'finished')
+            if status=='inconclusive' and not successor and len(nodes)==len(selected)==1:
+                from wqb.research_group import group_for_run
+                group=group_for_run(run)
+                node_id=selected[0]
+                if (group and group.get('scout_fork_limit') is not None
+                        and completed_scout_pair(nodes[node_id],routes[node_id],comparisons[node_id])):
+                    status='finished'
             return result | dict(status=status)
         result.update(status='ready')
         patch = dict(hypothesis_binding_version=2, hypothesis_execution_kind='paired_scout', scheduled_template=None,

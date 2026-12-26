@@ -234,8 +234,12 @@ def auto_continue_workflow(
         }
     if status.get("waiting_for_user") or status.get("status") == "waiting_for_user":
         return {**status, "message": "User approval is required before automatic progress."}
-    if active_run_needs_scout_seed_candidates(status):
-        from wqb.research_seed_stage import preplanned_research_enabled
+    # A newly running preplanned Scout owns the plan, not Seed evidence yet.
+    # Drive its measured pair before asking Seed to read publication files.
+    from wqb.research_seed_stage import preplanned_research_enabled
+    running_preplanned_scout = (status.get('status')=='running' and status.get('current_stage')=='scout_seed'
+        and status.get('run_dir') and preplanned_research_enabled(Path(status['run_dir'])))
+    if running_preplanned_scout or active_run_needs_scout_seed_candidates(status):
         if preplanned_research_enabled(Path(status['run_dir'])):
             from wqb.tree_runtime import continue_tree
             try:

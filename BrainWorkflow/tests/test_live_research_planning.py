@@ -332,7 +332,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -367,6 +367,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=.3,fitness=.2,turnover=.2,returns=.02),
                 cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=.4,fitness=.3,turnover=.2,returns=.03)})
+        if negative_pair:
+            self.assertEqual(lanes,1)
+            baseline,treatment,name,dataset=expected[runs[0]]
+            metrics[baseline['simulation_identity']].update(sharpe=-1.,fitness=-.53,returns=-.0721,turnover=.2563)
+            metrics[treatment['simulation_identity']].update(sharpe=-1.71,fitness=-.75,returns=-.1149,turnover=.5942)
+            metrics[cli.simulation_identity_hash(f'ts_mean(rank({name}), 5)',baseline['settings'])]=dict(
+                sharpe=.4,fitness=.3,turnover=.2,returns=.03)
         if economic_feedback:
             self.assertEqual((lanes,cap,depth),(1,4,3))
             baseline,treatment,name,dataset=expected[runs[0]]
@@ -652,11 +659,26 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertFalse((run/'scout_rounds/finish.json').exists())
                     return
                 self.assertEqual(result.get('status'),'completed',dict(result=result,errors=errors,posted=transport.posted))
+                from wqb.workflow_events import read_workflow_events
+                events=read_workflow_events(run)
+                self.assertTrue(events)
+                self.assertFalse(any(event.event_type=='stage_paused' and event.payload.get('stage')=='scout_seed'
+                    and 'checked research results require completed tree' in event.payload.get('blocker','') for event in events))
                 seen=list(transport.posted)
                 count=len(model_calls)
                 reentered=run_group_lane(paths,Path(group['group_dir']),run,config=cfg)
                 self.assertEqual(reentered.get('status'),'retired',reentered)
                 self.assertTrue(reentered.get('read_only'))
+                if negative_pair:
+                    from wqb.execution_package_lifecycle import load_retired_summary
+                    archived=load_retired_summary(run)
+                    route,=archived['routes'].values()
+                    self.assertEqual(route['status'],'inconclusive')  # direction remains unconfirmed
+                    self.assertEqual(set(route['arm_states'].values()),{'negative'})
+                    self.assertEqual({r['code'] for r in route['reasons']},{'reverse_not_declared'})
+                    self.assertEqual(list(archived['comparisons'].values())[0]['outcome'],'rejected')
+                    self.assertFalse(route['confirmation_simulation_identities'])
+                    self.assertFalse(archived['candidate_evidence'])
                 self.assertEqual(transport.posted,seen)
                 self.assertEqual(len(model_calls),count)
         if token_case:
@@ -753,6 +775,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_large_raw_metrics_do_not_stop_incremental_scout_before_next_fork(self):
         self._incremental_normal_driver(cap=4,depth=3,large_feedback=True)
+
+    def test_negative_pair_with_no_reverse_and_overshot_tokens_retires(self):
+        self._incremental_normal_driver(token_case='overshoot',negative_pair=True)
+
+    def test_negative_pair_with_no_reverse_can_inform_next_fork(self):
+        self._incremental_normal_driver(negative_pair=True)
 
     def test_overshot_initial_plan_still_runs_pair_and_retires_without_next_model(self):
         self._incremental_normal_driver(token_case='overshoot')

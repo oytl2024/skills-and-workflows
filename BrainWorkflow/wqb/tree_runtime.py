@@ -117,7 +117,7 @@ def _digest_text(data):
 def _adaptive_import(run, tree, sources, rows):
     """Read-only reconstruction from exact initial decisions and finished round receipts."""
     from wqb.scout_rounds import _finished_view, _finish_path
-    from wqb.research_tree import _digest, _evidence, _comparison, _measurements
+    from wqb.research_tree import _digest, _evidence, _comparison, _measurements, completed_scout_pair
     from wqb.experiment_tree import route_pair
     attachment, snapshot = _load(run)
     node, = attachment['tree']['nodes']
@@ -138,7 +138,7 @@ def _adaptive_import(run, tree, sources, rows):
             or tree['routes'] != decision['routes'] or tree['comparisons'] != decision['comparisons']
             or tree['accepted_incumbents'] != incumbents
             or ('retained_expression_hashes' in tree and tree['retained_expression_hashes'] != retained)
-            or tree['selected_node_ids'] or tree['waits'] or comparison['outcome'] not in ('accepted', 'rejected')):
+            or tree['selected_node_ids'] or tree['waits'] or not completed_scout_pair(node,route,comparison)):
         raise ValueError('incremental Scout initial tree decision changed')
     view = _finished_view(run, readonly=True)
     data = _canonical_rows(view['rows'])

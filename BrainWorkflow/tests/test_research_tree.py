@@ -691,7 +691,14 @@ class ResearchTreeTests(unittest.TestCase):
         _write(self.run / 'runtime_control.json', json.loads((original / 'runtime_control.json').read_text()))
         _write(self.run / 'runtime_status.json', dict(simulation_attempts=0, elapsed_seconds=0))
         self.freeze()
-        self.assertEqual(len(self.advance()['candidates']), 2)
+        # This fixture is an ungrouped independent static compiler test, not
+        # a live Scout entrance. The real boundary must refuse its execution.
+        self.assertEqual(self.advance()['status'],'stopped')
+        # Isolate the shared-ledger planning calculation only. Actual Start
+        # authority is tested through the incremental Console integration.
+        from unittest.mock import patch
+        with patch('wqb.research_group.require_group_running'):
+            self.assertEqual(len(self.advance()['candidates']), 2)
         prior = create_task(workspace, 'prior', dict(scope=self.scope))
         group = create_group(Path(prior['runs_root']), [dict(run_id='prior', plan_digest='a' * 64)],
             dict(enable_live_api=False, max_runtime_seconds=3600, max_recoveries=3))
@@ -699,7 +706,8 @@ class ResearchTreeTests(unittest.TestCase):
         self.assertTrue(_reserve_identities(Path(group['group_dir']), 'prior', [blocked], submission=True))
         ledger = workspace / 'research_groups/simulation_reservations.json'
         before = ledger.read_bytes()
-        result = self.advance([self.checked(), self.checked(arm='treatment')])
+        with patch('wqb.research_group.require_group_running'):
+            result = self.advance([self.checked(), self.checked(arm='treatment')])
         self.assertEqual(result['status'], 'ready')
         expected = self.checked('right', 'treatment')['expression']
         self.assertEqual([row['bound_expression'] for row in result['candidates']], [expected])

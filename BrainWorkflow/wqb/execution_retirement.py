@@ -436,10 +436,13 @@ def _tree(run: Path, package: dict, refs: dict, *, successor: bool = False) -> t
     for node_id in selected:
         node = nodes[node_id]
         route = tree.route_pair(node, measurements)
-        if route['status'] not in {'branched', 'finished'} or route['confirmation_simulation_identities']:
+        comparison = tree._comparison(node, rows, route, snapshot)
+        measured_scout = adaptive and len(nodes)==len(selected)==1 and tree.completed_scout_pair(node,route,comparison)
+        if ((route['status'] not in {'branched', 'finished'} and not measured_scout)
+                or route['confirmation_simulation_identities']):
             raise ValueError('tree_routing_unfinished: ' + node_id)
         routes[node_id] = route
-        comparisons[node_id] = tree._comparison(node, rows, route, snapshot)
+        comparisons[node_id] = comparison
         for ref, value in tree._reverse_comparisons(node, rows, route, snapshot, attachment['resources']).items():
             comparisons[node_id + ':reverse:' + ref] = value
         selected.extend(key for key in route['selected_node_ids'] if key not in selected)
