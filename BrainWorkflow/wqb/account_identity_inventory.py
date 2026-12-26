@@ -11,10 +11,11 @@ from pathlib import Path
 import re
 import time
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlsplit
 
 import requests
 
-from wqb.client import WQBClient
+from wqb.client import WQBClient, wqb_api_url
 from wqb.cli import read_compact_identity_history, simulation_identity_hash
 from wqb.hypothesis_template_compiler import SETTINGS_KEYS, _settings
 from wqb.lockfile import json_lock_transition_guard
@@ -22,7 +23,7 @@ from wqb.research_tasks import canonical_runs_root, _safe
 from wqb.runtime_control import CONTROL_ENV, _write
 from wqb.research_group import check_account_cooldown
 from wqb.rate_limit_state import record_rate_limit
-from wqb.simulation_request_policy import retry_after_seconds
+from wqb.simulation_request_policy import MAX_RETRY_SECONDS, retry_after_seconds
 
 
 ACTIVE = {'incomplete', 'head_check_pending'}
@@ -30,6 +31,7 @@ ID = re.compile(r'[A-Za-z0-9_-]{1,160}\Z')
 GENERATION = re.compile(r'[a-z0-9][a-z0-9_-]{0,79}\Z')
 RESERVED = {'owner', 'con', 'prn', 'aux', 'nul'} | {f'{p}{n}' for p in ('com', 'lpt') for n in range(1, 10)}
 MAX_RECEIPT_BYTES = 32_000_000
+MAX_ERROR_BODY_BYTES = 16_384
 
 
 def _json(value):
@@ -98,6 +100,141 @@ def _id_row(row):
     return projection
 
 
+def _http_diagnostic(response, offset, limit):
+    """Bounded, allowlisted server-error evidence, never raw text or headers.
+
+    A recognized server statement is a diagnostic, not authorization to try
+    a different offset/filter. Unknown text/status does not imply a bound.
+    """
+    diagnostic = dict(status=response.status_code, offset=offset, limit=limit, stage='IS',
+                      retry_after='absent', body_state='unavailable', fields=[])
+    retry = response.headers.get('Retry-After')
+    if retry is not None:
+        try:
+            diagnostic.update(retry_after='valid', retry_after_seconds=retry_after_seconds(retry))
+        except requests.exceptions.InvalidHeader:
+            diagnostic['retry_after'] = 'invalid'
+    raw = getattr(response, 'content', None)
+    if type(raw) is not bytes:
+        return diagnostic
+    diagnostic['body_bytes'] = len(raw)
+    if len(raw) > MAX_ERROR_BODY_BYTES:
+        diagnostic['body_state'] = 'oversized'
+        return diagnostic
+    diagnostic['body_sha256'] = sha256(raw).hexdigest()
+    if not raw:
+        diagnostic['body_state'] = 'empty'
+        return diagnostic
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeError, RecursionError):
+        diagnostic['body_state'] = 'unstructured'
+        return diagnostic
+    diagnostic['body_state'] = 'json'
+    if type(body) is not dict:
+        return diagnostic
+    findings = []
+    def add(field, message):
+        if type(message) is not str or len(message) > 256:
+            return False
+        text = message.strip().casefold()
+        if field == 'detail':
+            match = re.fullmatch(r'(?:the )?(offset|limit) (?:must be (?:less than or equal to|at most)|cannot be (?:greater than|more than)) ([0-9]{1,8})\.?', text)
+            if match:
+                findings.append(dict(field=match[1], category='upper_bound', bound=int(match[2])))
+                return True
+            return False
+        match = re.fullmatch(r'ensure this value is (less|greater) than or equal to ([0-9]{1,8})\.?', text)
+        if match and field in ('offset', 'limit'):
+            findings.append(dict(field=field, category='upper_bound' if match[1] == 'less' else 'lower_bound',
+                                 bound=int(match[2])))
+            return True
+        return False
+    for field in ('offset', 'limit', 'stage'):
+        if field in body:
+            items = body[field] if type(body[field]) is list else [body[field]]
+            matched = [add(field, item) for item in items[:8]]
+            if not any(matched):
+                findings.append(dict(field=field, category='field_error'))
+    add('detail', body.get('detail'))
+    diagnostic['fields'] = list({_json(item):item for item in findings}.values())
+    return diagnostic
+
+
+def _checked_http_diagnostic(value, attempt, lease):
+    """Fail closed on a rehashed receipt that adds an unapproved field or value."""
+    required = {'status','offset','limit','stage','retry_after','body_state','fields'}
+    optional = {'retry_after_seconds','body_bytes','body_sha256'}
+    def invalid():
+        raise ValueError('invalid HTTP diagnostic receipt')
+    if (type(value) is not dict or not required <= value.keys()
+            or value.keys() - required - optional
+            or any(type(value[k]) is not int for k in ('status','offset','limit'))
+            or not 100 <= value['status'] <= 599 or value['status'] != attempt.get('http_status')
+            or value['offset'] != attempt['offset'] or value['limit'] != lease['page_limit']
+            or value['stage'] != 'IS'
+            or value['retry_after'] not in ('absent','valid','invalid')
+            or value['body_state'] not in ('unavailable','oversized','empty','unstructured','json')
+            or type(value['fields']) is not list or len(value['fields']) > 18):
+        invalid()
+    if value['retry_after'] == 'valid':
+        delay = value.get('retry_after_seconds')
+        if type(delay) not in (int,float) or not 0 <= delay <= MAX_RETRY_SECONDS or not math.isfinite(delay):
+            invalid()
+    elif 'retry_after_seconds' in value:
+        invalid()
+    if value['body_state'] == 'unavailable':
+        if 'body_bytes' in value or 'body_sha256' in value:
+            invalid()
+    else:
+        size = value.get('body_bytes')
+        if type(size) is not int or size < 0:
+            invalid()
+        if value['body_state'] == 'oversized':
+            if size <= MAX_ERROR_BODY_BYTES or 'body_sha256' in value:
+                invalid()
+        elif (size > MAX_ERROR_BODY_BYTES or type(value.get('body_sha256')) is not str
+                or not re.fullmatch('[0-9a-f]{64}', value['body_sha256'])
+                or (value['body_state'] == 'empty') != (size == 0)):
+            invalid()
+    if value['body_state'] != 'json' and value['fields']:
+        invalid()
+    for field in value['fields']:
+        if (type(field) is not dict or field.get('field') not in ('stage','offset','limit')
+                or field.get('category') not in ('field_error','upper_bound','lower_bound')):
+            invalid()
+        if field['category'] == 'field_error':
+            if field.keys() != {'field','category'}:
+                invalid()
+        elif (field.keys() != {'field','category','bound'} or field['field'] == 'stage'
+              or type(field['bound']) is not int or not 0 <= field['bound'] <= 99_999_999):
+            invalid()
+    return value
+
+
+def _next_page(payload, offset, size, limit):
+    """Record only the observed link contract, never follow a raw URL or token."""
+    if 'next' not in payload:
+        return dict(status='not_reported')
+    expected = offset + size
+    next_value = payload['next']
+    if next_value is None:
+        return dict(status='end' if expected == payload['count'] else 'premature_end')
+    if expected == payload['count']:
+        return dict(status='unexpected_next')
+    if type(next_value) is not str or len(next_value) > 2048:
+        return dict(status='unverified_link')
+    try:
+        target = urlsplit(wqb_api_url(next_value))
+        params = parse_qsl(target.query, strict_parsing=True, max_num_fields=3)
+        if (target.path.rstrip('/') != '/users/self/alphas' or target.fragment
+                or sorted(params) != sorted([('stage', 'IS'), ('limit', str(limit)), ('offset', str(expected))])):
+            return dict(status='unverified_link')
+    except (ValueError, TypeError):
+        return dict(status='unverified_link')
+    return dict(status='verified', offset=expected)
+
+
 def _page(payload, offset, limit):
     if (not isinstance(payload, dict) or type(payload.get('count')) is not int
             or payload['count'] < 0 or not isinstance(payload.get('results'), list)
@@ -107,7 +244,7 @@ def _page(payload, offset, limit):
     if len({row['alpha_id'] for row in rows}) != len(rows):
         raise ValueError('duplicate alpha IDs within page')
     return dict(offset=offset, count=payload['count'], rows=rows, payload_sha256=_digest(payload),
-                head_sha256=_digest(rows))
+                head_sha256=_digest(rows), next_page=_next_page(payload, offset, len(rows), limit))
 
 
 def _identity_sets(state):
@@ -150,12 +287,22 @@ def _merge(root, shared, state):
 def _report(state):
     rows = [row for page in state['pages'] for row in page['rows']]
     identities, possible = _identity_sets(state)
-    return dict(status=state['status'], requests_used=len(state['attempts']), observed_rows=len(rows),
+    report = dict(status=state['status'], requests_used=len(state['attempts']), observed_rows=len(rows),
                 positive_identities=len(identities), possible_identities=len(possible),
                 unresolved_rows=sum(row['identity'] is None for row in rows),
                 unmatchable_rows=sum(row['identity'] is None and row.get('possible_identity') is None for row in rows),
                 reported_is_count=state['pages'][0]['count'] if state['pages'] else None,
                 account_complete=False, absence_proven=False)
+    if state['attempts'] and 'http_diagnostic' in state['attempts'][-1]:
+        attempt = state['attempts'][-1]
+        report['terminal_http'] = _checked_http_diagnostic(attempt['http_diagnostic'], attempt, state['lease'])
+    if state['status'] == 'pagination_stopped':
+        marker = state['pages'][-1]['next_page']
+        if (type(marker) is not dict or marker.keys() != {'status'}
+                or marker['status'] not in ('premature_end','unexpected_next','unverified_link','not_reported')):
+            raise ValueError('invalid pagination diagnostic receipt')
+        report['terminal_pagination'] = marker
+    return report
 
 
 def advance_inventory(run_root, client, *, generation, page_limit, max_requests, expires_at):
@@ -245,6 +392,8 @@ def advance_inventory(run_root, client, *, generation, page_limit, max_requests,
         else:
             attempt['http_status'] = response.status_code
             retry = response.headers.get('Retry-After')
+            if retry is not None or response.status_code != 200:
+                attempt['http_diagnostic'] = _http_diagnostic(response, offset, page_limit)
             if retry is not None:
                 try:
                     state['retry_at'] = time.time() + retry_after_seconds(retry)
@@ -270,16 +419,30 @@ def advance_inventory(run_root, client, *, generation, page_limit, max_requests,
                     attempt['payload_sha256'] = page['payload_sha256']
                     first = state['pages'][0] if state['pages'] else None
                     if head_check:
+                        first_next = first.get('next_page')
                         state['status'] = ('observed_is_end' if page['head_sha256'] == first['head_sha256']
-                                           and page['count'] == first['count'] else 'unstable')
+                                           and page['count'] == first['count']
+                                           and (first_next is None or first_next == page['next_page'])
+                                           and page['next_page']['status'] in ('verified','end','not_reported')
+                                           else 'unstable')
                     elif first and (page['count'] != first['count'] or
                             {row['alpha_id'] for row in page['rows']} &
                             {row['alpha_id'] for p in state['pages'] for row in p['rows']}):
                         state['status'] = 'unstable'
                     else:
                         state['pages'].append(page)
-                        state['status'] = ('head_check_pending' if offset + len(page['rows']) == page['count']
-                                           else 'incomplete')
+                        marker = page['next_page']['status']
+                        # A link is only evidence about the next already-authorized
+                        # offset. Never follow unrecognized links or take a
+                        # computed offset past an explicit/premature list end.
+                        previously_reported = any(p.get('next_page', {}).get('status') == 'verified'
+                                                  for p in state['pages'][:-1])
+                        if (marker not in ('verified', 'end', 'not_reported')
+                                or (marker == 'not_reported' and previously_reported)):
+                            state['status'] = 'pagination_stopped'
+                        else:
+                            state['status'] = ('head_check_pending' if offset + len(page['rows']) == page['count']
+                                               else 'incomplete')
                 except (ValueError, TypeError, KeyError):
                     state['status'] = 'unstable'
         _state_write(path, state)

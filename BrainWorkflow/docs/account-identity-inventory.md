@@ -94,3 +94,34 @@ official creation metadata confirms omitted simulationMode defaults to FULL,
 but does not establish all omitted/returned controls or account identity
 equivalence. Extra-setting inventory rows remain possible matches only; neither
 the raw historical identity nor the existing local hash is rewritten.
+
+### Failure diagnostics and advertised pagination links
+
+An observed read can end with a non-success status even if prior pages were
+complete. The inventory now records a bounded, private `terminal_http` summary:
+status, authorized stage/offset/limit, presence and normalized validity of
+Retry-After, error-body size and (when at most 16 KiB) SHA-256, and only allowlisted
+offset/limit/stage field-error categories. A small set of exact field-specific
+server message forms can record an explicitly stated numeric upper/lower bound;
+unstructured, unexpected or oversized content yields no inferred bound. Raw
+error strings, headers, identifiers and URLs are never returned or retained by
+this diagnostic. The summary is schema-checked again when read; old receipts
+without a diagnostic are still accepted. A diagnostic does not prove an official
+pagination limit or authorize a further request. Retry and cooldown semantics
+are unchanged.
+
+When the server supplies `next`, the receipt retains only an observed marker
+and, if verified, its exact already-authorized next offset. The collector never
+follows that link; it verifies API origin, IS list path and exact stage/limit/
+offset query. Unexpected origin, extra parameters, premature end, a non-adjacent
+offset or metadata disappearing after a verified link stops that generation
+after preserving its valid current page. A head recheck also compares the
+reported marker. Earlier/legacy payloads without a marker are explicitly
+`not_reported`; they do not establish the server's link contract. No new endpoint,
+filter, cursor, retry or authorization is inferred. Existing account-completeness
+and absence flags remain false.
+
+These checks were introduced after a real list read reached HTTP 400 after
+successful pages; the old receipt kept the status only, so the underlying
+reason is still unknown. Tests use fictional replies and do not discover any
+platform limit or make additional calls.

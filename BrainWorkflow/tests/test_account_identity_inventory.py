@@ -298,6 +298,104 @@ class InventoryTests(unittest.TestCase):
             advance_inventory(self.root,self.client,generation='another',page_limit=2,max_requests=3,expires_at=self.deadline)
         self.assertEqual(self.session.request.call_count,1)
 
+    def test_http400_retains_bounded_allowlisted_diagnostic_not_raw_body(self):
+        response = self.response(0, [], 400)
+        response.content = json.dumps({
+            'offset': ['Ensure this value is less than or equal to 1000.'],
+            'detail': 'fictional private account and expression',
+            'account': 'fictional confidential identifier',
+        }).encode()
+        self.session.request.return_value = response
+        result = self.step()
+        self.assertEqual(result['status'], 'http_stopped')
+        diagnostic = result['terminal_http']
+        self.assertEqual(diagnostic['status'], 400)
+        self.assertEqual(diagnostic['offset'], 0)
+        self.assertEqual(diagnostic['limit'], 2)
+        self.assertEqual(diagnostic['retry_after'], 'absent')
+        self.assertEqual(diagnostic['body_sha256'], hashlib.sha256(response.content).hexdigest())
+        self.assertEqual(diagnostic['fields'], [{'field':'offset', 'category':'upper_bound', 'bound':1000}])
+        receipt = self.shared / 'account_identity_inventory' / 'fictional-generation.json'
+        raw = receipt.read_text()
+        self.assertNotIn('fictional private account', raw)
+        self.assertNotIn('fictional confidential identifier', raw)
+        self.assertNotIn('Ensure this value', raw)
+        self.assertEqual(self.step(), result)
+        self.assertEqual(self.session.request.call_count, 1)
+
+    def test_diagnostic_unknown_and_oversized_body_never_invent_bound(self):
+        from wqb.account_identity_inventory import _http_diagnostic
+        for body, state in ((b'<html>offset max 1000</html>', 'unstructured'),
+                            (b'{"detail":"Unknown Alpha 123456"}', 'json'),
+                            (b'x' * 20000, 'oversized')):
+            response = self.response(0, [], 400)
+            response.content = body
+            diagnostic = _http_diagnostic(response, 1000, 50)
+            self.assertEqual(diagnostic['body_state'], state)
+            self.assertEqual(diagnostic['fields'], [])
+            self.assertNotIn('Unknown Alpha', json.dumps(diagnostic))
+
+    def test_rehashed_diagnostic_with_unapproved_text_fails_closed(self):
+        response = self.response(0, [], 400)
+        response.content = b'{"offset":["Ensure this value is less than or equal to 1000."]}'
+        self.session.request.return_value = response
+        self.step()
+        from wqb.account_identity_inventory import _digest
+        receipt = self.shared / 'account_identity_inventory' / 'fictional-generation.json'
+        envelope = json.loads(receipt.read_text())
+        envelope['state']['attempts'][-1]['http_diagnostic']['raw'] = 'fictional private response'
+        envelope['sha256'] = _digest(envelope['state'])
+        receipt.write_text(json.dumps(envelope))
+        with self.assertRaisesRegex(ValueError, 'diagnostic'):
+            self.step()
+        self.assertEqual(self.session.request.call_count, 1)
+
+    def test_disappearing_next_metadata_after_verified_link_stops(self):
+        first = self.response(3,[self.row('a'),self.row('b')])
+        first.json.return_value['next'] = '/users/self/alphas?stage=IS&limit=2&offset=2'
+        last = self.response(3,[self.row('c')])
+        self.session.request.side_effect = [first,last]
+        self.assertEqual(self.step()['status'], 'incomplete')
+        report = self.step()
+        self.assertEqual(report['terminal_pagination'], {'status':'not_reported'})
+        self.assertEqual(report['status'], 'pagination_stopped')
+        self.assertEqual(report['observed_rows'], 3)
+        self.assertEqual(self.step(),report)
+        self.assertEqual(self.session.request.call_count,2)
+
+    def test_explicit_next_contract_conflict_stops_after_saving_current_page(self):
+        for n, next_value in enumerate((None, 'https://example.invalid/users/self/alphas?stage=IS&limit=2&offset=2',
+                         '/users/self/alphas?stage=IS&limit=2&offset=1000',
+                         '/users/self/alphas?stage=IS&limit=2&offset=2&token=secret')):
+            with self.subTest(next_value=next_value):
+                from wqb.account_identity_inventory import advance_inventory
+                response = self.response(4,[self.row('a'),self.row('b')])
+                response.json.return_value['next'] = next_value
+                self.session.request.return_value = response
+                args = dict(generation=f'next-stop-{n}',page_limit=2,max_requests=3,expires_at=self.deadline)
+                report = advance_inventory(self.root,self.client,**args)
+                self.assertEqual(report['status'], 'pagination_stopped')
+                self.assertEqual(report['observed_rows'], 2)
+                self.assertFalse(report['absence_proven'])
+                self.assertEqual(advance_inventory(self.root,self.client,**args),report)
+                self.assertEqual(self.session.request.call_count,n+1)
+                receipt = self.shared / 'account_identity_inventory' / f'next-stop-{n}.json'
+                self.assertNotIn('token=secret', receipt.read_text())
+
+    def test_verified_next_and_head_recheck_preserve_page_metadata(self):
+        a,b,c = self.row('a'),self.row('b'),self.row('c')
+        first = self.response(3,[a,b])
+        first.json.return_value['next'] = 'https://api.worldquantbrain.com/users/self/alphas?offset=2&stage=IS&limit=2'
+        last = self.response(3,[c]); last.json.return_value['next'] = None
+        self.session.request.side_effect = [first,last,first]
+        self.assertEqual(self.step()['status'], 'incomplete')
+        self.assertEqual(self.step()['status'], 'head_check_pending')
+        self.assertEqual(self.step()['status'], 'observed_is_end')
+        receipt = json.loads((self.shared / 'account_identity_inventory' / 'fictional-generation.json').read_text())['state']
+        self.assertEqual(receipt['pages'][0]['next_page'], {'status':'verified', 'offset':2})
+        self.assertEqual(receipt['pages'][1]['next_page'], {'status':'end'})
+        self.assertFalse(self.step()['account_complete'])
+
     def test_reserved_generation_cannot_replace_account_marker(self):
         from wqb.account_identity_inventory import advance_inventory
         with self.assertRaises(ValueError):
