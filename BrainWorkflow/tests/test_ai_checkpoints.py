@@ -7,6 +7,25 @@ from wqb.ai_checkpoints import append_ai_checkpoint, load_ai_checkpoints, run_ai
 
 
 class AICheckpointTests(unittest.TestCase):
+    def test_worker_cancellation_refuses_nonpositive_or_unowned_process_group(self):
+        import os
+        from unittest.mock import Mock
+        from wqb.ai_checkpoints import stop_worker_tree
+        # In POSIX killpg(0, SIGKILL) targets the calling process group.
+        # Patch both OS termination interfaces before testing bad identities.
+        values=[0,-1,True,None]
+        if os.name!='nt':
+            values.append(os.getpgrp())
+        for pid in values:
+            with self.subTest(pid=pid), patch('wqb.ai_checkpoints.os.killpg',create=True) as kill, patch(
+                'wqb.ai_checkpoints.subprocess.run') as taskkill:
+                process=Mock(pid=pid)
+                with self.assertRaisesRegex(RuntimeError,'AI worker.*identity'):
+                    stop_worker_tree(process)
+                kill.assert_not_called()
+                taskkill.assert_not_called()
+                process.communicate.assert_not_called()
+
     def test_retired_repair_checkpoints_fail_locally_and_preserve_history(self):
         """Input: legacy types/statuses/argv. Output: assertions. Persist retirement without executing workers."""
         for kind in ('repair_decision', 'near_miss_interpretation'):

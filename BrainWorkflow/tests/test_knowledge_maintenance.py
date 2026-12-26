@@ -448,10 +448,31 @@ class KnowledgeMaintenanceTests(unittest.TestCase):
             (machine / name).write_text("", encoding="utf-8")
         (machine / "freshness_manifest.json").write_text("[]", encoding="utf-8")
 
+    def _write_complete_machine_fixture(self,root):
+        self._write_machine_resources(root)
+        from tests.test_template_library import complete_matrix_row
+        # Legacy migration cannot fabricate a template library from empty inputs.
+        # Supply a test-only record for tests whose subject is successful cleanup.
+        template=complete_matrix_row()
+        source=root/'raw/community/user_messages/2026-07-30/fixture.md'
+        source.parent.mkdir(parents=True,exist_ok=True)
+        source.write_text('# Fictional test-only template evidence\n',encoding='utf-8')
+        template['source_paths']=[source.relative_to(root).as_posix()]
+        (root/'machine/template_library.jsonl').write_text(json.dumps(template)+'\n',encoding='utf-8')
+
+    def test_empty_migration_template_source_stays_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self._write_machine_resources(root)
+            with patch('wqb.knowledge_vault_migration._seed_template_rows',return_value=[]):
+                report=run_knowledge_maintenance(root,'2026-07-30T00:00:00+00:00',apply_cleanup=True)
+            self.assertEqual(report['status'],'blocked')
+            self.assertIn('template_library',report['migration']['blocked_components'])
+
     def test_compile_knowledge_creates_clean_machine_and_wiki_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self._write_machine_resources(root)
+            self._write_complete_machine_fixture(root)
 
             report = run_knowledge_maintenance(root, "2026-07-30T00:00:00+00:00", apply_cleanup=True)
 
@@ -525,7 +546,7 @@ class KnowledgeMaintenanceTests(unittest.TestCase):
     def test_maintenance_migrates_active_decisions_before_legacy_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self._write_machine_resources(root)
+            self._write_complete_machine_fixture(root)
             legacy = root / "wiki" / "70_decisions"
             legacy.mkdir(parents=True)
             payloads = {

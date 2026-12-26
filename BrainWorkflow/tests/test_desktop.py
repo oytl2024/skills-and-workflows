@@ -144,12 +144,30 @@ class DesktopTests(unittest.TestCase):
 
     def test_child_env_repairs_windows_roots_without_mutating_parent(self) -> None:
         """Input: corrupt environment dict. Output: None. Catch inherited broken Windows roots."""
+        from types import SimpleNamespace
         original = {"SystemRoot": "broken", "windir": "broken", "OTHER": "preserved"}
-        actual = self.desktop.child_environment(original)
+        def windows_directory(buffer, size):
+            buffer.value = r"C:\Windows"
+            return len(buffer.value)
+        kernel = Mock()
+        kernel.GetWindowsDirectoryW.side_effect = windows_directory
+        # Exercise the actual Windows process-root logic even on a Linux test host.
+        with patch.object(self.desktop,'os',SimpleNamespace(name='nt')), patch.object(
+                self.desktop.ctypes,'windll',SimpleNamespace(kernel32=kernel),create=True):
+            actual = self.desktop.child_environment(original)
+        kernel.GetWindowsDirectoryW.assert_called_once()
         self.assertEqual(actual["SystemRoot"].replace("\\", "/").lower(), "c:/windows")
         self.assertEqual(actual["windir"], actual["SystemRoot"])
         self.assertEqual(actual["OTHER"], "preserved")
         self.assertEqual(original["windir"], "broken")
+
+    @unittest.skipUnless(os.name=='nt','requires actual Windows directory API')
+    def test_child_env_matches_actual_windows_directory(self):
+        buffer=self.desktop.ctypes.create_unicode_buffer(32768)
+        self.assertTrue(self.desktop.ctypes.windll.kernel32.GetWindowsDirectoryW(buffer,len(buffer)))
+        actual=self.desktop.child_environment({'SystemRoot':'broken','windir':'broken'})
+        self.assertEqual(actual['SystemRoot'],buffer.value)
+        self.assertEqual(actual['windir'],buffer.value)
 
     def test_backend_command_keeps_paths_as_single_arguments_and_disables_browser(self) -> None:
         """Input: Path fixture and int port. Output: None. Catch shell quoting and accidental browser launch."""

@@ -95,15 +95,19 @@ def _append_checkpoint_event(decisions_dir: str | Path, event: dict[str, Any]) -
 
 def stop_worker_tree(process: subprocess.Popen) -> None:
     """Input: owned worker Popen. Output: None. Stop its descendants before acknowledging Pause."""
+    pid = process.pid
+    if (type(pid) is not int or pid <= 0 or pid == os.getpid()
+            or (os.name != 'nt' and pid == os.getpgrp())):
+        raise RuntimeError('invalid AI worker process identity; cancellation not acknowledged')
     if os.name == 'nt':
-        result = subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+        result = subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
                                 **background_process_options())
         if result.returncode and process.poll() is None:
             raise RuntimeError('AI worker tree cancellation failed')
     else:
         try:
-            os.killpg(process.pid, signal.SIGKILL)
+            os.killpg(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
     process.communicate(timeout=10)

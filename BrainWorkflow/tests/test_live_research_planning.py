@@ -684,7 +684,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
             self.assertEqual(json.loads((old_job/'job.json').read_text()),exited)
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -719,6 +719,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=.3,fitness=.2,turnover=.2,returns=.02),
                 cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=.4,fitness=.3,turnover=.2,returns=.03)})
+        if qualified_case:
+            self.assertEqual((lanes,cap,depth),(1,2,1))
+            baseline,treatment,name,dataset=expected[runs[0]]
+            metrics[treatment['simulation_identity']].update(sharpe=1.8,fitness=1.2,turnover=.2,returns=.12)
         if cost_case:
             baseline,treatment,name,dataset=expected[runs[0]]
             metrics[baseline['simulation_identity']].update(sharpe=1.9,fitness=.82,returns=.15,turnover=.82,after_cost=.2)
@@ -798,7 +802,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 if unknown_child and path=='/simulations' and method=='POST' and len(transport.posted)==2:
                     unknown_posts.append(kwargs['json'])
                     raise requests.Timeout('fictional lost response')
-                return original(method,url,**kwargs)
+                response=original(method,url,**kwargs)
+                if qualified_case and method=='GET' and path.endswith('/check'):
+                    response._content=json.dumps({'is':{'checks':[dict(name=name,result='PASS')
+                        for name in ('SELF_CORRELATION','PROD_CORRELATION')]}}).encode()
+                return response
             except Exception as exc:
                 errors.append(type(exc).__name__+': '+str(exc))
                 raise
@@ -1045,6 +1053,22 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertEqual(ended['message'],'stopped')
                     self.assertFalse((run/'scout_rounds/finish.json').exists())
                     return
+                if qualified_case:
+                    self.assertEqual(result.get('runtime_status'),'waiting_for_user',dict(result=result,errors=errors))
+                    self.assertEqual(len(transport.posted),2)
+                    self.assertEqual(len(set(transport.posted)),2)
+                    self.assertEqual(model_calls,[])
+                    self.assertEqual(read_daily_budget(run)['task_used'],2)
+                    ended=refresh_task(host.paths,task['task_id'])
+                    self.assertEqual(ended['status'],'awaiting_submission',ended)
+                    self.assertTrue(Path(ended['report_path']).is_file(),ended)
+                    body=Path(ended['report_path']).read_text(encoding='utf-8')
+                    self.assertIn('Point 1',body)
+                    self.assertIn('Repair Decisions And Rollbacks',body)
+                    self.assertEqual(refresh_task(host.paths,task['task_id'])['report_path'],ended['report_path'])
+                    self.assertFalse((host.paths.knowledge_root/'raw/research/runs'/run.name).exists())
+                    self.assertFalse(any(method=='POST' and '/alphas/' in path for method,path in transport.calls))
+                    return
                 self.assertEqual(result.get('status'),'completed',dict(result=result,errors=errors,posted=transport.posted))
                 from wqb.workflow_events import read_workflow_events
                 events=read_workflow_events(run)
@@ -1240,6 +1264,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_cumulative_late_usage_stops_third_fork(self):
         self._incremental_normal_driver(cap=4,depth=3,token_case='late')
+
+    def test_normal_qualified_scout_reaches_one_candidate_report_without_submission(self):
+        self._incremental_normal_driver(cap=2,depth=1,qualified_case=True)
 
     def test_incremental_normal_start_drives_actual_worker_to_terminal_using_fake_http(self):
         self._incremental_normal_driver()

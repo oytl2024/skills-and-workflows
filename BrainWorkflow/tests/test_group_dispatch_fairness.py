@@ -19,7 +19,7 @@ from wqb.runtime_control import CONTROL_ENV, RuntimePaused, read_runtime_control
 from wqb.simulator import submit_simulation
 
 
-def post_lane(root, index, results, rounds=6):
+def post_lane(root, index, results, rounds=6, ready=None, finished=None):
     """Input: root str/index int/IPC/rounds int. Output: fake POST log and IPC outcome; no network."""
     root = Path(root)
     os.environ[CONTROL_ENV] = str(root / f'lane-{index}')
@@ -36,7 +36,11 @@ def post_lane(root, index, results, rounds=6):
     session.request.side_effect = dispatch
     try:
         for number in range(rounds):
+            if ready is not None:
+                ready.wait(timeout=10)
             submit_simulation(client, dict(regular=f'rank(close)+{index * 100 + number}', settings={}))
+            if finished is not None:
+                finished.wait(timeout=10)
         results.put((index, 'sent'))
     except Exception as error:
         results.put((index, type(error).__name__, str(error), traceback.format_exc()))
@@ -91,19 +95,26 @@ class GroupDispatchFairnessTests(unittest.TestCase):
                 group = running_group(root, count)
                 path = Path(group['group_dir'])
                 results = ctx.Queue()
-                workers = [ctx.Process(target=post_lane, args=(tmp, i, results)) for i in range(count)]
+                ready,finished=ctx.Barrier(count+1),ctx.Barrier(count+1)
+                workers = [ctx.Process(target=post_lane, args=(tmp, i, results, 6, ready, finished)) for i in range(count)]
                 started = time.monotonic()
                 try:
-                    with json_lock_transition_guard(path / 'submission_fence', 1, .01, 'fixture busy'):
-                        for worker in workers:
-                            worker.start()
-                        try:
-                            self.wait_ready(path, count)
-                        except AssertionError:
-                            observed = []
-                            while not results.empty():
-                                observed.append(results.get(timeout=1))
-                            self.fail(f'waiting registration failed: {observed}; {read_group(path)}')
+                    for worker in workers:
+                        worker.start()
+                    # Exact cycling is the contract when every lane is ready.
+                    # A new POST must not wait for a lane that is still computing.
+                    # Establish the all-ready precondition for each measured wave.
+                    for _ in range(6):
+                        with json_lock_transition_guard(path / 'submission_fence', 1, .01, 'fixture busy'):
+                            ready.wait(timeout=10)
+                            try:
+                                self.wait_ready(path, count)
+                            except AssertionError:
+                                observed = []
+                                while not results.empty():
+                                    observed.append(results.get(timeout=1))
+                                self.fail(f'waiting registration failed: {observed}; {read_group(path)}')
+                        finished.wait(timeout=10)
                     rows = [results.get(timeout=30) for _ in workers]
                     for worker in workers:
                         worker.join(5)

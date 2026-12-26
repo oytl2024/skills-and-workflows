@@ -70,6 +70,9 @@ class FakeCodexBoundary:
         self.stack.enter_context(patch('wqb.codex_ai_worker.shutil.which', return_value='FAKE-codex'))
         self.stack.enter_context(patch('wqb.codex_ai_worker.subprocess.run', side_effect=self.model_cli))
         self.stack.enter_context(patch('wqb.ai_checkpoints.subprocess.Popen', side_effect=self.worker_transport))
+        # The worker is a fixture, not an owned OS process. No real signal.
+        if os.name!='nt':
+            self.stack.enter_context(patch('wqb.ai_checkpoints.os.killpg'))
         return self
 
     def __exit__(self, *args):
@@ -94,7 +97,7 @@ class FakeCodexBoundary:
         source, target = Path(argv[1]), Path(argv[2])
         self.current = (read_json(source), source.resolve().parents[5])
         process = MagicMock(spec=Popen)
-        process.pid = 0
+        process.pid = max(os.getpid(), os.getpgrp() if os.name!='nt' else 0)+1000000
         try:
             run_worker(source, target)
             process.returncode = 0
