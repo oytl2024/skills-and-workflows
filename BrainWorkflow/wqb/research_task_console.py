@@ -66,6 +66,26 @@ def project_tasks(paths, state: dict, epoch: str, sequence: int, selected_task_i
                     and result['group'].get('scout_launch') is not True):
                 result['allowed_actions']['start'] = False
         request = read_start_request(scoped.runs_root)
+        if selected['status']=='running' and selected.get('group_dir'):
+            from wqb.research_group import read_group, _digest
+            from wqb.research_group_driver import active_maintenance_case, maintenance_resume_candidates
+            try:
+                group_path=_safe(Path(selected['group_dir']))
+                group=read_group(group_path)
+                cases=[active_maintenance_case(scoped.runs_root/lane['run_id']) for lane in group['lanes']]
+                if any(cases):
+                    result['start_mode']='resume'
+                    result['allowed_actions']['start']=False
+                    candidates=maintenance_resume_candidates(group_path,group)
+                    if candidates:
+                        result['allowed_actions']['start']=True
+                        result['maintenance_resume_revision']=_digest(candidates)
+                        result['blocker']=''
+                    else:
+                        result['blocker']='Maintenance requires verified code and confirmed prior worker exit'
+            except (OSError,ValueError,KeyError,TypeError):
+                # Preserve a corrupted active group's existing blocker; do not launch a recovery.
+                pass
         if selected['status'] == 'prepared' and request.get('group_dispatch', {}).get('status') != 'prepared':
             result['allowed_actions']['start'] = False
             result['blocker'] = 'Prepared dispatch outcome pending or unknown; never replay'
@@ -83,7 +103,9 @@ def project_tasks(paths, state: dict, epoch: str, sequence: int, selected_task_i
     result['tasks'] = [{key: row.get(key, '') for key in ('task_id', 'selection', 'status', 'reason', 'created_at',
         'ended_at', 'report_path', 'report_error', 'job_id')} for row in rows]
     result['request_revision'] = hashlib.sha256(_canonical([result['options'],
-        selected['task_id'] if selected else None, selected.get('updated_at') if selected else None]).encode()).hexdigest()
+        selected['task_id'] if selected else None, selected.get('updated_at') if selected else None,
+        result['start_mode'],result['allowed_actions'],(result.get('group') or {}).get('group_id'),
+        result.get('maintenance_resume_revision')]).encode()).hexdigest()
     return result
 
 
@@ -110,6 +132,9 @@ def start_task(paths, command: dict) -> dict:
     from wqb.console_start import application_start_form, application_option
     from wqb.console_server import _selected_option, _run_console_action_unlocked
     if command.get('task_id') and not command.get('selected_option_id'):
+        task=read_task(canonical_runs_root(paths.runs_root),command['task_id'])
+        if task['status']=='running':
+            return resume_maintenance_task(paths,command)
         return resume_prepared_task(paths, command['task_id'])
     scope = command.get('selected_scope')
     if scope is None:
@@ -192,6 +217,43 @@ def resume_prepared_task(paths, task_id: str) -> dict:
         return dict(status='unknown', task_id=task_id, message='Task ended during prepared dispatch')
     watch_task(scoped, task_id)
     return dict(status='accepted', task_id=task_id, message='Original prepared group resumed')
+
+
+def resume_maintenance_task(paths,command):
+    """Normal Start button on a verified maintainable task; no new Start or plan."""
+    from wqb.console_start import read_start_request
+    from wqb.research_group import read_group, _digest
+    from wqb.research_group_driver import start_group_workers, maintenance_resume_candidates, _require_maintenance_command
+    from wqb.orchestrator import OrchestratorPaths
+    task_id=command['task_id']
+    task=read_task(canonical_runs_root(paths.runs_root),task_id)
+    scoped=task_paths(paths,task_id)
+    if task['status']!='running' or not task.get('group_dir'):
+        return dict(status='refused',task_id=task_id,message='Task is not awaiting maintenance continuation')
+    try:
+        group=_safe(Path(task['group_dir']))
+        current=read_group(group)
+        start=read_start_request(scoped.runs_root)
+        runtime=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
+        binding=_require_maintenance_command(group,current,start['preplanned_config'],command)
+        candidates=maintenance_resume_candidates(group,current)
+        if not candidates or _digest(candidates)!=binding:
+            raise ValueError('no original verified maintenance lane is ready to continue')
+    except (OSError,ValueError,KeyError,TypeError) as error:
+        return dict(status='refused',task_id=task_id,message=str(error))
+    try:
+        result=start_group_workers(runtime,group,expected_revision=current['request_revision'],
+            config=start['preplanned_config'],maintenance_command=command)
+    except Exception:
+        # A partially launched multi-lane command is not safely repeatable.
+        return dict(status='unknown',task_id=task_id,message='Maintenance dispatch uncertain; never replay')
+    workers=result.get('workers',[])
+    if any(worker.get('status') in {'launching','unknown'} for worker in workers):
+        return dict(status='unknown',task_id=task_id,message='Maintenance dispatch uncertain; never replay')
+    if not any(worker.get('status')=='spawned' for worker in workers):
+        return dict(status='refused',task_id=task_id,message='No verified maintenance lane started')
+    watch_task(scoped,task_id)
+    return dict(status='accepted',task_id=task_id,message='Original task resumed after verified maintenance')
 
 
 def stop_task(paths, task_id: str) -> dict:
@@ -296,7 +358,13 @@ def refresh_task(paths, task_id: str) -> dict:
         worker_path = path.parent / 'runtime/group_worker.json'
         if worker_path.exists():
             worker = json.loads(worker_path.read_text(encoding='utf-8'))
-            if worker.get('status') in {'failed', 'unknown'}:
+            from wqb.research_group_driver import active_maintenance_case
+            maintenance=active_maintenance_case(path.parent) if group['desired_state']=='running' else {}
+            if maintenance and worker.get('status') not in {'failed','unknown','cancelled'}:
+                # Preserve the original task and its authorization while the
+                # verified maintenance case is handled; never automatically relaunch.
+                state=dict(status='maintenance',reason=maintenance['status'])
+            elif worker.get('status') in {'failed', 'unknown'}:
                 state = dict(status='failed', reason='Lane process failed or execution outcome unknown')
             elif worker.get('status') == 'exited' and state.get('status') not in {'completed', 'completed_with_warnings', 'waiting_for_user', 'blocked', 'failed'}:
                 state = dict(status='failed', reason='Lane process exited without a terminal research result')

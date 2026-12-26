@@ -81,6 +81,20 @@ model-to-Scout-to-Repair acceptance or full-workflow token efficiency. The
 ordinary run must invoke its configured planner normally. Uncertain command
 outcomes must be reconciled using application receipts, not replayed blindly.
 
+A code/contract maintenance blocker is not a failed scientific result. The
+ordinary application keeps the task and its original confirmed Start when a
+maintenance case is pending. Only after the explicitly approved case passes the
+complete offline verification suite (bounded to 90 minutes, with a failed
+receipt on timeout) and the prior supervisor has proved termination without
+unknown submissions does the same Start button offer continuation. The
+application receipt pins the displayed resolved case and exited worker. A
+recovery starts a new ordinary group-worker job under the **same** acknowledged
+group revision and frozen settings/caps; it does not rewrite the original Start,
+reset simulation usage, replay an uncertain command or restore a stopped task.
+A stale code digest, unresolved or uncertain worker, missing required ledger or
+an exhausted runtime keeps recovery blocked. Historical worker receipts remain
+intact. This path exists for ordinary user operation, not just automation.
+
 ## Normal configuration
 
 The current live retrieval/expression Start path requires independent tasks.

@@ -268,7 +268,116 @@ def _alive(pid):
         return None
 
 
-def start_group_workers(paths, group, *, expected_revision, config, spawn_runner=subprocess.Popen) -> dict:
+def active_maintenance_case(run):
+    """An in-place code repair is not a terminal scientific outcome."""
+    from wqb.recovery_cases import read_current_recovery_case
+    control=read_runtime_control(run)
+    verified_release=(control.get('status')=='ready' and control.get('reason')=='human_approved_repair_verified')
+    if control.get('desired_state')!='running' or (control.get('status')!='blocked' and not verified_release):
+        return {}
+    case=read_current_recovery_case(run)
+    if (case.get('category')=='code_or_contract'
+            and ((control.get('status')=='blocked' or verified_release) and case.get('status') in
+                 {'awaiting_maintenance_confirmation','maintenance_approved'}
+                 or verified_release and case.get('status')=='resolved')):
+        return case
+    return {}
+
+
+def maintenance_resume_candidates(group, row=None):
+    """Read-only exact owned lane proof. Keep the original Start revision and budgets."""
+    import hashlib
+    from wqb.research_group import require_group_running, _shared_directory
+    group=_group_path(group)
+    row=read_group(group) if row is None else row
+    if row.get('desired_state')!='running' or row.get('scout_fork_limit') is None:
+        return {}
+    initial_worker_start=_read(_safe(group/'worker_start.json'))
+    if (initial_worker_start.get('status')!='running'
+            or initial_worker_start.get('request_revision')!=row['request_revision']):
+        return {}
+    claims_path=_safe(_shared_directory(group)/'simulation_reservations.json')
+    claims=_read(claims_path) if claims_path.exists() else {}
+    if not isinstance(claims,dict) or any(not isinstance(value,dict) for value in claims.values()):
+        return {}
+    if any(value.get('group_id')==row['group_id'] and value.get('submission_status')=='unknown'
+           for value in claims.values()):
+        return {}
+    candidates={}
+    for lane in row['lanes']:
+        run=_safe(group.parent.parent/lane['run_id'])
+        try:
+            require_group_running(run)
+            case=active_maintenance_case(run)
+            control=_validate_control(run,row)
+            if case.get('status')!='resolved' or control.get('status')!='ready':
+                continue
+            if control.get('simulation_attempts',0)>0 and not any(value.get('group_id')==row['group_id']
+                    and value.get('run_id')==run.name for value in claims.values()):
+                continue  # known prior attempts require retained reservation evidence
+            old=_read(_safe(run/'runtime/group_worker.json'))
+            old_id=old.get('job_id')
+            if (old.get('status')!='exited' or old.get('group_id')!=row['group_id']
+                    or old.get('run_id')!=run.name or old.get('start_revision')!=row['request_revision']
+                    or not hex_identity(old_id) or type(old.get('pid')) is not int or _alive(old['pid']) is not False):
+                continue
+            approval=case['repair_approval']['approval_id']
+            if old.get('maintenance_resume',{}).get('approval_id')==approval:
+                continue
+            job=_safe(run/'runtime/group_workers'/old_id)
+            if old.get('evidence_dir')!=str(job) or _read(_safe(job/'job.json'))!=old:
+                continue
+            supervision=_read(_safe(job/'network_supervision.json'))
+            owner=_read(_safe(job/'network_owner.json'))
+            if (supervision.get('termination_confirmed') is not True
+                    or supervision.get('request_outcome') not in {'not_submission','response_recorded_reconcile'}
+                    or supervision.get('reason')=='user_paused'
+                    or owner.get('run_dir')!=str(run) or owner.get('job_id')!=old_id
+                    or owner.get('supervisor_pid')!=old['pid']
+                    or not hex_identity(owner.get('owner_nonce')) or owner['owner_nonce']!=supervision.get('owner_nonce')
+                    or type(owner.get('execution_pid')) is not int or owner['execution_pid']!=supervision.get('execution_pid')
+                    or read_source_run_lock(run/'runtime').get('status') not in {'none','released'}):
+                continue
+            proof=_safe(run/'runtime/maintenance_verification'/(case['case_id']+'.json'))
+            candidates[run.name]=dict(case_id=case['case_id'],approval_id=approval,
+                verification_sha256=hashlib.sha256(proof.read_bytes()).hexdigest(),
+                prior_worker_job_id=old_id,prior_worker_sha256=_digest(old))
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+            continue
+    return candidates
+
+
+def _require_maintenance_command(group,row,config,command):
+    """Accept only a pending normal application command for the original running task."""
+    import hashlib
+    from wqb.console_api import RECEIPT_PREFIX
+    from wqb.console_start import read_start_request
+    from wqb.research_tasks import task_for_root
+    task_root=group.parent.parent
+    owner=task_for_root(task_root)
+    start=read_start_request(task_root)
+    command_id=command.get('command_id') if isinstance(command,dict) else None
+    if (not owner or owner[1]['status']!='running' or not command_id or not isinstance(command_id,str)
+            or command.get('action')!='start' or command.get('selected_option_id')
+            or command.get('task_id')!=owner[1]['task_id']
+            or ('group_id' in command and command['group_id']!=row['group_id'])
+            or start.get('status')!='completed' or start.get('passed') is not True
+            or start.get('job_id')!=owner[1].get('job_id') or start.get('group_dir')!=str(group)
+            or config!=start.get('preplanned_config') or start.get('group_dispatch',{}).get('status')!='acknowledged'
+            or start['group_dispatch'].get('request_revision')!=row['request_revision']):
+        raise ValueError('maintenance continuation requires original acknowledged Start and application command')
+    receipt=_read(_safe(owner[0]/'console_jobs'/(RECEIPT_PREFIX+hashlib.sha256(command_id.encode()).hexdigest()+'.json')))
+    if (receipt.get('schema_version')!=1 or receipt.get('command')!=command
+            or receipt.get('response',{}).get('status')!='unknown'
+            or receipt.get('response',{}).get('command_id')!=command_id):
+        raise ValueError('maintenance continuation requires pending application command receipt')
+    binding=receipt.get('maintenance_resume_revision')
+    if not isinstance(binding,str) or len(binding)!=64 or any(c not in '0123456789abcdef' for c in binding):
+        raise ValueError('maintenance continuation missing displayed lane proof')
+    return binding
+
+
+def start_group_workers(paths, group, *, expected_revision, config, spawn_runner=subprocess.Popen, maintenance_command=None) -> dict:
     """Input: paths/group, CAS revision str, config dict and Popen-compatible callable.
 
     Output: group dict plus durable workers list. Start resumes existing authority;
@@ -281,7 +390,13 @@ def start_group_workers(paths, group, *, expected_revision, config, spawn_runner
     from wqb.console_start import read_start_request
     require_current_scout_group(current, config)
     require_current_scout_group(current, read_start_request(group.parent.parent).get('preplanned_config', {}))
-    if current.get('scout_fork_limit') is not None:
+    maintenance=maintenance_command is not None
+    if maintenance:
+        binding=_require_maintenance_command(group,current,config,maintenance_command)
+        candidates=maintenance_resume_candidates(group,current)
+        if current['request_revision']!=expected_revision or not candidates or _digest(candidates)!=binding:
+            raise ValueError('no original verified maintenance lane is ready to continue')
+    elif current.get('scout_fork_limit') is not None:
         from wqb.research_group import require_incremental_dispatch
         require_incremental_dispatch(group, current, expected_revision, config)
     receipt_path = _safe(group / 'worker_start.json')
@@ -291,17 +406,26 @@ def start_group_workers(paths, group, *, expected_revision, config, spawn_runner
               and current['desired_state'] == 'running')
     if current['request_revision'] != expected_revision and not replay:
         raise ValueError('stale group Start revision')
-    initialize_group_runtime(paths, group)
+    if not maintenance:
+        initialize_group_runtime(paths, group)
     with _guard_dispatch(group):
         row, lanes = _prepared(paths, group)
-        if row.get('scout_fork_limit') is not None:
+        recovery={}
+        if maintenance:
+            binding=_require_maintenance_command(group,row,config,maintenance_command)
+            if row['request_revision']!=expected_revision:
+                raise ValueError('stale maintenance continuation')
+            recovery=maintenance_resume_candidates(group,row)
+            if not recovery or _digest(recovery)!=binding:
+                raise ValueError('no original verified maintenance lane is ready to continue')
+        elif row.get('scout_fork_limit') is not None:
             require_incremental_dispatch(group, row, expected_revision, config)
         receipt_path = _safe(group / 'worker_start.json')
         prior = _read(receipt_path) if receipt_path.exists() else {}
         replay = (prior.get('expected_revision') == expected_revision
                   and prior.get('request_revision') == row['request_revision']
                   and row['desired_state'] == 'running')
-        if not replay:
+        if not maintenance and not replay:
             # Write-ahead evidence makes a lost CAS acknowledgment recoverable.
             if row['request_revision'] != expected_revision:
                 raise ValueError('stale group Start revision')
@@ -314,22 +438,31 @@ def start_group_workers(paths, group, *, expected_revision, config, spawn_runner
                 request_revision=row['request_revision'], status='running'))
         workers = []
         for run, manifest, state in lanes:
+            resume_proof=recovery.get(run.name)
+            if maintenance and not resume_proof:
+                continue
             with _guard(group):
                 current = read_group(group)
                 if current['request_revision'] != row['request_revision'] or current['desired_state'] != 'running':
                     break
                 control = _validate_control(run, row)
                 if control['desired_state'] != 'running':
+                    if maintenance:
+                        continue  # never revive a stopped lane
                     request_runtime_state(run, 'running', expected_revision=control['request_revision'])
+            if maintenance and maintenance_resume_candidates(group,current).get(run.name)!=resume_proof:
+                continue
             index = _safe(run / 'runtime/group_worker.json')
             old = _read(index) if index.exists() else {}
             if old:
                 if old.get('group_id') != row['group_id'] or old.get('run_id') != run.name:
                     raise ValueError('worker ownership mismatch')
                 alive = _alive(old['pid']) if type(old.get('pid')) is int else None
+                if resume_proof and _digest(old)!=resume_proof['prior_worker_sha256']:
+                    raise ValueError('maintenance worker identity changed')
                 if (old.get('status') in {'launching', 'unknown'}
                         or old.get('status') != 'cancelled' and alive is not False
-                        or old.get('start_revision') == row['request_revision']):
+                        or old.get('start_revision') == row['request_revision'] and not resume_proof):
                     workers.append(old)
                     continue
             lock = read_source_run_lock(run / 'runtime')
@@ -348,6 +481,8 @@ def start_group_workers(paths, group, *, expected_revision, config, spawn_runner
             worker = dict(group_id=row['group_id'], run_id=run.name, job_id=job_id,
                 start_revision=row['request_revision'], status='launching', created_at=utc_now(),
                 evidence_dir=str(job))
+            if resume_proof:
+                worker['maintenance_resume']={**resume_proof,'command_id':maintenance_command['command_id']}
             _write(index, worker)
             _write(job / 'job.json', worker)
             argv = [sys.executable, '-m', 'wqb.research_group_driver', 'lane', '--run-dir', str(run),

@@ -321,7 +321,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         server=SimpleNamespace()
         snapshot=project_application(host.paths,state,'fictional-server',1,task_id)
         command=dict(action='start',command_id=command_id,
-            expected_revision=snapshot['request_revision'],group_id=snapshot['group']['group_id'])
+            expected_revision=snapshot['request_revision'])
         if task_id:
             command['task_id']=task_id
         if option_id:
@@ -578,6 +578,100 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
+
+    def test_application_maintenance_resume_retains_task_and_original_start(self):
+        """Fictional supervisor evidence, real app command/registry/verification/launch fences."""
+        import subprocess
+        from types import SimpleNamespace
+        from wqb import research_group_driver as driver
+        from wqb.console_api import project_application
+        from wqb.console_start import read_start_request
+        from wqb.recovery_cases import classify_blocker, ensure_recovery_case, advance_scripted_recovery
+        from wqb.maintenance_resolution import approve_repair, verify_and_resolve
+        from wqb.runtime_control import update_runtime_status
+        from wqb.research_task_console import refresh_task, start_task
+        from wqb.research_tasks import read_task
+        host,scoped,task,group,run,worker,_=self._incremental_console_dispatch()
+        old_job=Path(worker['evidence_dir'])
+        exited=dict(worker,status='exited',finished_at='fictional-time')
+        (run/'runtime/group_worker.json').write_text(json.dumps(exited))
+        (old_job/'job.json').write_text(json.dumps(exited))
+        (old_job/'network_supervision.json').write_text(json.dumps(dict(termination_confirmed=True,
+            request_outcome='not_submission',reason='',owner_nonce='a'*32,execution_pid=999999)))
+        (old_job/'network_owner.json').write_text(json.dumps(dict(run_dir=str(run),job_id=worker['job_id'],
+            supervisor_pid=worker['pid'],owner_nonce='a'*32,execution_pid=999999)))
+        case=ensure_recovery_case(run,classify_blocker(dict(next_action='no_progress_detected')),'fictional')
+        case=advance_scripted_recovery(run,case,{},'fictional')
+        update_runtime_status(run,status='blocked',reason='maintenance-blocker',recovery_case=case)
+        original=read_start_request(scoped.runs_root)
+        with patch.object(driver,'_alive',return_value=False):
+            self.assertEqual(refresh_task(host.paths,task['task_id'])['status'],'running')
+            waiting=project_application(host.paths,{'option_cards':[host.case.option]},'fictional',1,task['task_id'])
+            self.assertEqual(waiting['start_mode'],'resume')
+            self.assertFalse(waiting['allowed_actions']['start'])
+            approval=approve_repair(run,case['case_id'],'human-fictional')
+            with patch('wqb.maintenance_resolution.subprocess.run',return_value=subprocess.CompletedProcess(
+                    [],0,'','Ran 12 tests in 1s\nOK\n')):
+                verify_and_resolve(run,case['case_id'],approval['repair_approval']['approval_id'])
+            self.assertEqual(refresh_task(host.paths,task['task_id'])['status'],'running')
+            view=project_application(host.paths,{'option_cards':[host.case.option]},'fictional',2,task['task_id'])
+            self.assertEqual(view['start_mode'],'resume')
+            self.assertTrue(view['allowed_actions']['start'])
+            with patch('wqb.maintenance_resolution._code_digest',return_value='b'*64):
+                self.assertEqual(refresh_task(host.paths,task['task_id'])['status'],'running')
+                stale=project_application(host.paths,{'option_cards':[host.case.option]},'fictional',2,task['task_id'])
+                self.assertEqual(stale['start_mode'],'resume')
+                self.assertFalse(stale['allowed_actions']['start'])
+            from wqb.research_group import _shared_directory
+            ledger=_shared_directory(Path(group['group_dir']))/'simulation_reservations.json'
+            ledger.parent.mkdir(parents=True,exist_ok=True)
+            ledger.write_text(json.dumps({'f'*64:dict(group_id=group['group_id'],run_id=run.name,submission_status='unknown')}))
+            self.assertFalse(project_application(host.paths,{'option_cards':[host.case.option]},'fictional',3,
+                task['task_id'])['allowed_actions']['start'])
+            ledger.unlink()
+            supervision=old_job/'network_supervision.json'
+            data=json.loads(supervision.read_text())
+            supervision.write_text(json.dumps(dict(data,termination_confirmed=False)))
+            self.assertFalse(project_application(host.paths,{'option_cards':[host.case.option]},'fictional',4,
+                task['task_id'])['allowed_actions']['start'])
+            supervision.write_text(json.dumps(data))
+            self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
+            # Even a source-valid but different verification receipt that appears
+            # after the UI snapshot/command claim cannot authorize a worker.
+            from wqb.console_api import submit_command
+            from wqb.console_server import _run_application_command
+            state={'option_cards':[host.case.option]}
+            snapshot=project_application(host.paths,state,'fictional',5,task['task_id'])
+            command=dict(action='start',command_id='changed-maintenance-proof',task_id=task['task_id'],
+                expected_revision=snapshot['request_revision'])
+            proof=run/'runtime/maintenance_verification'/(case['case_id']+'.json')
+            saved=proof.read_bytes()
+            def changed(request,observed):
+                proof.write_text(json.dumps(dict(json.loads(saved),fictional_changed=True)))
+                return _run_application_command(SimpleNamespace(),host.paths,request,observed)
+            try:
+                with patch.object(driver,'start_group_workers',side_effect=AssertionError('stale proof cannot launch')):
+                    rejected=submit_command(host.paths,command,state_reader=lambda:state,action_runner=changed)
+                self.assertEqual(rejected['status'],'refused',rejected)
+            finally:
+                proof.write_bytes(saved)
+            spawn=Mock(return_value=SimpleNamespace(pid=999998))
+            original_launcher=driver.start_group_workers
+            def launch(*args,**kwargs):
+                return original_launcher(*args,**kwargs,spawn_runner=spawn)
+            with patch.object(driver,'start_group_workers',side_effect=launch),patch('wqb.research_task_console.watch_task'):
+                reply=self._application_button(host,'normal-maintenance-resume',task_id=task['task_id'])
+                self.assertEqual(reply['status'],'accepted',reply)
+                self.assertEqual(spawn.call_count,1)
+                latest=json.loads((run/'runtime/group_worker.json').read_text())
+                self.assertNotEqual(latest['job_id'],worker['job_id'])
+                self.assertEqual(latest['start_revision'],group['request_revision'])
+                duplicate=self._application_button(host,'new-duplicate-resume',task_id=task['task_id'])
+                self.assertEqual(duplicate['status'],'refused',duplicate)
+                self.assertEqual(spawn.call_count,1)
+            self.assertEqual(read_start_request(scoped.runs_root),original)
+            self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
+            self.assertEqual(json.loads((old_job/'job.json').read_text()),exited)
 
     def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, deterministic=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False):
         import os, subprocess, time

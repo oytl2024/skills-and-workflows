@@ -608,6 +608,11 @@ def submit_command(paths, command: dict, *, action_runner, state_reader) -> dict
                         response = _reply(command_id, 'refused', 'Select a valid region, delay and universe')
             pending = response or _reply(command_id, 'unknown', 'Dispatch outcome unknown; never automatically replay')
             receipt = {'schema_version': 1, 'command': command, 'response': pending}
+            if (response is None and command['action']=='start' and not command.get('selected_option_id')
+                    and current.get('maintenance_resume_revision')):
+                # Pin exactly the verified cases/old workers visible at the
+                # ordinary Start button, not any later eligible lane.
+                receipt['maintenance_resume_revision']=current['maintenance_resume_revision']
             _publish(root, receipt_path, receipt)
             if response is not None:
                 return response
