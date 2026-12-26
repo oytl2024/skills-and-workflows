@@ -35,6 +35,22 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(payload["settings"], {"region": "USA"})
         self.assertEqual(payload["regular"], "rank(close)")
 
+    def test_optional_settings_respect_observed_request_contract(self):
+        settings = dict(region="USA", visualization=False, simulationMode="FULL",
+                        maxTrade="ON", maxPosition="OFF", testPeriod="P0Y0M0D")
+        before = dict(settings)
+        self.assertEqual(simulation_payload(settings, "rank(x)")["settings"], before)
+        self.assertEqual(settings, before)
+        for key, value in (("maxTrade", True), ("maxPosition", "YES"),
+                           ("simulationMode", "REGULAR"), ("visualization", "False"),
+                           ("testPeriod", 0), ("testPeriod", ""), ("testPeriod", "garbage"),
+                           ("testPeriod", "P7Y0M0D"), ("testPeriod", "P6Y1M0D"),
+                           ("startDate", "2020-01-01"), ("endDate", "2025-01-01")):
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                simulation_payload(settings | {key: value}, "rank(x)")
+        # Do not add speculative defaults or rewrite previously frozen identities.
+        self.assertEqual(simulation_payload({"region":"USA"}, "rank(x)")["settings"], {"region":"USA"})
+
     def test_generate_seed_candidates_limits_count(self):
         fields = [{"id": "news_score"}, {"id": "volume"}]
         candidates = generate_seed_candidates(fields, {"region": "USA"}, max_count=3, generation=0)

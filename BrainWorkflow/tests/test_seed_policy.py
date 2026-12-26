@@ -285,6 +285,28 @@ class VersionComparisonTests(unittest.TestCase):
         result['measured_child']['metrics']['fitness'] = 999
         self.assertEqual(self.child['metrics']['fitness'], .7)
 
+    def test_repair_compares_reported_controls_not_only_requested_decay(self):
+        from wqb.measurement_window import make_window_evidence, EVIDENCE_KEY
+        def bind(row, extra):
+            row['test_period'] = dict(start='2014-01-01', end='2024-12-31')
+            row['metrics'].update(startDate='2014-01-01',endDate='2024-12-31')
+            row['expression_hash'] = row['simulation_identity'] = simulation_identity_hash(row['expression'],row['settings'])
+            detail = dict(id=row['alpha_id'],regular=dict(code=row['expression']),
+                          settings=row['settings'] | extra, **{'is': copy.deepcopy(row['metrics'])})
+            pnl = dict(schema=dict(name='pnl',properties=[dict(name='date',type='date'),dict(name='pnl',type='double')]),
+                       records=[['2014-01-02',1.],['2024-12-31',2.]])
+            row['metrics'][EVIDENCE_KEY] = make_window_evidence(row['alpha_id'],detail,pnl)
+        bind(self.parent, dict(maxPosition='OFF',testPeriod='P0Y0M0D'))
+        bind(self.child, dict(maxPosition='ON',testPeriod='P0Y0M0D'))
+        self.child['parent_expression_hash'] = self.parent['expression_hash']
+        result = self.compare()
+        self.assertEqual(result['outcome'],'inconclusive')
+        self.assertIn('reported_controls_mismatch',result['reasons'])
+        bind(self.child,dict(maxPosition='OFF',testPeriod='P0Y0M0D'))
+        self.assertEqual(self.compare()['outcome'],'accepted')
+        del self.child['metrics'][EVIDENCE_KEY]
+        self.assertEqual(self.compare()['outcome'],'inconclusive')
+
     def test_rejects_flat_target_sharpe_or_fitness_regression_with_zero_tolerance(self):
         for metric, value in [('fitness', .5), ('fitness', .4999999999),
                               ('sharpe', 1.4999999999)]:

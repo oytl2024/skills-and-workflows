@@ -320,6 +320,9 @@ def _comparison_context_errors(parent: dict, child: dict, policy: dict) -> list[
     periods = [_measured_period(row) for row in (parent, child)]
     if None in periods or periods[0] != periods[1]:
         return ['measurement_period_mismatch']
+    from wqb.measurement_window import verified_reported_controls, reported_controls_match
+    if not reported_controls_match(verified_reported_controls(parent), verified_reported_controls(child)):
+        return ['reported_controls_mismatch']
     if policy['edit'] in ('feature', 'transform'):
         return [] if before == after else ['not_exact_controlled_change']
     expected = before | {policy['edit']: policy['value']}

@@ -356,6 +356,21 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result['selected_arm_ids'], [])
         self.assertIn('reverse_not_confirmed', [r['code'] for r in result['reasons']])
 
+    def test_reverse_cannot_expand_after_reported_control_drift(self):
+        tree, resources = fixture()
+        tree['nodes'][0]['reverse'] = {'baseline': {
+            'pair_ref': 'reverse', 'arm_id': 'baseline', 'simulation_identity': 'r0',
+            'interpretation': 'Explicit fictional reverse hypothesis', 'targets': []}}
+        node = freeze(tree, resources)
+        original = [row('s0', -0.9, -0.1) | {'reported_controls': {'maxTrade':'OFF'}},
+                    row('s1', 0.9, 0.1) | {'reported_controls': {'maxTrade':'OFF'}}]
+        result = subject.route_pair(node, original + [
+            row('r0', .9, .1) | {'reported_controls': {'maxTrade':'ON'}}])
+        self.assertEqual(result['status'], 'inconclusive')
+        self.assertEqual(result['selected_node_ids'], [])
+        self.assertEqual(result['selected_simulation_identities'], [])
+        self.assertIn('reported_controls_mismatch', [r['code'] for r in result['reasons']])
+
     def test_fallback_only_after_complete_zero_signal_pair(self):
         tree, resources = fixture()
         fallback = deepcopy(tree['nodes'][0])

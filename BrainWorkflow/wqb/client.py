@@ -184,6 +184,13 @@ class WQBClient:
         managed = bool(os.environ.get(CONTROL_ENV))
         # Simulation POST has no idempotency guarantee; let the durable driver own retries.
         simulation_submit = method.upper() == "POST" and urlsplit(url).path.rstrip('/').endswith('/simulations')
+        if simulation_submit:
+            from wqb.simulation_settings_contract import validate_present_request_settings
+            payload = kwargs.get('json')
+            rows = payload if isinstance(payload, list) else [payload]
+            for row in rows:
+                if isinstance(row, dict) and row.get('type') == 'REGULAR' and 'settings' in row:
+                    validate_present_request_settings(row['settings'])
         # Keep every redirect inside the same owned request and retry budget.
         # A non-read request may never be automatically redirected.
         follow_redirects = method.upper() in {'GET', 'OPTIONS'} and kwargs.get('allow_redirects', True)

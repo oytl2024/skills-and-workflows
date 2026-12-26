@@ -406,6 +406,13 @@ def route_pair(node: dict, measurements: list[dict]) -> dict:
         if unresolved:
             result['status'] = _status(unresolved)
             return result
+        from wqb.measurement_window import reported_controls_match
+        if not reported_controls_match(rows['baseline'].get('reported_controls'),
+                                       rows['treatment'].get('reported_controls')):
+            result['arm_states'].update({arm: 'incomparable' for arm in ARMS})
+            result['reasons'].append({'code': 'reported_controls_mismatch', 'path': 'pair',
+                                      'message': 'Reported extra controls differ or are unverified on one arm'})
+            return result
         signals = {arm: _signal(rows[arm], threshold) for arm in ARMS}
         result['arm_states'].update(signals)
         for arm in ARMS:
@@ -431,6 +438,15 @@ def route_pair(node: dict, measurements: list[dict]) -> dict:
                     result['reasons'].append({'code': 'confirmation_required' if state == 'missing' else state,
                         'path': 'reverse.' + arm, 'message': 'Actual positive reverse confirmation required'})
                     continue
+                if not reported_controls_match(rows[arm].get('reported_controls'),
+                                               measured.get('reported_controls')):
+                    result.update(status='inconclusive', branch_kind='none',
+                                  selected_arm_ids=[], selected_node_ids=[], selected_simulation_identities=[],
+                                  confirmation_simulation_identities=[])
+                    result['arm_states'][arm] = 'incomparable'
+                    result['reasons'].append({'code': 'reported_controls_mismatch', 'path': 'reverse.' + arm,
+                                              'message': 'Reverse reported controls differ or are unverified'})
+                    return result
                 if _signal(measured, threshold) != 'positive':
                     result['reasons'].append({'code': 'reverse_not_confirmed', 'path': arm,
                                               'message': 'Measured reverse is not a positive signal'})

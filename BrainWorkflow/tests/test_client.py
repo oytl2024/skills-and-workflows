@@ -24,6 +24,17 @@ class MeasurementWindowClientModeTests(unittest.TestCase):
                     client.request("GET", "/p")
                 sleep.assert_not_called()
 
+    def test_known_invalid_settings_block_entire_batch_before_auth_or_dispatch(self):
+        client = WQBClient(session=FakeSession())
+        good = dict(type='REGULAR', regular='rank(x)', settings=dict(
+            region='USA', visualization=False, simulationMode='FULL'))
+        bad = dict(good, settings=good['settings'] | {'maxTrade': True})
+        with patch.object(client, 'authenticate') as auth:
+            with self.assertRaisesRegex(ValueError, 'maxTrade'):
+                client.post_json('/simulations', [good, bad])
+            self.assertEqual(client.session.requests, [])
+            auth.assert_not_called()
+
     def test_post_redirect_and_query_never_replay(self):
         for code in (307, 503):
             session = FakeSession([FakeResponse(code, {"Retry-After": "1"}), FakeResponse()])

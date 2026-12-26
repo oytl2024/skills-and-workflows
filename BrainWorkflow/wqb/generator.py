@@ -236,6 +236,8 @@ def generate_scheduled_candidates(fields: list[dict], settings: dict, template: 
 
 def simulation_payload(settings: dict[str, Any], expression: str) -> dict[str, Any]:
     """Input: settings and expression. Output: WQB regular simulation payload."""
+    from wqb.simulation_settings_contract import validate_present_request_settings
+    validate_present_request_settings(settings)
     return {"type": "REGULAR", "settings": settings, "regular": expression}
 
 

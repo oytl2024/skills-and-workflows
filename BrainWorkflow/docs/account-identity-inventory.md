@@ -86,3 +86,11 @@ resume/recovery, drift/duplicate/partial pages, changed head, expiry/budget, tim
 429/Retry-After, no redirects or auth replay, receipt tampering/links, preservation of
 unknown reservations, and publication/reservation interleaving. The test itself makes no WQ request or
 Alpha performance claim.
+
+### Observed creation settings (2026-12-26)
+
+See [simulation settings contract](simulation-settings-contract.md). The
+official creation metadata confirms omitted simulationMode defaults to FULL,
+but does not establish all omitted/returned controls or account identity
+equivalence. Extra-setting inventory rows remain possible matches only; neither
+the raw historical identity nor the existing local hash is rewritten.

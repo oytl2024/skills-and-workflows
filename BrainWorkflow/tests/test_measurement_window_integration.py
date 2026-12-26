@@ -396,8 +396,8 @@ class MeasurementWindowIntegrationTests(unittest.TestCase):
     def test_reported_extra_settings_are_evidence_not_submitted_identity(self):
         """Input: reported platform defaults beyond exact POST subset. Output: accepted proof with original row hash."""
         detail, pnl, row = window_fixture()
-        detail['settings'].update(maxTrade='OFF', maxPosition=.1, startDate='2020-01-01',
-                                  endDate='2025-01-01', simulationMode='REGULAR')
+        detail['settings'].update(maxTrade='OFF', maxPosition='OFF', startDate='2020-01-01',
+                                  endDate='2025-01-01', simulationMode='FULL')
         original_hash = row['expression_hash']
         original_detail = deepcopy(detail)
         client = offline_window_client(detail, pnl)

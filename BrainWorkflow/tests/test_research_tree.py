@@ -132,6 +132,43 @@ class ResearchTreeTests(unittest.TestCase):
         """Input: optional measured rows/list and maximum/int. Output: adapter plan dict."""
         return subject.advance_tree(self.run, rows or [], maximum)
 
+    def test_reported_extra_control_drift_blocks_routing_and_further_work(self):
+        from wqb.measurement_window import make_window_evidence, EVIDENCE_KEY
+        self.freeze()
+        def measured(arm, extra):
+            row = self.checked(arm=arm, sharpe=1.5, fitness=.8 if arm == 'baseline' else 1.1)
+            metrics = row['metrics']
+            metrics.update(startDate=self.period['start'], endDate=self.period['end'])
+            detail = dict(id=row['alpha_id'], regular=dict(code=row['expression']),
+                          settings=row['settings'] | extra, **{'is': deepcopy(metrics)})
+            pnl = dict(schema=dict(name='pnl', properties=[dict(name='date', type='date'),dict(name='pnl', type='double')]),
+                       records=[[self.period['start'],1.], [self.period['end'],2.]])
+            metrics[EVIDENCE_KEY] = make_window_evidence(row['alpha_id'], detail, pnl)
+            return row
+        # Submitted settings identical; server-reported ON/OFF differs.
+        rows = [measured('baseline',dict(maxTrade='OFF',simulationMode='FULL')),
+                measured('treatment',dict(maxTrade='ON',simulationMode='FULL'))]
+        attachment, snapshot = subject._load(self.run)
+        node = next(n for n in attachment['tree']['nodes'] if n['node_id'] == 'root')
+        route = subject.route_pair(node, subject._measurements(rows))
+        self.assertEqual(route['status'], 'inconclusive', route)
+        self.assertEqual(route['selected_node_ids'], [])
+        self.assertEqual(subject._comparison(node, rows, route, snapshot)['outcome'], 'inconclusive')
+        result = self.advance(rows)
+        self.assertEqual(result['status'], 'inconclusive')
+        self.assertEqual(result['candidates'], [])
+        self.assertEqual(result['accepted_incumbents'], {})
+        # Missing testPeriod on just one arm cannot be equated to the observed value.
+        rows = [measured('baseline',dict(maxTrade='OFF',testPeriod='P0Y0M0D')),
+                measured('treatment',dict(maxTrade='OFF'))]
+        self.assertEqual(subject.route_pair(node, subject._measurements(rows))['status'], 'inconclusive')
+        # Equal extra settings and identical measured window can still proceed.
+        rows = [measured(arm,dict(maxTrade='OFF',maxPosition='OFF',simulationMode='FULL'))
+                for arm in ('baseline','treatment')]
+        route = subject.route_pair(node, subject._measurements(rows))
+        self.assertEqual(route['status'], 'branched')
+        self.assertEqual(subject._comparison(node, rows, route, snapshot)['outcome'], 'accepted')
+
     def test_freeze_authenticates_real_compiler_and_never_rewrites_manifest(self):
         before = (self.run / 'run_manifest.json').read_bytes()
         saved = self.freeze()

@@ -262,7 +262,13 @@ def _measurements(rows: list) -> list:
             state = 'unknown'
         metric = row.get('metrics') if type(row.get('metrics')) is dict else {}
         period = _period(row.get('measurement_period'))
+        controls = None
         if row.get('status') == 'CHECKED':
+            from wqb.measurement_window import EVIDENCE_KEY, verified_reported_controls
+            if EVIDENCE_KEY in metric:
+                controls = verified_reported_controls(row)
+                if controls is None:
+                    state = 'unknown'
             if ('test_period' in row and _period(row['test_period']) != period) or period is None:
                 state = 'unknown'
             if any(key in metric for key in ('startDate', 'endDate')):
@@ -278,6 +284,8 @@ def _measurements(rows: list) -> list:
             scope=row.get('scope'), period=row.get('measurement_period'),
             expression=row.get('expression'), settings=row.get('settings'),
             sharpe=metric.get('sharpe'), returns=metric.get('returns'), evidence_sha256=_digest(row))
+        if controls is not None:
+            measured['reported_controls'] = controls
         result.append(measured)
     return result
 

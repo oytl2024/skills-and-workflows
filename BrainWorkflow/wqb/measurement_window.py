@@ -159,12 +159,14 @@ def verified_window_period(row: dict) -> dict | None:
     The reported identity is checked against full reported expression/settings.
     The submitted expression must match exactly, and every submitted setting
     must exist in the response with identical JSON value AND type. Extra response
-    settings remain evidence, never implicit submission defaults. Submitted scope
+    settings remain evidence, never implicit submission defaults. An explicit
+    returned mode must agree with the submitted mode (omitted means FULL). Submitted scope
     requires nonempty region/universe and an explicit nonnegative integer delay.
     Optional row identity fields bind ORIGINAL submitted settings, not the full
     reported settings. No immutable identity is rewritten or normalized.
     """
     from wqb.cli import simulation_identity_hash
+    from wqb.simulation_settings_contract import reported_mode_conflicts
 
     try:
         if type(row) is not dict or type(row.get('metrics')) is not dict:
@@ -195,6 +197,7 @@ def verified_window_period(row: dict) -> dict | None:
         if (any(type(settings.get(key)) is not str or not settings[key].strip()
                 for key in ('region', 'universe'))
                 or type(settings.get('delay')) is not int or settings['delay'] < 0
+                or reported_mode_conflicts(settings, reported_settings)
                 or any(type(key) is not str or key not in reported_settings
                        or not _same_json(value, reported_settings[key]) for key, value in settings.items())):
             return None
@@ -220,6 +223,29 @@ def verified_window_period(row: dict) -> dict | None:
         return deepcopy(period)
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
         return None
+
+
+def verified_reported_controls(row: dict) -> dict | None:
+    """Return only actually observed extra controls from a verified window.
+
+    None denotes absent or unusable evidence (not equality to an empty mapping).
+    Preserve every extra response field, even unknown ones and response dates:
+    their semantic impact is not established. Do not materialize any default.
+    """
+    if verified_window_period(row) is None:
+        return None
+    reported = row['metrics'][EVIDENCE_KEY]['reported_settings']
+    return deepcopy({key: value for key, value in reported.items() if key not in row['settings']})
+
+
+def reported_controls_match(left: dict | None, right: dict | None) -> bool:
+    """Compare observed extra controls exactly, including types and missing keys.
+
+    None/None preserves the legacy date-only comparison path; it does not
+    certify that the unobserved controls were equal.
+    """
+    return (type(left) in (dict, type(None)) and type(right) in (dict, type(None))
+            and _same_json(left, right))
 
 
 def _pending(alpha_id: str, reason: str) -> requests.RequestException:

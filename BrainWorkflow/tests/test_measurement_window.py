@@ -270,6 +270,20 @@ class MeasurementWindowTests(unittest.TestCase):
         self.detail['settings']['maxTrade'] = 'ON'
         self.assertEqual(receipt['reported_settings']['maxTrade'], 'OFF')
 
+    def test_omitted_simulation_mode_is_full_not_quick(self):
+        submitted = deepcopy(self.detail['settings'])
+        for mode, valid in (('FULL', True), ('QUICK', False), ('REGULAR', False), (None, False)):
+            with self.subTest(mode=mode):
+                self.detail['settings']['simulationMode'] = mode
+                receipt = make_window_evidence('fixture1', self.detail, self.series)
+                row = measured(self.detail, receipt)
+                row['settings'] = deepcopy(submitted)
+                self.assertEqual(verified_window_period(row) is not None, valid)
+                self.assertEqual(receipt['reported_settings']['simulationMode'], mode)
+        self.detail['settings']['simulationMode'] = 'QUICK'
+        receipt = make_window_evidence('fixture1', self.detail, self.series)
+        self.assertEqual(verified_window_period(measured(self.detail, receipt)), receipt['period'])
+
     def test_submitted_settings_subset_requires_strict_json_values_and_scope(self):
         """Input: changed submitted values/types or missing scope. Output: rejection despite self-consistent row hash."""
         self.detail['settings'].update(decay=2, truncation=0.08,
