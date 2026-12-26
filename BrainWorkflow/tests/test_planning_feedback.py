@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 class PlanningFeedbackTests(unittest.TestCase):
@@ -113,13 +113,34 @@ class PlanningFeedbackTests(unittest.TestCase):
             usage = json.loads((Path(directory) / 'planning_token_usage.json').read_text(encoding='utf-8'))
             self.assertEqual(usage['attempts'][0]['status'], 'unknown')
 
+    def test_initial_correction_does_not_retry_unknown_or_over_budget_return(self):
+        from wqb import codex_ai_worker as worker
+        for metered in (False,True):
+            with self.subTest(metered=metered),tempfile.TemporaryDirectory() as directory:
+                output=Path(directory)/'a.json'
+                prior=dict(hypothesis='Fixture hypothesis.',baseline='bad')
+                def execute(argv,*args):
+                    output.write_text(json.dumps(prior))
+                    usage=json.dumps(dict(type='turn.completed',usage=dict(input_tokens=200,
+                        cached_input_tokens=0,output_tokens=10))) if metered else ''
+                    return subprocess.CompletedProcess(argv,0,usage,'')
+                gate=Mock(return_value=False)
+                with patch('wqb.ai_checkpoints._run_cancellable',side_effect=execute) as dispatch:
+                    result=worker._run_planning_feedback(['codex','exec','initial'],output,
+                        lambda _:dict(valid=False,diagnostics=[dict(message='invalid expression')]),lambda:None,
+                        max_drafts=2,retry_gate=gate)
+                self.assertEqual(dispatch.call_count,1)
+                self.assertEqual(gate.call_count,1 if metered else 0)
+                self.assertEqual(result['designs'],[])
+
     def test_exhausted_known_drafts_return_explicit_empty_plan(self):
         from wqb import codex_ai_worker as worker
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)/'a.json'
             def execute(argv, *args):
                 output.write_text('{}')
-                return subprocess.CompletedProcess(argv, 0, '', '')
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(type='turn.completed',
+                    usage=dict(input_tokens=10,cached_input_tokens=0,output_tokens=1))), '')
             with patch('wqb.ai_checkpoints._run_cancellable', side_effect=execute) as run:
                 result = worker._run_planning_feedback(['codex', 'exec', 'initial'], output,
                     lambda _: dict(valid=False, diagnostics=['invalid tree']), lambda: None)

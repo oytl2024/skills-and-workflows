@@ -47,6 +47,7 @@ class ModelCostTests(unittest.TestCase):
             receipt = json.loads(path.read_text())
             self.assertEqual(receipt['input_sha256'],hashlib.sha256(source.read_bytes()).hexdigest())
             self.assertEqual(receipt['checkpoint_type'],'research_reflection')
+            self.assertEqual(receipt['requested_adapter'],'codex')
             self.assertEqual(receipt['attempts'][0]['usage'],dict(input_tokens=100,cached_input_tokens=40,output_tokens=10))
             with self.assertRaisesRegex(ValueError,'usage receipt'):
                 run_worker(source,source.parent/'output.json')

@@ -58,6 +58,24 @@ class ScoutWireTests(unittest.TestCase):
         self.assertEqual(result['designs'][0]['baseline']['args'][0],dict(kind='field',dataset_id='d',field_id='f'))
         self.assertEqual(result['designs'][0]['treatment']['args'][1],dict(kind='field',dataset_id='n',field_id='news'))
 
+    def test_plain_formula_and_bounded_double_encoding_normalize_without_inventing_expression(self):
+        from wqb.expression_tools import expression_ast
+        resources=dict(field_rows=[dict(field_id='f',dataset_id='d'),dict(field_id='news',dataset_id='n')])
+        resolver=lambda formula:expression_ast(formula,resources)
+        for baseline,treatment in (
+                ('rank(f)','add(rank(f),news)'),
+                (json.dumps(json.dumps(['rank',['$','d','f']])),
+                 json.dumps(json.dumps(['add',['rank',['$','d','f']],['$','n','news']]))),
+                (['rank',['$','d','f']],['add',['rank',['$','d','f']],['$','n','news']])):
+            wire=dict(self.fork,baseline=baseline,treatment=treatment,repair_recipe='{}')
+            with self.subTest(baseline=baseline):
+                answer=normalize_scout_wire(self.canonical,wire,incremental=False,formula_resolver=resolver)
+                self.assertEqual(answer['designs'][0]['baseline'],expression_ast('rank(f)',resources))
+                self.assertEqual(answer['designs'][0]['treatment'],expression_ast('add(rank(f),news)',resources))
+        with self.assertRaises(ValueError):
+            normalize_scout_wire(self.canonical,dict(self.fork,baseline='invented_field',repair_recipe='{}'),
+                incremental=False,formula_resolver=resolver)
+
     def test_measured_parent_placeholder_reuses_exact_ast_without_rewriting_baseline(self):
         from tests.test_expression_tools import call,field
         parent=call('rank',field('f','d'))

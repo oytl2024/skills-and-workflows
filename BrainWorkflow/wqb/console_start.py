@@ -51,6 +51,10 @@ def load_start_config(paths) -> dict:
         config.update(load_config(yaml_path))
     for relative in ('configs/workflow_defaults.example.json', 'configs/workflow_local.json'):
         config.update(_read(configuration, relative, optional=True) or {})
+    from wqb.live_research_resources import live_mode
+    if live_mode(config):
+        from wqb.llm_executor import assert_autonomous_research
+        assert_autonomous_research(config)
     clean = {key: config[key] for key in START_CONFIG_FIELDS if key in config}
     if any(type(value) not in (str, int, float, bool) for value in clean.values()):
         raise ValueError('Console Start settings must be scalar values')
@@ -134,6 +138,8 @@ def load_start_config(paths) -> dict:
         # The second application Start still must explicitly acknowledge the
         # prepared group; previously sealed previews cannot be upgraded.
         if clean.get('live_api_enabled') is True:
+            from wqb.llm_executor import require_adapter
+            require_adapter(clean)
             clean['scout_launch']=True
         else:
             clean.pop('scout_launch',None)

@@ -193,10 +193,20 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 for name,definition in [('rank','rank(x)'),('add','add(x,y)'),('multiply','multiply(x,y)')]]]
             def model(_):
                 query_design_task(directory,'get_datafields',{});query_design_task(directory,'get_operators',{})
+                from wqb.retrieval_research_planning import read_design_task
+                from tests.test_model_schema_transport import scout_wire_answer
+                wire=scout_wire_answer(read_design_task(directory)['brief']['output_schema'],answer)
+                wire.update(baseline='rank(add(a,b))',treatment='rank(multiply(a,b))')
+                invalid=query_design_task(directory,'validate',dict(scout_draft=dict(wire,treatment='rank(multiply(a,invented))')))
+                self.assertFalse(invalid['valid'],invalid)
+                self.assertIn('field',invalid['diagnostics'][0]['message'])
+                same_wire=query_design_task(directory,'validate',dict(scout_draft=wire))
+                self.assertTrue(same_wire['valid'],same_wire)
                 validated=query_design_task(directory,'validate',dict(answer=answer))
                 self.assertTrue(validated['valid'],validated)
                 self.assertEqual(validated['scout_expansion'],dict(kind='new_economic_interaction',added_fields=[],
                     economic_meaning='proposed_unverified'))
+                self.assertEqual(same_wire['scout_expansion'],validated['scout_expansion'])
                 return answer
             with patch('wqb.client.WQBClient',return_value=client):
                 result=prepare_retrieval_design(directory,root/'knowledge',SCOPE,dict(option_id='test'),config,
@@ -333,7 +343,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, required_case=None, deterministic=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -350,16 +360,8 @@ class LiveResearchPlanningTests(unittest.TestCase):
             initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=launch)
         if token_budget is not None:
             config['planning_token_budget']=token_budget
-        if required_case:
-            config['planning_field_focus']=['new','novel']
-            config['planning_required_fields']=dict(baseline=[['d','signal']],
-                treatment=[['d','signal'],['new','missing' if required_case=='missing' else 'novel']])
-            config['retrieval_max_queries']=4 if required_case=='no_lookups' else 5
-        if deterministic:
-            value=_economic_design()
-            config.update(planning_hypothesis=value['hypothesis'],planning_required_fields=dict(
-                baseline=[['d','signal']],treatment=[['d','signal']]),
-                planning_contrast={key:value[key] for key in ('baseline','treatment','repair_recipe')})
+        if lookup_budget is not None:
+            config['retrieval_max_queries']=lookup_budget
         # Ordinary saved live_api permission, no hidden Scout launch override.
         config['research_policy'] = dict(preplanned_tree_version=1, execution_package_version=1,
             retrieval_design_version=1, direct_knowledge_version=1, live_mcp_version=1)
@@ -370,9 +372,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
         client = Mock()
         def resources(path):
             if path.startswith('/data-fields?'):
-                return _fictional_field_page(path,parent_case or ('hidden' if required_case else None),lanes)
+                return _fictional_field_page(path,parent_case,lanes)
             if path=='/operators':
-                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='add',definition='add(x,y)')] if required_case else [])
+                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]
             self.fail('unexpected fictional resource '+path)
         client.get_json.side_effect=resources
         models, jobs = [], []
@@ -386,8 +388,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 with patch.object(codex_ai_worker.sys,'argv',['worker',argv[-2],argv[-1]]):
                     code=codex_ai_worker.main()
                 return subprocess.CompletedProcess(argv,code,'','worker error' if code else '')
-            index=len(models)
-            directory=next(jobs[0][0].runs_root.glob(f'start_preflight/preplanned/*/retrieval/lane-{index}'))
+            directory=Path(argv[argv.index('-C')+1])
+            index=int(directory.name.rsplit('-',1)[1])
+            already_called=directory in models
             brief=read_design_task(directory)['brief']
             models.append(directory)
             self.assertEqual((brief['plan_depth'],brief['max_width'],brief['scout_fork_limit']),(1,1,depth))
@@ -398,21 +401,21 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertNotIn('tree',actual_schema['properties'])
             from copy import deepcopy
             planned=deepcopy(answer)
-            if required_case:
+            if lookup_budget==3:
                 facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
-                self.assertEqual(facts['required_fields_by_arm'],config['planning_required_fields'])
-                self.assertEqual([row[:2] for row in facts['fields']],[['d','signal'],['new','novel']])
-                if required_case=='no_lookups':
-                    self.assertEqual(facts['remaining_model_lookups'],0)
-                    self.assertIn('mcp_servers.brain_research.enabled=false',argv)
-                    self.assertIn('mcp_servers.brain_research.required=false',argv)
-                if required_case in ('valid','no_lookups'):
-                    from tests.test_expression_tools import call,field,literal
-                    planned['designs'][0]['treatment']=call('rank',call('add',call('ts_delta',field('signal','d'),literal(22)),field('novel','new')))
+                self.assertEqual(facts['remaining_model_lookups'],0)
+                self.assertIn('mcp_servers.brain_research.enabled=false',argv)
+                self.assertIn('mcp_servers.brain_research.required=false',argv)
             if index==1:
                 from tests.test_expression_tools import call,field,literal
                 planned['designs'][0]=_economic_design('other','e')
-            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(scout_wire_answer(brief['output_schema'],planned)))
+            wire=scout_wire_answer(brief['output_schema'],planned)
+            if initial_retry and not already_called:
+                wire['baseline']='rank(invented_field)'
+            if initial_retry and already_called:
+                self.assertIn('Correct only technical expression errors',argv[-1])
+                self.assertIn('invented_field',argv[-1])
+            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
                 usage=dict(input_tokens=200,cached_input_tokens=50,output_tokens=40))),'')
         def background(scoped, form, action):
@@ -435,12 +438,8 @@ class LiveResearchPlanningTests(unittest.TestCase):
             result=console_start.execute_start(scoped,form,request['request_id'])
             if expect_preparation_block:
                 self.assertFalse(result['passed'],result)
-                self.assertEqual(len(models),0 if required_case=='missing' else 1)
+                self.assertEqual(len(models),1)
                 launcher.assert_not_called()
-                if required_case=='missing':
-                    from wqb.model_preflight import verified_preflight
-                    source,=scoped.runs_root.glob('start_preflight/preplanned/*/retrieval/lane-0/stages/ai/ai_checkpoint_runs/*/*/input.json')
-                    self.assertEqual(verified_preflight(source)['reason'],'required_field_missing')
                 return
             self.assertTrue(result['passed'],result)
             Path(job.stdout_path).write_text(json.dumps(result),encoding='utf8')
@@ -452,7 +451,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             console_server._complete_start_job(scoped,completed)
             task=read_task(host.paths.runs_root,accepted['task_id'])
             self.assertEqual(task['status'],'prepared')
-            self.assertEqual(len(models),0 if deterministic else lanes)
+            self.assertEqual(len(models),lanes+int(initial_retry))
             group=read_group(Path(task['group_dir']))
             self.assertEqual(group['desired_state'],'paused')
             frozen=console_start.read_start_request(scoped.runs_root)
@@ -483,31 +482,41 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_independent_console_start_prepares_but_cannot_launch_preview(self):
         self._incremental_console_prepare()
 
-    def test_explicit_typed_preregistered_contrast_seals_via_normal_start_without_model(self):
-        host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,deterministic=True)
-        self.assertEqual(models,[])
-        from wqb.scout_token_budget import inspect_budget
-        self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=0,reason=None))
-        from wqb.scout_field_contract import verified_preregistered_initials
-        self.assertEqual(len(verified_preregistered_initials(scoped.runs_root)),1)
-        from wqb.retrieval_research_planning import read_design_task,_save
-        directory,=verified_preregistered_initials(scoped.runs_root)
-        altered=read_design_task(directory)
-        altered['answer']['summary']='changed source'
-        _save(directory,altered)
-        self.assertEqual(inspect_budget(scoped.runs_root,16000,1)['reason'],'token_usage_unknown')
+    def test_normal_live_start_refuses_external_research_inputs_before_planning(self):
+        from tests.test_console_start import PreplannedConsoleStartTests
+        from wqb.console_start import load_start_config
+        host=PreplannedConsoleStartTests();host.setUp();self.addCleanup(host.doCleanups)
+        config=dict(host.config,independent_tasks_version=1,live_api_enabled=True,live_mcp_version=1,
+                    expression_tool_version=1,task_simulation_cap=4,research_policy=dict(preplanned_tree_version=1,
+                    execution_package_version=1,retrieval_design_version=1,live_mcp_version=1))
+        file=host.paths.workflow_root/'configs/workflow_local.json'
+        for key,value in [('planning_hypothesis','not generated by the model'),
+                          ('planning_contrast',{}),('planning_required_fields',{}),('planning_field_focus',['d','signal'])]:
+            with self.subTest(key=key):
+                file.write_text(json.dumps(dict(config,**{key:value})))
+                with self.assertRaisesRegex(ValueError,'Autonomous.*model'):
+                    load_start_config(host.paths)
 
-    def test_two_preregistered_fields_preloaded_and_seal_valid(self):
-        self._incremental_console_prepare(launch=True,required_case='valid')
+    def test_initial_technical_failure_is_corrected_by_the_same_model_within_budget(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,initial_retry=True)
+        self.assertEqual(len(models),2)
+        self.assertEqual(models[0],models[1])
+        from wqb.scout_token_budget import inspect_budget
+        self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=480,reason=None))
+
+    def test_initial_technical_failure_does_not_bypass_token_budget(self):
+        self._incremental_console_prepare(launch=True,initial_retry=True,token_budget=300,expect_preparation_block=True)
+
+    def test_normal_start_seals_only_after_model_receipt(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True)
+        self.assertEqual(len(models),1)
+        from wqb.scout_token_budget import inspect_budget
+        self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=240,reason=None))
+        from wqb.scout_field_contract import verified_preregistered_initials
+        self.assertEqual(verified_preregistered_initials(scoped.runs_root),[])
 
     def test_zero_remaining_lookup_disables_only_per_process_brain_server(self):
-        self._incremental_console_prepare(launch=True,required_case='no_lookups')
-
-    def test_preregistered_treatment_missing_required_field_refuses_seal(self):
-        self._incremental_console_prepare(launch=True,required_case='wrong',expect_preparation_block=True)
-
-    def test_missing_scoped_required_field_never_invokes_model(self):
-        self._incremental_console_prepare(launch=True,required_case='missing',expect_preparation_block=True)
+        self._incremental_console_prepare(launch=True,lookup_budget=3)
 
     def test_incremental_launch_opt_in_is_frozen_in_new_independent_start(self):
         self._incremental_console_prepare(launch=True)
@@ -529,14 +538,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Scout launch|pause_after_seal|independent tasks'):
                 load_start_config(host.paths)
 
-    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, deterministic=False):
+    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None):
         from types import SimpleNamespace
         from wqb import console_start, research_group_driver as driver
         from wqb.research_group import read_group, resume_group
         from wqb.research_task_console import start_task
         from wqb.research_tasks import read_task
         from wqb.orchestrator import OrchestratorPaths
-        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=token_budget,deterministic=deterministic)
+        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=token_budget)
         path=Path(group['group_dir'])
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
         frozen=console_start.read_start_request(scoped.runs_root)
@@ -568,7 +577,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(receipt['group_dispatch']['request_revision'],current['request_revision'])
         self.assertEqual(receipt['group_dispatch']['status'],'acknowledged')
         self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
-        self.assertEqual(len(models),0 if deterministic else lanes)
+        self.assertEqual(len(models),lanes)
         run=scoped.runs_root/current['lanes'][0]['run_id']
         worker=json.loads((run/'runtime/group_worker.json').read_text())
         self.assertEqual(worker['status'],'spawned')
@@ -672,7 +681,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
             self.assertEqual(json.loads((old_job/'job.json').read_text()),exited)
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, deterministic=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -689,7 +698,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import scout_wire_answer
         from tests.test_preplanned_research_acceptance import OfflineResearchTransport
-        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=200 if token_case=="overshoot" else 300 if token_case=="late" else 500 if token_case=="shared" else None,deterministic=deterministic)
+        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=200 if token_case=="overshoot" else 300 if token_case=="late" else 500 if token_case=="shared" else None)
         runs=[scoped.runs_root/lane['run_id'] for lane in group['lanes']]
         if token_case == 'missing':
             receipt,=scoped.runs_root.glob('start_preflight/preplanned/*/retrieval/lane-0/stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json')
@@ -1062,7 +1071,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertFalse(archived['candidate_evidence'])
                 self.assertEqual(transport.posted,seen)
                 self.assertEqual(len(model_calls),count)
-        if deterministic and cost_case:
+        if bounded_case and cost_case:
             self.assertEqual(len(transport.posted),3)
             self.assertEqual(len(set(transport.posted)),3)
             self.assertEqual(len(model_calls),1 if invalid_feedback else 0)
@@ -1080,15 +1089,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertIn('draft_rejected',report)
                 self.assertIn('rejection_sha256',archived['adaptive_scout'])
             return
-        if deterministic:
+        if bounded_case:
             self.assertEqual(len(transport.posted),2)
             self.assertEqual(model_calls,[])
             self.assertEqual(read_daily_budget(run)['task_used'],2)
             ended=refresh_task(host.paths,task['task_id'])
             self.assertEqual(ended['status'],'completed_no_candidate')
             report=json.loads(Path(ended['report_path']).read_text().split('```json\n',1)[1].split('\n```',1)[0])
-            self.assertEqual(report['model_cost_evidence']['preregistered_contrast_without_cli_model_count'],1)
-            self.assertEqual(report['model_cost_evidence']['measured_attempts'],0)
+            self.assertNotIn('preregistered_contrast_without_cli_model_count',report['model_cost_evidence'])
+            self.assertEqual(report['model_cost_evidence']['measured_attempts'],1)
             self.assertIsNone(report['model_cost_evidence']['full_workflow_tokens'])
             if theme_case:
                 self.assertEqual(sum(path.endswith('/check') for _,path in transport.calls),2)
@@ -1200,16 +1209,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self._incremental_normal_driver(cap=4,depth=3,large_feedback=True)
 
     def test_realistic_duplicate_theme_and_threshold_warning_pair_retires_without_check_retry(self):
-        self._incremental_normal_driver(cap=2,depth=1,deterministic=True,theme_case=True)
+        self._incremental_normal_driver(cap=2,depth=1,bounded_case=True,theme_case=True)
 
     def test_rejected_feedback_keeps_strong_incumbent_and_one_remaining_repair(self):
-        self._incremental_normal_driver(cap=3,depth=2,deterministic=True,cost_case=True,invalid_feedback=True)
+        self._incremental_normal_driver(cap=3,depth=2,bounded_case=True,cost_case=True,invalid_feedback=True)
 
     def test_measured_high_turnover_signal_reaches_bounded_repair_via_normal_worker(self):
-        self._incremental_normal_driver(cap=3,depth=1,deterministic=True,cost_case=True)
+        self._incremental_normal_driver(cap=3,depth=1,bounded_case=True,cost_case=True)
 
-    def test_explicit_typed_preregistered_pair_drives_actual_worker_without_model(self):
-        self._incremental_normal_driver(cap=2,depth=1,deterministic=True)
+    def test_model_generated_pair_drives_actual_worker_at_small_budget(self):
+        self._incremental_normal_driver(cap=2,depth=1,bounded_case=True)
 
     def test_negative_pair_with_no_reverse_and_overshot_tokens_retires(self):
         self._incremental_normal_driver(token_case='overshoot',negative_pair=True)

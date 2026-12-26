@@ -44,7 +44,7 @@ class RequiredFieldTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preregistered_answer(dict(config,planning_contrast=wrong))
 
-    def test_new_console_typed_contrast_rejects_same_hypothesis_before_resource_reads(self):
+    def test_new_console_refuses_external_contrast_before_resource_reads(self):
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb.console_start import load_start_config
         host=PreplannedConsoleStartTests(); host.setUp(); self.addCleanup(host.doCleanups)
@@ -54,7 +54,7 @@ class RequiredFieldTests(unittest.TestCase):
             planning_contrast=dict(baseline=base,treatment=call('ts_mean',base,literal(5)),repair_recipe={}),
             research_policy=dict(preplanned_tree_version=1,execution_package_version=1,retrieval_design_version=1,live_mcp_version=1))
         (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config))
-        with self.assertRaisesRegex(ValueError,'Repair'):
+        with self.assertRaisesRegex(ValueError,'Autonomous.*model'):
             load_start_config(host.paths)
 
     def test_invalid_requirements_fail_closed(self):

@@ -90,14 +90,12 @@ def initial_model_projection(run: Path) -> dict:
 
 def create_initial_model_runner(run: Path, config: dict):
     """Input: owning run Path/config dict. Output: callable(dict)->dict; one cancellable readonly model task."""
-    from wqb.workflow_driver import resolve_ai_executor_argv
+    from wqb.llm_executor import require_adapter
     run = Path(run).absolute()
     if any(p.is_symlink() or p.is_junction() for p in (run, *run.parents)):
         raise ValueError('initial model run cannot traverse links')
     run = run.resolve(strict=True)
-    if config.get('ai_executor') != 'codex':
-        raise ValueError('initial planning requires the readonly Codex executor')
-    argv = resolve_ai_executor_argv(dict(ai_executor='codex'))
+    argv = require_adapter(config).argv()
     request_path = _safe(run.parent, 'console_start/request.json')
     request = planning._read(request_path) if request_path.exists() else None
     from wqb.research_group import group_for_run

@@ -298,15 +298,17 @@ def _authority(run, *, readonly=False):
     _, task = task_for_root(run.parent)
     start = read_start_request(run.parent)
     config = start.get('preplanned_config', {})
+    from wqb.llm_executor import registered, assert_autonomous_research
     if (group.get('scout_fork_limit') is None or task.get('group_dir') != group['group_dir']
             or start.get('status') != 'completed' or start.get('group_dir') != group['group_dir']
             or not start.get('request_id') or start.get('group_dispatch',{}).get('status') != 'acknowledged'
             or not start['group_dispatch'].get('request_revision')
             or config.get('incremental_scout') is not True or config.get('task_simulation_cap') != group['task_simulation_cap']
             or config.get('scout_launch') is not True or group.get('scout_launch') is not True
-            or config.get('ai_executor') != 'codex' or config.get('plan_depth', config.get('research_policy',{}).get('plan_depth',2)) != group['scout_fork_limit']):
+            or not registered(config.get('ai_executor')) or config.get('plan_depth', config.get('research_policy',{}).get('plan_depth',2)) != group['scout_fork_limit']):
         raise ValueError('incremental Scout original Start authority changed')
     if not readonly:
+        assert_autonomous_research(config)
         if task['status'] != 'running' or start['group_dispatch']['request_revision'] != group['request_revision']:
             raise ValueError('incremental Scout is not authorized to continue')
         _boundary(run)

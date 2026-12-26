@@ -51,6 +51,9 @@ def scout_wire_answer(canonical, answer):
     else:
         value=dict(summary=answer['summary'],action='stop',hypothesis='',baseline=None,treatment=None,
             repair_recipe={},data_characteristics=[])
+    for key in ('baseline','treatment'):
+        if not isinstance(value[key],str):
+            value[key]=json.dumps(value[key],ensure_ascii=False)
     return wire_answer(scout_wire_schema(canonical),value)
 
 

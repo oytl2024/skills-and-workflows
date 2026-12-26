@@ -65,7 +65,7 @@ def _platform_rejections(status: dict) -> list[dict]:
 
 def _planning_tokens(paths: list[Path]) -> dict:
     """Input: task-local usage receipt paths. Output: measured subtotal and explicit coverage gaps."""
-    from wqb.codex_ai_worker import PLANNING_TOKEN_FIELDS
+    from wqb.llm_executor import PLANNING_TOKEN_FIELDS
     subtotal = dict.fromkeys(PLANNING_TOKEN_FIELDS, 0)
     measured = uncertain = unreadable = 0
     no_dispatch_reasons = {}
@@ -120,6 +120,7 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
     for path in receipts:
         by_parent.setdefault(path.parent, []).append(path)
     bound, stages, missing, ambiguous, legacy = [], {}, 0, 0, 0
+    by_adapter={}
     wire_sizes = dict(receipts_with_sizes=0,initial_prompt_utf8_bytes=0,output_schema_utf8_bytes=0)
     for owners in by_attempt.values():
         if len(owners) != 1:
@@ -155,6 +156,10 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
             missing += 1
             continue
         bound.append(path)
+        from wqb.llm_executor import registered
+        adapter=receipt.get('requested_adapter')
+        if registered(adapter):
+            by_adapter.setdefault(adapter,[]).append(path)
         stages.setdefault(kind, []).append(path)
         if all(type(receipt.get(key)) is int and receipt[key]>0 for key in
                ('initial_prompt_utf8_bytes','output_schema_utf8_bytes')):
@@ -176,7 +181,9 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
                 by_checkpoint_type={key: _planning_tokens(paths) for key, paths in sorted(stages.items())},
                 full_workflow_tokens=None,
                 coverage='checkpoint_bound_reported_cli_usage_only',
-                **(dict(observed_wire_sizes=wire_sizes) if wire_sizes['receipts_with_sizes'] else {}))
+                **(dict(observed_wire_sizes=wire_sizes) if wire_sizes['receipts_with_sizes'] else {}),
+                **(dict(by_adapter={key:_planning_tokens(values) for key,values in sorted(by_adapter.items())},
+                        adapter_unattributed_receipts=len(bound)-sum(map(len,by_adapter.values()))) if by_adapter else {}))
 
 
 def _http_costs(paths: list[Path]) -> dict:
@@ -430,16 +437,27 @@ def render_report(task: dict) -> str:
     unique_identities = len({digest for _, digest in checked_identities})
     cost_evidence = _checkpoint_model_costs(checkpoint_inputs, model_usage_paths)
     try:
+        from wqb.console_start import read_start_request
+        from wqb.llm_executor import EXTERNAL_RESEARCH_INPUTS
+        if EXTERNAL_RESEARCH_INPUTS.intersection(read_start_request(root).get('preplanned_config',{})):
+            metadata['research_origin']='externally_seeded_backend_diagnostic'
+    except (OSError,ValueError,TypeError,KeyError):
+        pass
+    try:
         from wqb.scout_field_contract import verified_preregistered_initials
         sources=verified_preregistered_initials(root)
         if sources:
             cost_evidence['preregistered_contrast_without_cli_model_count']=len(sources)
             cost_evidence['preregistered_external_research_tokens']=None
+            metadata['research_origin']='externally_seeded_backend_diagnostic'
     except (OSError,ValueError,TypeError,KeyError):
         cost_evidence['preregistered_source_verification']='unknown'
     # A ratio for bound checkpoint work only; unknown/partial receipts never become zero cost.
     measured = cost_evidence['measured_input_plus_output_tokens']
-    complete_local = (measured is not None and all(cost_evidence[key] == 0 for key in
+    complete_local = (measured is not None and metadata.get('research_origin')!='externally_seeded_backend_diagnostic'
+                      and not cost_evidence.get('preregistered_contrast_without_cli_model_count')
+                      and not cost_evidence.get('preregistered_source_verification')
+                      and all(cost_evidence[key] == 0 for key in
         ('missing_or_unbound_checkpoint_receipts', 'unreadable_receipts', 'uncertain_attempts', 'detached_receipts')))
     cost_evidence['checkpoint_tokens_per_checked_identity'] = (
         measured / unique_identities if complete_local and unique_identities else None)

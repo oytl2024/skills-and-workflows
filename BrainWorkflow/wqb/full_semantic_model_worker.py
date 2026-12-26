@@ -72,18 +72,17 @@ def create_full_semantic_model_runner(root: Path, plan: dict, config: dict):
         full_semantic_output_schema, validate_full_semantic_output, require_full_semantic_reservation)
     from wqb.lockfile import json_lock_transition_guard
     from wqb.semantic_compilation import _safe
-    from wqb.workflow_driver import resolve_ai_executor_argv
+    from wqb.llm_executor import require_adapter
     root = Path(root).absolute()
     if any(path.is_symlink() or path.is_junction() for path in (root, *root.parents)):
         raise ValueError('linked explanation root denied')
     root = root.resolve(strict=True)
-    if config.get('ai_executor', 'codex') != 'codex':
-        raise ValueError('full semantic explanations require the readonly Codex executor')
+    adapter=require_adapter(dict(config,ai_executor=config.get('ai_executor','codex')))
     key = plan.get('content_key')
     if not isinstance(key, str) or not re.fullmatch(r'[a-f0-9]{64}', key):
         raise ValueError('invalid explanation plan identity')
     plan_control = _safe(root, f'machine/semantic_jobs/{key}/control.json')
-    argv = resolve_ai_executor_argv(dict(ai_executor='codex'))
+    argv = adapter.argv()
 
     def runner(*, job: dict, output_schema: dict, deadline: float) -> dict:
         """Input: verified job/schema/absolute epoch deadline. Output: complete validated answer, one model attempt."""

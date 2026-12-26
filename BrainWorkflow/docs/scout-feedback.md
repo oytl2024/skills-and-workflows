@@ -75,11 +75,15 @@ Start/Stop buttons: read the current application snapshot, then submit
 unique command ID; observe the preparation and acknowledge the held Start
 through the same command endpoint. Read status/results through the application
 and its task report. Do not use a private runner to submit simulations, alter
-frozen task configuration or synthesize a model response. In particular,
-pre-registered expression/contrast fixtures can test backend behavior and
-produce real server measurements, but do not establish full normal-user
-model-to-Scout-to-Repair acceptance or full-workflow token efficiency. The
-ordinary run must invoke its configured planner normally. Uncertain command
+frozen task configuration or synthesize a model response. The normal Scout Start rejects externally seeded hypotheses, field focus,
+required fields and typed contrasts; those are not an autonomous model run.
+Previously measured manually seeded experiments remain historical backend
+diagnostics, not scientific acceptance of the autonomous planner. Their
+explicitly marked reports remain user-readable but are excluded from the
+autonomous model's report browsing; their checkpoint-only cost cannot represent
+autonomous generation efficiency. The ordinary
+run must invoke its configured planner normally, with only task scope, returned
+resource evidence and prior verified model-generated research observations. Uncertain command
 outcomes must be reconciled using application receipts, not replayed blindly.
 
 A code/contract maintenance blocker is not a failed scientific result. The
@@ -116,6 +120,37 @@ Start and the second Start must be acknowledged.
 Local testing is limited to code validation and fictional interface fixtures;
 actual strategy backtests occur only on WorldQuant BRAIN's server. No synthetic
 metric, fixture token receipt or local estimate establishes live performance.
+
+## LLM adapter and reliable expression transport
+
+The application and research coordinator select a registered LLM checkpoint
+adapter (`wqb.llm_executor`); Codex is the installed implementation. The
+adapter receives the exact authenticated task, schema and read-only research
+broker and emits a returned answer plus a bound measured/unknown usage
+receipt. Other registered adapters must satisfy the same contract; they do
+not get alternative execution, resource, validation, budget or research rules.
+No other provider is implicitly selected, and a configured arbitrary command
+cannot become a live research adapter.
+
+Scout models author their own hypothesis and a single flat pair. Formula
+strings or compact JSON AST are supported, including bounded JSON encoding
+variants, without guessing field IDs or inserting economic content. The
+scope-bound parser, compiler and validation gate are common to the model's
+preview and the worker's final validation. The existing `brain_research.query`
+tool (`operation=validate`, `arguments_json={"scout_draft": ...}`) accepts
+exactly the same draft object the model will return and produces technical
+diagnostics. The final worker validates independently even when the model has
+used preview validation. The measured parent reference is resolved from its
+owned receipt, not reconstructed by another agent.
+
+An initial model may make one additional *technical-only* correction of its
+own returned invalid draft when its complete measured receipt, original
+owner, remaining tool budget and shared token budget permit a similarly sized
+call. The hypothesis text must stay unchanged. Unknown or incomplete
+transport outcomes never retry. Later Scout failures retain verified measured
+parents rather than re-running them; all attempts and failures are counted.
+This is not an assurance that every proposed economic idea yields a valid or
+profitable strategy; real normal-application runs must demonstrate reliability.
 
 ## Model-cost admission
 

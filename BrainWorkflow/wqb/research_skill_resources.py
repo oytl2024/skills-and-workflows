@@ -68,7 +68,24 @@ def _report_summary(path: Path, relative: str) -> dict:
     return result
 
 
-def query_skill(root: Path, arguments: dict) -> dict:
+def _externally_seeded_report(path):
+    """Recognize explicit prior typed research provenance without reading trajectory."""
+    with path.open('rb') as stream:
+        head=stream.read(MAX_REPORT_HEADER_BYTES)
+    block=re.match(rb'<!-- research-task-report:v1 -->\n\n# [A-Za-z0-9_-]+\s+```json\n(.*?)\n```',head,re.S)
+    if not block:
+        return False
+    try:
+        metadata=json.loads(block.group(1))
+        cost=metadata.get('model_cost_evidence',{})
+        return (metadata.get('research_origin')=='externally_seeded_backend_diagnostic'
+                or (type(cost.get('preregistered_contrast_without_cli_model_count')) is int
+                    and cost['preregistered_contrast_without_cli_model_count']>0))
+    except (ValueError,TypeError,AttributeError):
+        return False
+
+
+def query_skill(root: Path, arguments: dict, *, autonomous: bool=False) -> dict:
     """Input: knowledge Path and paging/path dict. Output: Markdown guidance page or bounded path listing."""
     root = Path(root)
     if not isinstance(arguments, dict):
@@ -82,6 +99,8 @@ def query_skill(root: Path, arguments: dict) -> dict:
         path = _path(root, arguments['path'])
         if path.suffix != '.md' or not path.is_file():
             raise ValueError('Skill resources must be existing Markdown files')
+        if autonomous and arguments['path'].startswith('researchreport/') and _externally_seeded_report(path):
+            raise ValueError('External-input backend diagnostics are excluded from autonomous model guidance')
         if arguments.get('summary'):
             if not arguments['path'].startswith('researchreport/') or set(arguments) != {'path', 'summary'}:
                 raise ValueError('summary requires a report path and no paging arguments')
@@ -113,6 +132,8 @@ def query_skill(root: Path, arguments: dict) -> dict:
                 if path.suffix == '.md':
                     relative = path.relative_to(root).as_posix()
                     _path(root, relative)
+                    if autonomous and relative.startswith('researchreport/') and _externally_seeded_report(path):
+                        continue
                     items.append(dict(path=relative))
                     if len(items) > MAX_DISCOVERY_FILES:
                         raise ValueError('Skill discovery exceeds file budget')

@@ -557,6 +557,9 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
         from wqb.live_research_resources import live_mode
         generic = expression_mode(config)
         incremental = bool(retrieval and generic and live_mode(config))
+        if incremental:
+            from wqb.llm_executor import assert_autonomous_research
+            assert_autonomous_research(config)
         from wqb.research_tasks import task_for_root
         if (authority.get('enable_live_api') is True and not incremental
                 and (config.get('independent_tasks_version') == 1 or task_for_root(Path(paths.run_root)))):
@@ -615,17 +618,9 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
             from wqb.scout_token_budget import token_limit
             planning_budget = token_limit(config, policy['parallel_workflows'])
             identity['planning_token_budget'] = planning_budget
-            from wqb.scout_field_contract import required_fields, preregistered_hypothesis
-            if 'planning_contrast' in config:
-                if policy['parallel_workflows']!=1:
-                    raise ValueError('one preregistered typed contrast requires one distinct lane')
-                from wqb.scout_field_contract import validate_new_preregistered_contrast
-                validate_new_preregistered_contrast(config)
-                identity['planning_contrast']=deepcopy(config['planning_contrast'])
-            if 'planning_hypothesis' in config:
-                identity['planning_hypothesis']=preregistered_hypothesis(config)
-            if 'planning_required_fields' in config:
-                identity['planning_required_fields']=required_fields(config)
+            if 'ai_executor' in config:
+                from wqb.llm_executor import require_adapter
+                identity['ai_executor']=require_adapter(config).name
             identity['scout_fork_limit'] = fork_limit
             if launch is not None:
                 identity['scout_launch'] = launch
@@ -681,7 +676,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                         def retrieve(brief, owner=task_directory):
                             """Input: saved compact brief. Output: original caller's one bounded design answer."""
                             check()
-                            if incremental and 'planning_contrast' not in task_config:
+                            if incremental:
                                 from wqb.scout_token_budget import inspect_budget
                                 cost = inspect_budget(runs, planning_budget, lane_index)
                                 if cost['reason']:

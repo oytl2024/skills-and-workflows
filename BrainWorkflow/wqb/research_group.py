@@ -203,6 +203,8 @@ def require_incremental_dispatch(group: Path, row: dict, expected_revision: str,
     owner = task_for_root(group.parent.parent)
     start = read_start_request(group.parent.parent)
     frozen = start.get('preplanned_config', {})
+    from wqb.llm_executor import assert_autonomous_research
+    assert_autonomous_research(frozen)
     if (not owner or owner[1]['status'] != 'prepared' or owner[1].get('group_dir') != str(group)
             or owner[1].get('job_id') != start.get('job_id') or not start.get('job_id') or not start.get('request_id')
             or start.get('status') != 'completed' or start.get('passed') is not True
@@ -296,6 +298,11 @@ def require_group_running(run: Path) -> None:
     except ValueError as error:
         raise RuntimePaused(str(error)) from error
     if row.get('scout_fork_limit') is not None:
+        from wqb.llm_executor import assert_autonomous_research
+        try:
+            assert_autonomous_research(start.get('preplanned_config',{}))
+        except ValueError as error:
+            raise RuntimePaused(str(error)) from error
         # The first pair must have the same explicit Start authority as all
         # continuation rounds. A running group alone can precede the durable
         # Console dispatch acknowledgment (or survive its loss).

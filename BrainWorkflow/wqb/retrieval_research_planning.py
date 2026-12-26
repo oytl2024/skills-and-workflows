@@ -28,7 +28,7 @@ LIVE_RESPONSES_PATH = 'runtime/retrieval_research_planning/resources.json'
 CONTRACT_SECTIONS = ('overview', 'composition_contract', 'tool_contracts', 'output_schema')
 LOCK_SECONDS = 5.0
 LOCK_POLL_SECONDS = 0.05
-CONFIG_KEYS = ('planning_field_focus', 'planning_required_fields', 'planning_hypothesis', 'planning_contrast', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
+CONFIG_KEYS = ('ai_executor', 'planning_field_focus', 'planning_required_fields', 'planning_hypothesis', 'planning_contrast', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'language',
     'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',
@@ -750,6 +750,23 @@ def query_design_task(directory: Path, operation: str, arguments: dict, *, origi
     return request_tool(directory, operation, arguments, origin=origin)
 
 
+def normalize_task_scout_wire(task,proposed):
+    """Shared model-preview and final-worker normalization using only the owned task."""
+    from wqb.compact_tree import normalize_scout_wire
+    from wqb.expression_tools import expression_ast
+    config=task['identity']['config']
+    if config.get('scout_fork_limit') is None:
+        raise ValueError('Scout wire requires the current Scout task')
+    incremental=(config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
+    parent_ast=None
+    if incremental:
+        parent=task['identity']['objective']['scout_review']['parent']
+        parent_ast=expression_ast(parent['expression'],dict(field_rows=[
+            dict(dataset_id=dataset,field_id=field) for dataset,field,_ in parent['fields']]))
+    return normalize_scout_wire(task['brief']['output_schema'],proposed,incremental=incremental,
+        parent_ast=parent_ast,formula_resolver=lambda text:resolve_scout_formula(task,text))
+
+
 def _task_contract(task: dict, arguments: dict) -> dict:
     """Input: authenticated task/section paging dicts. Output: bounded planning-contract text; no arbitrary file reads."""
     if set(arguments) - {'section', 'start', 'length'}:
@@ -774,9 +791,9 @@ def _task_contract(task: dict, arguments: dict) -> dict:
         elif section=='tool_contracts':
             value=deepcopy(value)
             if 'validate' in value:
-                value['validate']=dict(arguments=dict(selection='[{dataset_id,field_id}]',
-                    design='optional one full structural AST hypothesis (not the compact final wire)'),
-                    purpose='Optional field traits or draft design validation. The worker expands and validates the final one-fork wire.')
+                value['validate']=dict(arguments=dict(scout_draft='the exact complete flat Scout output object'),
+                    purpose='Validate the same wire as the final model response, using the same owned resource bindings. '
+                    'Correct technical diagnostics before final output; the worker independently validates it again.')
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'))
     end = min(start + length, len(text))
     return dict(kind='task_contract', section=section, text=text[start:end], start=start,
@@ -809,7 +826,8 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
             return result
         if operation == 'skill':
             from wqb.research_skill_resources import query_skill
-            return query_skill(Path(identity['knowledge_root']), arguments)
+            return query_skill(Path(identity['knowledge_root']), arguments,
+                               autonomous=identity['config'].get('scout_fork_limit') is not None)
         if operation not in ('compile','validate'):
             raise ValueError('live planning reads only platform resource tools and research Skill')
     if operation == 'compile':
@@ -836,6 +854,11 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
                                **(dict(direct_knowledge_version=identity['config']['direct_knowledge_version'])
                                   if 'direct_knowledge_version' in identity['config'] else {}))
     try:
+        if 'scout_draft' in arguments:
+            if set(arguments)!={'scout_draft'}:
+                raise ValueError('scout_draft must be the only draft validation argument')
+            answer=normalize_task_scout_wire(task,arguments['scout_draft'])
+            return _resolve_answer(task,answer,draft=True)
         if set(arguments) - {'selection', 'design', 'answer', 'history_selection'} or (
                 'design' in arguments and 'answer' in arguments):
             raise ValueError('unknown or conflicting draft validation arguments')
@@ -910,10 +933,10 @@ def retrieval_projection(directory: Path) -> dict:
 def create_retrieval_model_runner(directory: Path, config: dict, check_cancelled):
     """Input: task owner/config/cancellation callback. Output: one existing Codex checkpoint runner, never WQB execution."""
     from wqb import ai_checkpoints
-    from wqb.workflow_driver import resolve_ai_executor_argv
-    if config.get('ai_executor') != 'codex':
-        raise ValueError('retrieval design requires the existing read-only Codex executor')
-    argv = resolve_ai_executor_argv(dict(ai_executor='codex'))
+    from wqb.llm_executor import require_adapter, assert_autonomous_research
+    assert_autonomous_research(config)
+    adapter=require_adapter(config)
+    argv=adapter.argv()
 
     def cancelled() -> bool:
         """Input: none. Output: bool; preserve original Start cancellation in the owned model process."""
@@ -930,28 +953,9 @@ def create_retrieval_model_runner(directory: Path, config: dict, check_cancelled
         task = authenticated_design_task(directory)
         if task['brief'] != brief:
             raise ValueError('retrieval model brief changed')
-        from wqb.scout_field_contract import preregistered_answer, validate_new_preregistered_contrast
-        declared=validate_new_preregistered_contrast(task['identity']['config'])
-        if declared is not None:
-            if (declared!=preregistered_answer(config) or not task['identity']['config'].get('retrieval_owner')
-                    or task['identity']['config'].get('retrieval_review_owner')):
-                raise ValueError('typed contrast differs from original initial Start')
-            from wqb.expression_planning import selected_fields
-            pairs=selected_fields(declared['designs'])
-            if brief['tool_limits']['max_queries']<len(pairs)+2:
-                raise ValueError('preregistered contrast lacks scoped field/operator validation budget')
-            # No CLI checkpoint, no fake model receipt. Retrieve only the
-            # exact used resources and the actual operator catalog.
-            for row in pairs:
-                check_cancelled()
-                query_design_task(directory,'get_datafields',dict(dataset_id=row['dataset_id'],search=row['field_id'],limit=12),origin='worker_preload')
-            query_design_task(directory,'get_operators',dict(limit=50),origin='worker_preload')
-            validation=query_design_task(directory,'validate',dict(selection=[],answer=declared,history_selection=[]),origin='worker_final_validation')
-            if not validation.get('valid'):
-                raise ValueError('typed preregistered contrast failed final validation: '+str(validation.get('diagnostics',[]))[:500])
-            check_cancelled()
-            authenticated_design_task(directory)
-            return declared
+        assert_autonomous_research(task['identity']['config'])
+        if task['identity']['config'].get('ai_executor')!=adapter.name:
+            raise ValueError('retrieval model adapter differs from frozen task')
         decisions = directory / 'stages/ai'
         decisions.mkdir(parents=True, exist_ok=True)
         with json_lock_transition_guard(decisions / 'retrieval_model_guard', LOCK_SECONDS,
