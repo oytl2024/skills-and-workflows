@@ -68,6 +68,60 @@ class ScoutExtensionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Repair'):
             self.check(old_gate,call('trade_when',call('and',old_condition,threshold_only),base,literal(-1)))
 
+    def test_same_fields_cross_variable_interaction_is_scout_not_operator_tuning(self):
+        from wqb.scout_hypothesis import require_economic_extension
+        a,b=field('a','d'),field('b','d')
+        base=call('rank',call('add',a,b))
+        # Two independent contributions become a product: a and b now
+        # condition each other's marginal effect. Exactly one relation changes.
+        children=[call('rank',call('multiply',a,b)),
+                  call('rank',dict(kind='binary',operator='*',left=a,right=b)),
+                  call('multiply',base,call('rank',b)),
+                  call('add',base,call('multiply',a,b)),
+                  call('rank',call('ts_corr',a,b,literal(20)))]
+        for child in children:
+            with self.subTest(child=child):
+                self.assertEqual(require_economic_extension(base,child),'new_economic_interaction')
+                self.assertEqual(self.check(base,child),'a'*64)
+        self.assertEqual(require_economic_extension(call('multiply',a,b),call('divide',a,b)),
+                         'new_economic_interaction')
+        c=field('c','d')
+        self.assertEqual(require_economic_extension(call('add',a,b,c),call('multiply',a,b,c)),
+                         'new_economic_interaction')
+
+    def test_same_fields_no_new_interaction_is_repair(self):
+        from wqb.scout_hypothesis import require_economic_extension
+        a,b=field('a','d'),field('b','d')
+        base=call('rank',call('add',a,b))
+        interaction=call('rank',call('multiply',a,b))
+        comparisons=[
+            (base,call('rank',base)),
+            (base,call('multiply',base,literal(2))),
+            (base,call('add',base,call('rank',b))),
+            (base,call('multiply',base,call('rank',base))),
+            (base,call('rank',call('subtract',a,b))),
+            (base,call('rank',call('multiply',call('ts_mean',a,literal(5)),b))),
+            (interaction,call('rank',call('multiply',call('rank',a),b))),
+            (interaction,call('add',interaction,call('multiply',a,b))),
+            (call('rank',call('ts_corr',a,b,literal(20))),
+             call('rank',call('ts_corr',a,b,literal(40))))]
+        for old,new in comparisons:
+            with self.subTest(old=old,new=new), self.assertRaisesRegex(ValueError,'Repair'):
+                require_economic_extension(old,new)
+
+    def test_obvious_dead_variable_and_constant_interaction_are_not_scout(self):
+        from wqb.scout_hypothesis import require_economic_extension
+        a,b,c=field('a','d'),field('b','d'),field('c','d')
+        base=call('add',a,b)
+        for child in (call('multiply',base,call('divide',b,b)),
+                      call('multiply',base,call('multiply',b,literal(0))),
+                      call('add',base,call('multiply',c,literal(0))),
+                      call('if_else',call('greater',c,literal(0)),base,base),
+                      call('group_neutralize',base,c),call('group_rank',base,c),
+                      call('rank',call('group_rank',base,c))):
+            with self.subTest(child=child), self.assertRaisesRegex(ValueError,'Repair'):
+                require_economic_extension(base,child)
+
     def test_multiple_changes_or_duplicate_only_wrapping_refused(self):
         base = call('rank', call('ts_delta', field('x','d'), literal(20)))
         for child in (call('rank',call('add',call('ts_delta',field('x','d'),literal(21)),field('y','d'))),

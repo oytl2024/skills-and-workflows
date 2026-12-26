@@ -12,6 +12,14 @@ DECISION_GATES = {
 }
 COMPARISONS = {'>', '>=', '<', '<=', '==', '!='}
 PREDICATE_CALLS = {'greater', 'less', 'greater_equal', 'less_equal', 'equal', 'not_equal', 'is_nan'}
+# Mechanism families, not a license to use an undocumented operator. The
+# normal compiler independently checks actual scoped signatures and types.
+ADDITIVE = {'+', '-', 'add', 'subtract'}
+INTERACTION_FAMILY = {'*':'product', 'multiply':'product', '/':'ratio', 'divide':'ratio',
+                      'ts_corr':'temporal_comovement', 'ts_cov':'temporal_comovement',
+                      'ts_covariance':'temporal_comovement', 'ts_regression':'temporal_regression'}
+COMMUTATIVE = {'product', 'temporal_comovement'}
+NORMALIZATION = {'group_neutralize','group_rank','group_zscore','group_normalize','vector_neut'}
 
 
 def children(node):
@@ -150,19 +158,121 @@ def extended_decision_condition(base, child):
     return len(diffs)==1 and extended_decision_condition(*diffs[0])
 
 
+def _relation(node):
+    """Explicit data operands and literal controls; not arbitrary wrappers."""
+    kind=node.get('kind')
+    op=node.get('operator')
+    if kind=='binary':
+        return op, [node['left'],node['right']]
+    if kind=='call' and (op in ADDITIVE or op in INTERACTION_FAMILY):
+        args=node['args']
+        if op in {'add','multiply'} and len(args)>=2 and all(v.get('kind')=='literal' for v in node['kwargs'].values()):
+            return op,args
+        controls=args[2:]+list(node['kwargs'].values())
+        if len(args)>=2 and all(value.get('kind')=='literal' for value in controls):
+            if (op.startswith('ts_') and len(args)>=3) or (not op.startswith('ts_') and len(args)==2):
+                return op,args[:2]
+    return None
+
+
+def _substantive_fields(node):
+    """Conservative proof filter for obvious no-effect syntax, not algebra/PIT proof."""
+    relation=_relation(node)
+    if relation:
+        op,args=relation
+        if op in ('-','subtract','/','divide') and same(*args):
+            return set()
+        if op in ('*','multiply') and any(part.get('kind')=='literal' and part.get('value')==0 for part in args):
+            return set()
+    if node.get('kind')=='call' and node.get('operator') in NORMALIZATION:
+        # The grouping/exposure input used only for normalization does not
+        # establish a new prediction mechanism. Keep signal-side dependencies.
+        signal=_argument(node,('x',0))
+        if isinstance(signal,dict):
+            return _substantive_fields(signal)
+    if node.get('kind')=='call' and node.get('operator')=='if_else':
+        _,yes,no=(_argument(node,role) for role in DECISION_GATES['if_else'])
+        if isinstance(yes,dict) and isinstance(no,dict) and same(yes,no):
+            return _substantive_fields(yes)
+    if node.get('kind')=='field':
+        return exact_fields(node)
+    return set().union(*(_substantive_fields(part) for _,part in children(node)))
+
+
+def _interaction_key(node):
+    relation=_relation(node)
+    if not relation or relation[0] not in INTERACTION_FAMILY:
+        return None
+    family=INTERACTION_FAMILY[relation[0]]
+    if not _substantive_fields(node):
+        return None
+    inputs=[tuple(sorted(_substantive_fields(value))) for value in relation[1]]
+    nonempty=[part for part in inputs if part]
+    # A scalar, self-signal rescaling or transforms of the identical
+    # complete field set are not a new *cross-variable* relationship.
+    if len(set(nonempty))<2:
+        return None
+    dependencies=tuple(sorted(set(nonempty))) if family in COMMUTATIVE else tuple(nonempty)
+    return family,dependencies
+
+
+def interaction_keys(node):
+    """Observed structural cross-variable relationships, ignoring windows/ranks."""
+    return {key for part in walk(node) if (key:=_interaction_key(part)) is not None}
+
+
+def _single_relation_change(old,new,known):
+    """One local relation changes, while its two economic operands stay exact."""
+    before,after=_relation(old),_relation(new)
+    key=_interaction_key(new)
+    if before and after and key is not None and key not in known:
+        if ((before[0] in ADDITIVE or _interaction_key(old) is not None)
+                and len(before[1])==len(after[1]) and all(same(a,b) for a,b in zip(before[1],after[1]))):
+            return True
+    ac,bc=children(old),children(new)
+    if not ac or [k for k,_ in ac]!=[k for k,_ in bc]:
+        return False
+    def shape(node):
+        return {k:v for k,v in node.items() if k not in ('args','kwargs','input','left','right')}
+    if not same(shape(old), shape(new)):
+        return False
+    changed=[(a,b) for (_,a),(_,b) in zip(ac,bc) if not same(a,b)]
+    return len(changed)==1 and _single_relation_change(*changed[0],known)
+
+
+def _inserted_interaction(old,new,known):
+    """Preserve a local prior signal; modulate it or add one new interaction term."""
+    relation=_relation(new)
+    if not relation:
+        return False
+    op,args=relation
+    if _interaction_key(new) not in known and _interaction_key(new) is not None:
+        if any(same(old,part) for part in args):
+            return True
+    if op in ADDITIVE and len(args)==2:
+        return any(same(old,part) and (key:=_interaction_key(other)) is not None and key not in known
+                   for part,other in (args,args[::-1]))
+    return False
+
+
 def require_economic_extension(base, child):
-    """Return new-variable or new-decision-logic evidence; pure function tuning is Repair."""
+    """Return structural evidence of a new variable, decision rule or interaction."""
     try:
+        old_fields, new_fields = exact_fields(base), exact_fields(child)
         region = local_insertion(base, child)
         if region is not None:
-            old_fields, new_fields = exact_fields(base), exact_fields(child)
-            if old_fields < new_fields:
+            if (old_fields < new_fields and new_fields-old_fields <= _substantive_fields(child)):
                 return 'new_economic_variable'
             if old_fields == new_fields and (new_decision_logic(*region) or extended_decision_condition(base,child)):
                 return 'new_economic_decision_logic'
+        if old_fields == new_fields and len(old_fields) >= 2:
+            known=interaction_keys(base)
+            if ((region is not None and _inserted_interaction(*region,known))
+                    or _single_relation_change(base,child,known)):
+                return 'new_economic_interaction'
     except (AttributeError,KeyError,TypeError,RecursionError) as error:
         raise ValueError('Scout requires valid structural AST nodes before economic extension') from error
-    raise ValueError('Scout structural extension must preserve the old signal and add a new exact economic field or a data-dependent decision gate; same-hypothesis function/operator/parameter tuning belongs to Repair')
+    raise ValueError('Scout structural extension must preserve prior economic operands and add a new exact field, data-dependent decision gate or distinct cross-variable interaction; same-hypothesis function/operator/parameter tuning belongs to Repair')
 
 
 def require_pair_extension(experiment):

@@ -150,7 +150,7 @@ def _parameter(parent, path, value):
 
 def _operator(parent, path, value, operator_rows):
     """Replace one function, not its argument AST or an economic decision gate."""
-    from wqb.scout_hypothesis import DECISION_GATES, PREDICATE_CALLS
+    from wqb.scout_hypothesis import DECISION_GATES, PREDICATE_CALLS, interaction_keys
     from wqb.live_research_resources import explicit_non_regular
     result = deepcopy(parent)
     node = result
@@ -165,6 +165,8 @@ def _operator(parent, path, value, operator_rows):
     if len(matches)!=1 or explicit_non_regular(matches[0].get('operator_scope')):
         raise ValueError('replacement operator not established in the frozen REGULAR catalog')
     node['operator'] = value
+    if interaction_keys(parent)!=interaction_keys(result):
+        raise ValueError('changing cross-variable interaction logic belongs to Scout')
     return result
 
 

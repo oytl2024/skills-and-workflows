@@ -107,6 +107,18 @@ class ExpressionRepairTests(unittest.TestCase):
         self.assertEqual(result['variants'][0]['repair_action'],'deterministic_operator')
         self.assertEqual(len(result['skipped']),3)
 
+    def test_operator_replacement_must_not_introduce_or_remove_variable_interaction(self):
+        from wqb.expression_repair import _operator
+        a,b=field('a','d'),field('b','d')
+        catalog=[dict(operator=name,operator_scope=['REGULAR']) for name in ('add','subtract','multiply','divide')]
+        for original,replacement in [('add','multiply'),('multiply','add'),('multiply','divide')]:
+            with self.subTest(original=original,replacement=replacement), self.assertRaisesRegex(ValueError,'Scout'):
+                _operator(call(original,a,b),[],replacement,catalog)
+        with self.assertRaisesRegex(ValueError,'Scout'):
+            _operator(call('add',a,b,field('c','d')),[],'multiply',catalog)
+        self.assertEqual(_operator(call('add',a,b),[],'subtract',catalog),call('subtract',a,b))
+        self.assertEqual(_operator(call('add',a,literal(2)),[],'multiply',catalog),call('multiply',a,literal(2)))
+
     def test_new_decision_gate_is_not_a_repair_wrapper(self):
         from wqb.expression_repair import compile_policy, validate_proposed_wrappers
         parent, resources, recipe = repair_fixture()

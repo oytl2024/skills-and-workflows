@@ -351,7 +351,7 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False):
 
 
 def require_structural_extension(node):
-    """Require a real variable or decision-logic expansion of the preserved signal."""
+    """Require a new variable, decision logic or cross-variable interaction with prior economic operands."""
     from wqb.scout_hypothesis import require_pair_extension
     return require_pair_extension(node['pair_receipt']['experiment'])
 

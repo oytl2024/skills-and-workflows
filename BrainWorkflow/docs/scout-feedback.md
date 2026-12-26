@@ -23,19 +23,31 @@ upgrading an old execution record; do not replay its unknown requests.
    later fork must reuse the exact measured parent under identical scope,
    settings, evaluation identity and period; only the novel arm is sent.
 4. The hypothesis space is distinct from the function-tuning space. Every Scout
-   contrast requires a local AST insertion preserving the baseline signal and
-   either (a) expanding the exact dataset/field set (the economic model omitted
-   a variable or interaction, `f(a,b)` to `f(a,b,c)`), or (b) introducing a new
+   contrast requires a single local AST change preserving the prior economic
+   components, with one of the following structural proofs: (a) expanding the exact dataset/field set (the economic model omitted
+   a variable or interaction, `f(a,b)` to `f(a,b,c)`), (b) introducing a new
    observable data-dependent decision logic governing that retained signal. For
    example `rank(ts_delta(x,20))` to `rank(add(ts_delta(x,20),y))` is a new
    variable. Introducing `trade_when` with a dynamic entry/exit predicate or
    `if_else` with distinct value branches can be new decision logic even when
    the field set is unchanged. Adding a distinct data-dependent AND/OR predicate
    to an existing gate while retaining its signal and old predicate is also
-   permitted; re-expressing the same predicate with another threshold is not. Identical branches, constant or trivial
+   permitted; re-expressing the same predicate with another threshold is not.
+   (c) A distinct cross-variable interaction among existing exact fields, even
+   with no explicit gate: independent contributions `add(a,b)` can become
+   `multiply(a,b)`, or introduce `ts_corr(a,b,20)`, retaining both exact
+   operands in a one-local-relation replacement. Alternatively add one new
+   interaction such as `f(a,b)+multiply(a,b)` or make exposure to the prior
+   signal depend on an existing variable, `multiply(f(a,b),rank(b))`.
+   Interaction families and ordered/unordered distinct variable sets are checked
+   against the baseline; repeated interactions, threshold/window/weight and
+   normalization changes alone do not count. A field only appearing in a
+   neutralization/group-ranking input, zero product, self-ratio, or identical
+   if_else branches is not a new prediction variable. Actual operators still require
+   technical catalog validation. Identical branches, constant or trivial
    self-comparison conditions, mere added operators, changes to existing gate
-   thresholds, parameter-only edits, and replacement of the original signal
-   are not Scout expansions. State the omitted economic variable/condition,
+   thresholds, parameter-only edits, and replacing the original economic
+   components without a local relation proof are not Scout expansions. State the omitted economic variable/condition,
    interaction, direction, competing explanation and falsifier. The gate runs
    during draft/final validation for the initial pair and later forks, before
    new actual POST reservation, and for the measured later pair. Previously
@@ -49,10 +61,25 @@ upgrading an old execution record; do not replay its unknown requests.
    Seed selects verified results. Finite Repair tunes settings, existing literal paths (including gate thresholds),
    wrappers or replaces a named operator at a call-node path with a finite grid
    of actual catalog names, preserving the accepted branch's exact field set.
-   It cannot add fields or introduce/replace decision gates. Operator edits
-   preserve arguments, compile through the same validator and skip invalid or
+   It cannot add fields, introduce/replace decision gates or change a cross-variable
+   interaction family/dependency. Operator edits preserve arguments, compile through the same validator and skip invalid or
    duplicate alternatives. A new conditional hypothesis returns to Scout. Report same-window
    improvement as exploratory, not independent confirmation.
+
+## End-to-end software acceptance
+
+Research acceptance must use the same application commands as the desktop
+Start/Stop buttons: read the current application snapshot, then submit
+`POST /api/application/commands` with its revision, selected option/scope and
+unique command ID; observe the preparation and acknowledge the held Start
+through the same command endpoint. Read status/results through the application
+and its task report. Do not use a private runner to submit simulations, alter
+frozen task configuration or synthesize a model response. In particular,
+pre-registered expression/contrast fixtures can test backend behavior and
+produce real server measurements, but do not establish full normal-user
+model-to-Scout-to-Repair acceptance or full-workflow token efficiency. The
+ordinary run must invoke its configured planner normally. Uncertain command
+outcomes must be reconciled using application receipts, not replayed blindly.
 
 ## Normal configuration
 

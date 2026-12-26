@@ -172,6 +172,39 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(result['status'],'completed',result)
             self.assertEqual(result['selected_context']['scout_expansion']['kind'],'new_economic_decision_logic')
 
+    def test_same_field_interaction_passes_catalog_draft_and_final_validation(self):
+        from wqb.config import DEFAULT_CONFIG
+        from wqb.retrieval_research_planning import prepare_retrieval_design, query_design_task
+        from tests.test_expression_tools import call, field
+        with TemporaryDirectory() as temporary:
+            root=Path(temporary); directory=root/'planning'
+            config=dict(DEFAULT_CONFIG, **SCOPE, live_mcp_version=1, expression_tool_version=1,
+                independent_tasks_version=1, direct_knowledge_version=1, scout_fork_limit=1,
+                plan_depth=1,initial_hypotheses=1,measurement_period=dict(start='2014-01-01',end='2023-12-29'))
+            a,b=field('a','d'),field('b','d')
+            pair=design()
+            pair.update(baseline=call('rank',call('add',a,b)),treatment=call('rank',call('multiply',a,b)))
+            answer=dict(summary='Distinct joint-effect hypothesis.',designs=[pair],selection=[],history_selection=[],
+                data_characteristics=[],tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,
+                    design_index=0,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
+            client=Mock()
+            client.get_json.side_effect=[dict(results=[dict(id=name,dataset=dict(id='d'),type='MATRIX')
+                for name in ('a','b')],count=2),[dict(name=name,definition=definition,scope=['REGULAR'])
+                for name,definition in [('rank','rank(x)'),('add','add(x,y)'),('multiply','multiply(x,y)')]]]
+            def model(_):
+                query_design_task(directory,'get_datafields',{});query_design_task(directory,'get_operators',{})
+                validated=query_design_task(directory,'validate',dict(answer=answer))
+                self.assertTrue(validated['valid'],validated)
+                self.assertEqual(validated['scout_expansion'],dict(kind='new_economic_interaction',added_fields=[],
+                    economic_meaning='proposed_unverified'))
+                return answer
+            with patch('wqb.client.WQBClient',return_value=client):
+                result=prepare_retrieval_design(directory,root/'knowledge',SCOPE,dict(option_id='test'),config,
+                    model_runner=model,check_cancelled=lambda:None)
+            self.assertEqual(result['status'],'completed',result)
+            self.assertEqual(result['selected_context']['scout_expansion']['kind'],'new_economic_interaction')
+            self.assertEqual(client.get_json.call_count,2)
+
     def test_incremental_start_seals_only_first_fork_and_retains_total_depth(self):
         from copy import deepcopy
         from types import SimpleNamespace

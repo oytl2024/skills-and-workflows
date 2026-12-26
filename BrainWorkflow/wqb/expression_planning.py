@@ -27,7 +27,7 @@ COMPOSITION_CONTRACT = (
     'parameter_direction(increase/decrease/any; default any). wrap adds template AST with exactly one '
     '{kind:parent} hole and optional single {kind:parameter} hole filled by grid values; no field nodes. '
     'parameter adds path to an existing literal AST object, e.g.["args",1], replacing only its value. '
-    'operator adds a path to an existing call AST (root=[]), with a finite grid of documented operator names; do not replace or insert decision gates. '
+    'operator adds a path to an existing call AST (root=[]), with a finite grid of documented operator names; do not replace or insert decision gates or change cross-variable interaction logic. '
     'Settings edits are decay,truncation,neutralization, with legal finite grids. Example wrapper rule: '
     '{edit:wrap,template:{kind:call,operator:ts_delta,args:[{kind:parent},{kind:parameter}],kwargs:{}},'
     'grid:[5,22],target_metric:fitness,target_direction:increase}. '
