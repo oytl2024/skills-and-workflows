@@ -159,23 +159,14 @@ def valid_recent_scout_outcomes(profile):
     return len(json.dumps(profile,ensure_ascii=False).encode('utf-8'))<=MAX_PROFILE_BYTES
 
 
-def workspace_recent_scout_outcomes(root: Path, scope: dict, measurement_period: dict) -> dict | None:
-    """Prior completed autonomous task evidence; optional, never a new simulation or model call."""
-    from wqb.research_tasks import list_tasks
+def _completed_scout_views(root, tasks, measurement_period):
+    """Bounded owning autonomous completed lanes, excluding externally seeded diagnostics."""
     from wqb.console_start import read_start_request
     from wqb.research_group import read_group
     from wqb.console_api import _lane
     from wqb.llm_executor import EXTERNAL_RESEARCH_INPUTS
-    try:
-        root=canonical_runs_root(root)
-        expected={key:scope[name] for key,name in (('instrumentType','instrument_type'),
-            ('region','region'),('universe','universe'),('delay','delay'))}
-        tasks=list_tasks(root)[:MAX_RECENT_TASKS]
-    except (OSError,KeyError,ValueError,TypeError,RecursionError):
-        return None
-    profile=dict(kind='recent_measured_scout_pairs',pairs=[],interpretation=RECENT_SCOUT_INTERPRETATION)
-    for task in tasks:
-        if task.get('status')!='completed_no_candidate':
+    for task in tasks[:MAX_RECENT_TASKS]:
+        if task.get('status') not in ('completed_no_candidate','awaiting_submission'):
             continue
         try:
             run_root=_safe(Path(task['runs_root'])); group_path=_safe(Path(task['group_dir']))
@@ -197,27 +188,127 @@ def workspace_recent_scout_outcomes(root: Path, scope: dict, measurement_period:
                 run=_safe(run_root/lane['run_id'])
                 if run.parent!=run_root:continue
                 view=_lane(run)
-                if view.get('status')!='completed' or view.get('stage')!='complete':continue
-                for node in reversed(view.get('nodes',[])[:16]):
-                    comparison=node.get('comparison') or {}
-                    if node.get('state')!='finished' or comparison.get('submission_qualified') is not False:
-                        continue
-                    arms=[comparison.get('baseline'),comparison.get('measured_child')]
-                    if any(not isinstance(a,dict) or a.get('status')!='CHECKED' or any(
-                            type(a.get('settings',{}).get(k)) is not type(v) or a['settings'][k]!=v
-                            for k,v in expected.items()) for a in arms):
-                        continue
-                    pair=dict(baseline=arms[0].get('expression'),child=arms[1].get('expression'),outcome=comparison.get('outcome'))
-                    for metric in ('sharpe','fitness','turnover'):
-                        values=[a.get('metrics',{}).get(metric) for a in arms]
-                        pair[metric]=[round(v,5) if type(v) in (int,float) and abs(v)<=1_000_000 and math.isfinite(v) else None for v in values]
-                    candidate=dict(profile,pairs=[*profile['pairs'],pair])
-                    if valid_recent_scout_outcomes(candidate):
-                        profile=candidate
-                    if len(profile['pairs'])>=MAX_RECENT_PAIRS:return profile
-        except (OSError,KeyError,ValueError,TypeError,AttributeError,RecursionError):
+                if view.get('status')=='completed' and view.get('stage')=='complete':
+                    yield run,view
+        except (OSError,KeyError,ValueError,TypeError,AttributeError,RecursionError,RuntimeError):
             continue
-    return profile if valid_recent_scout_outcomes(profile) else None
+
+
+def _resource_comparisons(run,view):
+    """Use exact compiled bindings when retained, including verified archived feedback."""
+    nodes=view.get('nodes')
+    if not isinstance(nodes,list):return
+    comparisons=[node.get('comparison') for node in nodes[:16]
+                 if isinstance(node,dict) and node.get('state') in ('finished','inconclusive')
+                 and isinstance(node.get('comparison'),dict)]
+    bindings={}
+    try:
+        from wqb.execution_package_lifecycle import RETIRED_RECEIPT,load_retired_summary
+        if _safe(run/RETIRED_RECEIPT).is_file():
+            summary=load_retired_summary(run)
+            tree=summary['tree']
+            # Some weak pairs are routed inconclusive for continuation even
+            # though their archived paired measurement is complete/rejected.
+            comparisons=list(summary['comparisons'].values())[:16]
+            rounds=summary.get('adaptive_scout',{}).get('round_decisions',[])
+        else:
+            from wqb.research_tree import _load
+            tree=_load(run)[0]['tree']
+            rounds=[]
+        for node in tree['nodes'][:16]:
+            for arm in node['pair_receipt']['experiment']['arms']:
+                expected=node['expected'][arm['arm_id']]
+                binding=arm['binding']
+                if binding['bound_expression']==expected['expression']:
+                    bindings[expected['simulation_identity']]=binding['bindings']
+        # A retired summary independently verifies every sealed adaptive result.
+        for record in rounds[:16]:
+            child=record['child']
+            bindings[child['row']['expression_hash']]={str(i):dict(dataset_id=d,field_id=f)
+                for i,(d,f,_) in enumerate(child['fields'])}
+            comparisons.append(record['comparison'])
+    except (OSError,KeyError,ValueError,TypeError,AttributeError,RecursionError,RuntimeError):
+        # Missing archived field bindings do not invalidate the original checked
+        # outcome. Do not invent a dataset from an expression field name.
+        pass
+    for comparison in comparisons:
+        item=dict(outcome=comparison.get('outcome'))
+        for key in ('baseline','measured_child'):
+            row=comparison.get(key)
+            if not isinstance(row,dict):
+                continue
+            # Keep only the identity, measured dimensions, two quality
+            # metrics and binding evidence needed by allocation statistics.
+            # Never copy huge unrelated per-Alpha metadata into a planning scan.
+            arm={field:row[field] for field in ('status','alpha_id','expression','expression_hash',
+                'settings','scope','measurement_period','test_period','hard_pass') if field in row}
+            metrics=row.get('metrics')
+            if isinstance(metrics,dict):
+                arm['metrics']={field:metrics[field] for field in ('sharpe','fitness') if field in metrics}
+            for field in ('failed','pending'):
+                if row.get(field)==[]:arm[field]=[]
+            identity=row.get('expression_hash')
+            arm['bindings']=bindings.get(identity,row.get('bindings')) if isinstance(identity,str) else None
+            item[key]=arm
+        yield item
+
+
+def workspace_scout_feedback(root: Path,scope: dict,measurement_period: dict,settings: dict | None):
+    """One bounded local scan for recent contrasts and card-allocation history."""
+    from wqb.research_tasks import list_tasks
+    from wqb.resource_feedback import summarize,previous_catalog_pages,MAX_PAIRS
+    try:
+        root=canonical_runs_root(root)
+        expected={key:scope[name] for key,name in (('instrumentType','instrument_type'),
+            ('region','region'),('universe','universe'),('delay','delay'))}
+        tasks=list_tasks(root)
+    except (OSError,KeyError,ValueError,TypeError,RecursionError):
+        return None,None
+    profile=dict(kind='recent_measured_scout_pairs',pairs=[],interpretation=RECENT_SCOUT_INTERPRETATION)
+    comparisons=[]
+    pages=None
+    page_roots=set()
+    for run,view in _completed_scout_views(root,tasks,measurement_period):
+        if settings is not None:
+            if len(comparisons)<MAX_PAIRS:
+                from itertools import islice
+                comparisons.extend(islice(_resource_comparisons(run,view),MAX_PAIRS-len(comparisons)))
+            if run.parent not in page_roots and pages is None:
+                page_roots.add(run.parent)
+                try:
+                    pages=previous_catalog_pages(run.parent,scope)
+                except (OSError,ValueError,TypeError,AttributeError,RecursionError):
+                    pass
+        nodes=view.get('nodes')
+        if not isinstance(nodes,list):continue
+        for node in reversed(nodes[:16]):
+            if not isinstance(node,dict):continue
+            comparison=node.get('comparison') or {}
+            if not isinstance(comparison,dict):continue
+            if node.get('state') not in ('finished','inconclusive') or comparison.get('submission_qualified') is not False:
+                continue
+            arms=[comparison.get('baseline'),comparison.get('measured_child')]
+            if any(not isinstance(a,dict) or a.get('status')!='CHECKED'
+                    or not isinstance(a.get('settings'),dict) or not isinstance(a.get('metrics'),dict) or any(
+                    type(a.get('settings',{}).get(k)) is not type(v) or a['settings'][k]!=v
+                    for k,v in expected.items()) for a in arms):
+                continue
+            pair=dict(baseline=arms[0].get('expression'),child=arms[1].get('expression'),outcome=comparison.get('outcome'))
+            for metric in ('sharpe','fitness','turnover'):
+                values=[a.get('metrics',{}).get(metric) for a in arms]
+                pair[metric]=[round(v,5) if type(v) in (int,float) and abs(v)<=1_000_000 and math.isfinite(v) else None for v in values]
+            candidate=dict(profile,pairs=[*profile['pairs'],pair])
+            if valid_recent_scout_outcomes(candidate):
+                profile=candidate
+            if len(profile['pairs'])>=MAX_RECENT_PAIRS:break
+        if settings is None and len(profile['pairs'])>=MAX_RECENT_PAIRS:break
+    priority=summarize(comparisons,scope,settings,measurement_period,min(len(tasks),1_000_000),pages=pages) if settings is not None else None
+    return profile if valid_recent_scout_outcomes(profile) else None,priority
+
+
+def workspace_recent_scout_outcomes(root: Path, scope: dict, measurement_period: dict) -> dict | None:
+    """Prior completed autonomous task evidence; optional, never a simulation or model call."""
+    return workspace_scout_feedback(root,scope,measurement_period,None)[0]
 
 
 INITIAL_DISCOVERY_PAGE = 24
@@ -293,7 +384,10 @@ def initial_root_sample(task, page, limit):
         # GROUP and unknown remain visible but are not priority scalar seeds.
         buckets[int(already or base is None)][dataset].append(row)
     sample=[]
+    from wqb.resource_feedback import order_field_buckets
+    feedback=task.get('brief',{}).get('resource_feedback')
     for bucket in buckets:
+        bucket=order_field_buckets(bucket,feedback)
         # Round-robin dataset categories: a popular catalog page does not
         # consume every hint. This never changes the underlying catalog.
         while len(sample)<limit and any(bucket.values()):

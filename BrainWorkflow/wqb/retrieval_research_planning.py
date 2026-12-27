@@ -655,17 +655,35 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
             brief['instructions'] = ('Design only the first paired Scout experiment. Do not preplan subsequent forks, '
                 'reverse or fallback. The Scout fork limit counts cumulative rounds, not current tree depth. '
                 + brief['instructions'])
-        # Optional, compact history for new initial incremental forks only.
+        # Optional compact same-scope history for Scout resource allocation.
         # Read once at seal time; never rescan mutable history on recovery.
-        if 'scout_fork_limit' in config and config.get('retrieval_owner') and not config.get('retrieval_review_owner'):
-            from wqb.historical_exploration import workspace_exploration_profile, workspace_recent_scout_outcomes
-            workspace=Path(config['retrieval_owner']['runs_root'])
-            recent=workspace_recent_scout_outcomes(workspace,scope,config['measurement_period'])
-            if recent is not None:
-                brief['recent_scout_outcomes']=recent
-            profile = workspace_exploration_profile(workspace, scope)
-            if profile is not None:
-                brief['historical_exploration'] = profile
+        review_owner=config.get('retrieval_review_owner') or {}
+        owner=config.get('retrieval_owner') or review_owner
+        initial_scout=bool(config.get('retrieval_owner') and not review_owner)
+        incremental=review_owner.get('mode')=='incremental_scout'
+        if 'scout_fork_limit' in config and owner and (initial_scout or incremental):
+            from wqb.historical_exploration import workspace_exploration_profile, workspace_scout_feedback
+            from wqb.generator import build_settings
+            workspace=Path(owner['runs_root'])
+            try:
+                exact_settings=review_owner.get('settings') if incremental else build_settings({**config,**scope})
+            except (KeyError,TypeError,ValueError):
+                exact_settings=None
+            recent,feedback=workspace_scout_feedback(workspace,scope,config['measurement_period'],exact_settings)
+            if feedback is not None:
+                # Deterministic rotation also advances across feedback rounds,
+                # independent of economic performance and with no added lookup.
+                if incremental:
+                    number=option.get('scout_review',{}).get('round',1)
+                    if type(number) is int and number>0:
+                        feedback['cursor']=min(1_000_000,feedback['cursor']+number-1)
+                brief['resource_feedback']=feedback
+            if initial_scout:
+                if recent is not None:
+                    brief['recent_scout_outcomes']=recent
+                profile=workspace_exploration_profile(workspace,scope)
+                if profile is not None:
+                    brief['historical_exploration']=profile
         task = dict(identity=identity, input_sha256=expected, status='running', brief=brief)
         check_cancelled()
         _save(directory, task)

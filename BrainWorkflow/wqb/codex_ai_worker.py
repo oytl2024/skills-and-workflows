@@ -683,6 +683,11 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                          output_schema_utf8_bytes=schema_path.stat().st_size)
     if research_tool_scope is not None:
         usage_binding['research_tool_scope']=research_tool_scope
+    if retrieval and scout_wire and compact_data is not None:
+        from wqb.resource_feedback import allocation_snapshot
+        allocation=allocation_snapshot(json.loads(compact_data),retrieval_task['brief'].get('resource_feedback'))
+        if allocation is not None:
+            usage_binding['resource_allocation']=allocation
     if source.read_bytes() != source_bytes:
         raise ValueError('checkpoint input changed before model dispatch')
     if retrieval:

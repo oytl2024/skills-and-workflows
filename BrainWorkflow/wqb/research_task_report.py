@@ -125,6 +125,7 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
     by_adapter={}
     wire_sizes = dict(receipts_with_sizes=0,initial_prompt_utf8_bytes=0,output_schema_utf8_bytes=0)
     tool_scopes=dict(receipts_with_scope=0,configured_servers=0,disabled_unrelated_servers=0,brain_enabled_receipts=0)
+    resource_allocations=[]
     for owners in by_attempt.values():
         if len(owners) != 1:
             missing += len(owners)
@@ -174,6 +175,10 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
             tool_scopes['configured_servers']+=scope['configured_servers']
             tool_scopes['disabled_unrelated_servers']+=scope['disabled_unrelated_servers']
             tool_scopes['brain_enabled_receipts']+=int(scope['brain_research_enabled'])
+        from wqb.resource_feedback import valid_allocation
+        allocation=receipt.get('resource_allocation')
+        if kind=='retrieval_research_plan' and valid_allocation(allocation):
+            resource_allocations.append(allocation)
         if all(type(receipt.get(key)) is int and receipt[key]>0 for key in
                ('initial_prompt_utf8_bytes','output_schema_utf8_bytes')):
             wire_sizes['receipts_with_sizes'] += 1
@@ -196,6 +201,7 @@ def _checkpoint_model_costs(inputs: list[Path], receipts: list[Path]) -> dict:
                 coverage='checkpoint_bound_reported_cli_usage_only',
                 **(dict(observed_wire_sizes=wire_sizes) if wire_sizes['receipts_with_sizes'] else {}),
                 **(dict(observed_research_tool_scope=tool_scopes) if tool_scopes['receipts_with_scope'] else {}),
+                **(dict(observed_resource_allocations=resource_allocations) if resource_allocations else {}),
                 **(dict(by_adapter={key:_planning_tokens(values) for key,values in sorted(by_adapter.items())},
                         adapter_unattributed_receipts=len(bound)-sum(map(len,by_adapter.values()))) if by_adapter else {}))
 

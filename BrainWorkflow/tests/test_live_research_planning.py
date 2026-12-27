@@ -1447,6 +1447,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(costs['measured_input_plus_output_tokens'],tokens)
         self.assertEqual(costs['measured_attempts'],lanes+len(model_calls))
         self.assertEqual(costs['missing_or_unbound_checkpoint_receipts'],0)
+        # Actual worker records precisely the resource cards offered to the
+        # model; the normal report retains them without another model call.
+        allocations=costs.get('observed_resource_allocations',[])
+        self.assertGreaterEqual(len(allocations),lanes)
+        self.assertTrue(all(a['fields'] and a['signatures'] and a['pairs']>=0 for a in allocations))
         self.assertIsNone(costs['full_workflow_tokens'])
         self.assertIsNone(metadata['http_cost_evidence']['all_http_attempts'])
         # Normal Start/worker/retirement produces an ingestible task report.
@@ -1473,6 +1478,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
             summary=load_retired_summary(run)
             self.assertIn(summary['adaptive_scout']['stop_reason'],('budget','depth_limit'))
         self.assertFalse(any(path.endswith('/submit') for _,path in transport.calls))
+        from wqb.historical_exploration import workspace_scout_feedback
+        measured=summary['adaptive_scout']['original_checked_rows'][0]
+        _,resource_history=workspace_scout_feedback(host.paths.runs_root,measured['scope'],
+            measured['measurement_period'],measured['settings'])
+        self.assertEqual(resource_history['pairs'],cap-lanes)
+        self.assertTrue(resource_history['fields'])
+        self.assertTrue(resource_history['operators'])
+        # The next task can rotate the preloads from an input-bound receipt.
+        self.assertIn('fields',resource_history['pages'])
         if large_feedback:
             self.assertEqual(len(feedback_sizes),2)
             self.assertTrue(all(s['raw']>8192 and s['compact']<s['full_parent'] for s in feedback_sizes))
