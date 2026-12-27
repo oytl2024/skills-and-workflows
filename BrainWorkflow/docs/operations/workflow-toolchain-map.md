@@ -46,11 +46,16 @@ weaken Stop, exact scope, source dates, accounting or submission authorization.
 ### Expression Tool Mode
 
 New Starts use explicit `expression_tool_version=1`; old frozen runs are not
-reinterpreted. AI reads knowledge, proposes unrestricted economic prose and
-structural `design_version=4` baseline/treatment ASTs. The budgeted `compile`
-operation calls `expression_tools.compile_expression` ->
-`template_binding.bind_technical_template`; the same binder checks types, arity
-and supported grammar without semantic approval. `validate` checks the full tree.
+reinterpreted. AI reads scoped knowledge and proposes the current falsifiable economic
+hypothesis, baseline and one typed local extension. The compiler constructs the
+treatment from the baseline's local subtree or exact prior operands and the
+explicit new feature/gate/interaction. It seals one canonical baseline/treatment
+pair, not a future tree. The common expression compiler
+`expression_tools.compile_expression` -> `template_binding.bind_technical_template`
+checks types, arity and supported grammar without semantic approval.
+The budgeted model preview and independent final validation check the constructed
+current pair. Real measured feedback drives the next fork; the exact measured
+parent need not be simulated again.
 `expression_planning.compile_design` adapts those receipts to the existing
 exploration/compiler/package interfaces. Scripts derive field identities and
 facts; AI assumptions remain assumptions. No mandatory reviewed-template family.

@@ -132,31 +132,40 @@ not get alternative execution, resource, validation, budget or research rules.
 No other provider is implicitly selected, and a configured arbitrary command
 cannot become a live research adapter.
 
-Scout models author their own hypothesis and a single flat pair. The closed
-provider contract has only five keys: `action`, `hypothesis`, `baseline`,
-`treatment`, `repair_recipe`. For a stop, `hypothesis` carries the reason,
-the arms are JSON null strings and Repair is empty. Python derives the
-human-readable summary and verified resource annotations; economic assumptions
-or uncertainties belong in the one hypothesis, not a redundant annotation
-request. Only the current fork and the needed scoped cards/feedback are
-presented; the model can preview its exact draft with the existing broker in
-the same invocation. Schema/prompt byte counts are not provider token counts.
-Formula
-strings or compact JSON AST are supported, including bounded JSON encoding
-variants, without guessing field IDs or inserting economic content. The
-scope-bound parser, compiler and validation gate are common to the model's
-preview and the worker's final validation. The existing `brain_research.query`
-tool (`operation=validate`, `arguments_json={"scout_draft": ...}`) accepts
-exactly the same draft object the model will return and produces a compact
-verdict, technical diagnostics and relevant cautions, without echoing the
-resource annotations. The final worker validates independently even when the model has
-used preview validation. The measured parent reference is resolved from its
-owned receipt, not reconstructed by another agent.
+Scout models author their own hypothesis and one typed economic edit. The
+closed provider contract has five keys: `action`, `hypothesis`, `baseline`,
+`extension`, `repair_recipe`. For continuation the baseline can reference
+the exact measured parent. The extension describes its kind (variable,
+decision, interaction), one local child-index path, and an AST template. For
+a variable extension, the model must provide a separate exact scoped
+`new_feature`; the template must use both `["local"]` and `["new"]`.
+A decision edit retains the prior local signal while inserting a genuine
+dynamic condition; an interaction can use the original local signal or two
+exact prior relation operands through `["operand", i]`. The compiler constructs
+the treatment deterministically from these chosen inputs, then independently
+checks field-set expansion or new decision/interaction logic, prior operands,
+and ordinary scoped compiler rules. No freely authored second formula is
+accepted. Obvious cancellation or self-signal rescaling does not establish a
+new economic variable. This is structural evidence, not economic or causal
+proof. For a stop, baseline is the JSON null string, extension is null, and
+Repair is empty.
+
+Only necessary current-fork cards/feedback are presented; the model can preview
+its exact constructive draft with the existing broker in the same invocation.
+Baseline and new_feature accept compact AST or scoped FASTEXPR without guessed
+field IDs or injected economic content; edit templates are structured AST.
+Schema/prompt byte counts are not provider token counts. The scope-bound parser,
+compiler and validation gate are common to the preview and independent final
+worker validation. The existing `brain_research.query` tool
+(`operation=validate`, `arguments_json={"scout_draft": ...}`) accepts exactly
+the final draft object, emitting compact diagnostics without echoing resource
+annotations. The measured parent is resolved from its owned receipt, not
+reconstructed by another agent.
 
 An initial model may make one additional *technical-only* correction of its
 own returned invalid draft when its complete measured receipt, original
 owner, remaining tool budget and shared token budget permit a similarly sized
-call. The hypothesis text must stay unchanged. Unknown or incomplete
+call. The hypothesis text must stay unchanged; duplicate arms and rejected economic extensions do not qualify as technical correction. Unknown or incomplete
 transport outcomes never retry. Later Scout failures retain verified measured
 parents rather than re-running them; all attempts and failures are counted.
 This is not an assurance that every proposed economic idea yields a valid or

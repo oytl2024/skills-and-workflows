@@ -14,15 +14,15 @@ class ScoutWireTests(unittest.TestCase):
         self.canonical = design_schema(expression_tool=True)
         self.schema = scout_wire_schema(self.canonical)
         self.fork = dict(action='fork',hypothesis='Hypothesis and falsifier.',
-            baseline=['rank',['$','d','f']], treatment=['ts_mean',['rank',['$','d','f']],5],
+            baseline=['rank',['$','d','f']], extension=dict(kind='variable',path=[],template=json.dumps(['add',['local'],['new']]),new_feature=json.dumps(['$','n','news'])),
             repair_recipe={})
 
     def test_smaller_closed_provider_schema_has_no_graph_fields(self):
         strict = strict_worker_schema(self.schema)
         assert_closed_provider_objects(strict)
         self.assertLess(len(json.dumps(strict).encode()),len(json.dumps(strict_worker_schema(self.canonical)).encode())*.5)
-        self.assertEqual(set(strict['properties']),{'action','hypothesis','baseline','treatment','repair_recipe'})
-        self.assertLess(len(json.dumps(strict).encode()),700)
+        self.assertEqual(set(strict['properties']),{'action','hypothesis','baseline','extension','repair_recipe'})
+        self.assertLess(len(json.dumps(strict).encode()),1000)
 
     def test_retrieved_contract_matches_the_actual_provider_schema(self):
         from wqb.retrieval_research_planning import _task_contract
@@ -50,7 +50,7 @@ class ScoutWireTests(unittest.TestCase):
                 normalize_scout_wire(self.canonical,{**wire,unexpected:[]},incremental=True)
 
     def test_encoded_formula_is_not_mistaken_for_a_scalar_literal(self):
-        proposal=dict(self.fork,baseline='rank(f)',treatment='add(rank(f), news)')
+        proposal=dict(self.fork,baseline='rank(f)',extension=dict(self.fork['extension'],new_feature='news'))
         wire=wire_answer(self.schema,proposal)
         with self.assertRaisesRegex(ValueError,'formula|AST'):
             normalize_scout_wire(self.canonical,wire,incremental=True)
@@ -65,12 +65,12 @@ class ScoutWireTests(unittest.TestCase):
         from wqb.expression_tools import expression_ast
         resources=dict(field_rows=[dict(field_id='f',dataset_id='d'),dict(field_id='news',dataset_id='n')])
         resolver=lambda formula:expression_ast(formula,resources)
-        for baseline,treatment in (
-                ('rank(f)','add(rank(f),news)'),
+        for baseline,feature in (
+                ('rank(f)','news'),
                 (json.dumps(json.dumps(['rank',['$','d','f']])),
-                 json.dumps(json.dumps(['add',['rank',['$','d','f']],['$','n','news']]))),
-                (['rank',['$','d','f']],['add',['rank',['$','d','f']],['$','n','news']])):
-            wire=dict(self.fork,baseline=baseline,treatment=treatment,repair_recipe='{}')
+                 json.dumps(json.dumps(['$','n','news']))),
+                (['rank',['$','d','f']],['$','n','news'])):
+            wire=dict(self.fork,baseline=baseline,extension=dict(self.fork['extension'],new_feature=feature),repair_recipe='{}')
             with self.subTest(baseline=baseline):
                 answer=normalize_scout_wire(self.canonical,wire,incremental=False,formula_resolver=resolver)
                 self.assertEqual(answer['designs'][0]['baseline'],expression_ast('rank(f)',resources))
@@ -86,7 +86,7 @@ class ScoutWireTests(unittest.TestCase):
         left = {'$':'d', 'field':'signal'}
         right = {'$':'other', 'field':'activity'}
         wire = dict(self.fork, baseline=json.dumps(left),
-            treatment=json.dumps(['multiply', left, right]), repair_recipe='{}')
+            extension=dict(kind='variable',path=[],template=json.dumps(['multiply',['local'],['new']]),new_feature=json.dumps(right)), repair_recipe='{}')
         answer = normalize_scout_wire(self.canonical, wire, incremental=False)
         pair=answer['designs'][0]
         self.assertEqual(pair['baseline'], field('signal','d'))
@@ -107,12 +107,12 @@ class ScoutWireTests(unittest.TestCase):
             for candidate in (bad,['rank',bad]):
                 with self.subTest(candidate=candidate),self.assertRaisesRegex(ValueError,'exact dataset and field pair'):
                     normalize_scout_wire(self.canonical,dict(self.fork,baseline=json.dumps(candidate),
-                        treatment=json.dumps(['$','d','f']),repair_recipe='{}'),incremental=False)
+                        repair_recipe='{}'),incremental=False)
 
     def test_measured_parent_placeholder_reuses_exact_ast_without_rewriting_baseline(self):
         from tests.test_expression_tools import call,field
         parent=call('rank',field('f','d'))
-        proposal=dict(self.fork,baseline=['parent'],treatment=['add',['parent'],['$','n','news']],
+        proposal=dict(self.fork,baseline=['parent'],
             repair_recipe=dict(rules=[dict(edit='wrap',template=['ts_mean',['parent'],['parameter']])]))
         wire=wire_answer(self.schema,proposal)
         result=normalize_scout_wire(self.canonical,wire,incremental=True,parent_ast=parent)
@@ -124,7 +124,7 @@ class ScoutWireTests(unittest.TestCase):
 
     def test_stop_is_late_only_and_never_discards_submitted_plan(self):
         stop=dict(action='stop',hypothesis='No supported novel hypothesis.',
-            baseline=None,treatment=None,repair_recipe={})
+            baseline=None,extension=None,repair_recipe={})
         wire=wire_answer(self.schema,stop)
         answer=normalize_scout_wire(self.canonical,wire,incremental=True)
         self.assertEqual(answer['tree'],dict(roots=[],nodes=[]))

@@ -42,17 +42,51 @@ def wire_answer(schema, answer):
 
 
 def scout_wire_answer(canonical, answer):
-    """Fake provider returns the actual current flat Scout contract, not a tree."""
+    """Fake current provider proposes a local edit derived from fictional test fixtures only."""
     from wqb.compact_tree import scout_wire_schema
-    if answer['designs']:
-        design, = answer['designs']
-        value=dict(action='fork',
-            **{key:design[key] for key in ('hypothesis','baseline','treatment','repair_recipe')})
+    from wqb.scout_hypothesis import (children,contains,same,walk,exact_fields,
+        require_economic_extension,ECONOMIC_EDIT_KINDS,_relation)
+    if not answer['designs']:
+        value=dict(action='stop',hypothesis=answer['summary'],baseline='null',extension=None,repair_recipe={})
     else:
-        value=dict(action='stop',hypothesis=answer['summary'],baseline=None,treatment=None,repair_recipe={})
-    for key in ('baseline','treatment'):
-        if not isinstance(value[key],str):
-            value[key]=json.dumps(value[key],ensure_ascii=False)
+        design,=answer['designs']
+        base,child=design['baseline'],design['treatment']
+        try:
+            semantic=require_economic_extension(base,child)
+            kind=next(k for k,v in ECONOMIC_EDIT_KINDS.items() if semantic==v)
+        except ValueError:
+            kind='decision'
+        a,b=base,child; path=[]
+        while True:
+            if any(contains(part,a) for _,part in children(b)):
+                break
+            ac,bc=children(a),children(b)
+            if not ac or [k for k,_ in ac]!=[k for k,_ in bc]:break
+            shape=lambda n:{k:v for k,v in n.items() if k not in ('args','kwargs','input','left','right')}
+            if not same(shape(a),shape(b)):break
+            diffs=[(i,x,y) for i,((_,x),(_,y)) in enumerate(zip(ac,bc)) if not same(x,y)]
+            if len(diffs)!=1:break
+            i,a,b=diffs[0];path.append(i)
+        feature=next((part for part in walk(b) if part.get('kind')=='field' and
+                      (part['dataset_id'],part['field_id']) not in exact_fields(base)),None) if kind=='variable' else None
+        relation=_relation(a) if kind=='interaction' else None
+        def template(n):
+            if same(n,a):return dict(kind='local')
+            if feature is not None and same(n,feature):return dict(kind='new')
+            if relation is not None:
+                for i,arg in enumerate(relation[1]):
+                    if same(n,arg):return dict(kind='operand',index=i)
+            from copy import deepcopy
+            target=deepcopy(n)
+            for keys,part in children(n):
+                slot=target
+                for k in keys[:-1]:slot=slot[k]
+                slot[keys[-1]]=template(part)
+            return target
+        edit=dict(kind=kind,path=path,template=json.dumps(template(b),ensure_ascii=False))
+        if kind=='variable':edit['new_feature']=json.dumps(feature,ensure_ascii=False)
+        value=dict(action='fork',hypothesis=design['hypothesis'],
+                   baseline=json.dumps(base,ensure_ascii=False),extension=edit,repair_recipe=design['repair_recipe'])
     return wire_answer(scout_wire_schema(canonical),value)
 
 

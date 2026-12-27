@@ -1,0 +1,90 @@
+"""The model proposes one structural economic edit, not a second free expression."""
+import json
+import unittest
+
+from tests.test_expression_tools import call, field, literal
+from wqb.compact_tree import normalize_scout_wire, scout_wire_schema
+from wqb.retrieval_research_planning import design_schema
+from wqb.scout_hypothesis import ScoutEconomicExtensionRejected
+
+
+class ConstructiveScoutWireTests(unittest.TestCase):
+    def setUp(self):
+        self.schema=design_schema(expression_tool=True)
+
+    def wire(self, base, kind, template, path=(), feature=None):
+        edit=dict(kind=kind,path=list(path),template=json.dumps(template))
+        if kind=='variable':
+            edit['new_feature']=json.dumps(feature)
+        return dict(action='fork',hypothesis='Test a neglected economic mechanism.',
+                    baseline=json.dumps(base),extension=edit,repair_recipe='{}')
+
+    def resolve(self, wire, **kwargs):
+        return normalize_scout_wire(self.schema,wire,incremental=kwargs.pop('incremental',False),
+                                    **kwargs)['designs'][0]
+
+    def test_no_free_treatment_and_new_variable_is_constructed_from_explicit_holes(self):
+        self.assertNotIn('treatment',scout_wire_schema(self.schema)['properties'])
+        self.assertIn('extension',scout_wire_schema(self.schema)['properties'])
+        prior=['rank',['$','d','a']]
+        row=self.resolve(self.wire(prior,'variable',['multiply',['local'],['new']],
+                                   feature=['$','d','b']))
+        base=call('rank',field('a','d'))
+        self.assertEqual(row['baseline'],base)
+        self.assertEqual(row['treatment'],call('multiply',base,field('b','d')))
+        with self.assertRaises(ValueError):
+            self.resolve(dict(action='fork',hypothesis='x',baseline=json.dumps(prior),
+                treatment=json.dumps(['multiply',prior,prior]),repair_recipe='{}'))
+
+    def test_square_is_not_a_novel_feature_or_a_decision_or_interaction(self):
+        prior=['$','d','a']
+        for mode in ('variable','decision','interaction'):
+            with self.subTest(mode=mode),self.assertRaises(ScoutEconomicExtensionRejected):
+                self.resolve(self.wire(prior,mode,['multiply',['local'],['local']],
+                                      feature=prior))
+
+    def test_one_local_edit_keeps_other_subtrees_and_uses_measured_parent(self):
+        base=call('rank',call('add',field('a','d'),field('b','d')))
+        wire=self.wire(['parent'],'interaction',['multiply',['operand',0],['operand',1]],path=(0,))
+        row=self.resolve(wire,incremental=True,parent_ast=base)
+        self.assertEqual(row['baseline'],base)
+        self.assertEqual(row['treatment'],call('rank',call('multiply',field('a','d'),field('b','d'))))
+
+    def test_same_fields_decision_is_still_legal(self):
+        prior=['rank',['$','d','a']]
+        row=self.resolve(self.wire(prior,'decision',['trade_when',['>',['$','d','a'],0],['local'],-1]))
+        base=call('rank',field('a','d'))
+        self.assertEqual(row['treatment'],call('trade_when',
+            dict(kind='binary',operator='>',left=field('a','d'),right=literal(0)),base,literal(-1)))
+
+    def test_new_variable_can_supply_a_dynamic_gate(self):
+        prior=['$','d','a']; feature=['$','d','b']
+        row=self.resolve(self.wire(prior,'variable',
+            ['trade_when',['>',['new'],0],['local'],-1],feature=feature))
+        self.assertEqual(row['treatment'],call('trade_when',
+            dict(kind='binary',operator='>',left=field('b','d'),right=literal(0)),field('a','d'),literal(-1)))
+
+    def test_new_field_cannot_be_omitted_cancelled_or_used_only_for_normalizing(self):
+        prior=['$','d','a']; feature=['$','d','b']
+        for template in (['multiply',['local'],['local']],
+                         ['add',['local'],['subtract',['new'],['new']]],
+                         ['add',['local'],['add',['new'],['negate',['new']]]],
+                         ['group_neutralize',['local'],['new']]):
+            with self.subTest(template=template),self.assertRaises(ScoutEconomicExtensionRejected):
+                self.resolve(self.wire(prior,'variable',template,feature=feature))
+
+    def test_cancelling_signal_is_not_a_dynamic_decision_gate(self):
+        prior=['$','d','a']
+        predicate=['>',['add',prior,['negate',prior]],0]
+        with self.assertRaises(ScoutEconomicExtensionRejected):
+            self.resolve(self.wire(prior,'decision',['trade_when',predicate,['local'],-1]))
+
+    def test_constructed_edit_respects_ast_budget_before_platform_compilation(self):
+        template=['add',['new'], *([['local']]*520)]
+        with self.assertRaisesRegex(ValueError,'structural.*bound'):
+            self.resolve(self.wire(['$','d','a'],'variable',template,feature=['$','d','b']))
+
+    def test_invalid_path_rejected_not_silently_rewritten(self):
+        with self.assertRaisesRegex(ValueError,'path'):
+            self.resolve(self.wire(['$','d','a'],'variable',['add',['local'],['new']],
+                                   path=(5,),feature=['$','d','b']))

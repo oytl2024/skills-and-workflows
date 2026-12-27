@@ -799,7 +799,7 @@ def _task_contract(task: dict, arguments: dict) -> dict:
         elif section=='tool_contracts':
             value=deepcopy(value)
             if 'validate' in value:
-                value['validate']=dict(arguments=dict(scout_draft='the exact complete flat Scout output object'),
+                value['validate']=dict(arguments=dict(scout_draft='the exact complete constructive Scout output object'),
                     purpose='Validate the same wire as the final model response, using the same owned resource bindings. '
                     'Correct technical diagnostics before final output; the worker independently validates it again.')
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'))
