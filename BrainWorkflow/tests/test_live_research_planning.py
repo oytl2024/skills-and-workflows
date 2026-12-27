@@ -62,6 +62,79 @@ def _decision_expression(base,name,third=False):
 
 
 class LiveResearchPlanningTests(unittest.TestCase):
+    def test_scout_model_field_page_is_compact_but_full_metadata_and_receipt_are_unchanged(self):
+        from wqb.config import DEFAULT_CONFIG
+        from wqb.research_mcp import serve, task_tools
+        from wqb.retrieval_research_planning import (prepare_retrieval_design,query_design_task,
+            read_design_task,LIVE_RESPONSES_PATH)
+        from wqb.research_tool_service import PROGRESS_PATH
+        from copy import deepcopy
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); directory=root/'planning'
+            config=dict(DEFAULT_CONFIG,**SCOPE,live_mcp_version=1,expression_tool_version=1,
+                independent_tasks_version=1,direct_knowledge_version=1,plan_depth=1,
+                initial_hypotheses=1,scout_fork_limit=2,
+                measurement_period=dict(start='2014-01-01',end='2023-12-29'))
+            rows=[dict(id='signal' if i==0 else f'other_{i}',type='MATRIX',
+                description=f'Fictional field {i}; important condition: '+('details '*45),
+                dataset=dict(id='d',name='Fictional shared dataset'),
+                category=dict(id='c',name='Fictional category'),
+                subcategory=dict(id='sc',name='Fictional subcategory'),
+                region=SCOPE['region'],delay=SCOPE['delay'],universe=SCOPE['universe'],
+                coverage=.8,dateCoverage=.9,pyramidMultiplier=1,underutilized=False,
+                userCount=12,alphaCount=9,dateCreated='2025-01-01',themes=['fictional'],
+                vendor_note='additional full metadata') for i in range(6)]
+            # Never hide contradictory scope or conflicting metadata, even in a compact page.
+            rows[-1]['region']='OTHER'
+            rows[-1]['dataset']=dict(id='e',name='Another dataset')
+            rows[-2]['dataset']=dict(id='e',name='Conflicting dataset')
+            saved=deepcopy(rows)
+            client=Mock()
+            def get(path):
+                if path.startswith('/data-fields?'):return dict(results=deepcopy(rows),count=len(rows))
+                if path=='/operators':return [dict(name='rank',definition='rank(x)'),dict(name='trade_when',definition='trade_when(x,y,z)')]
+                self.fail(path)
+            client.get_json.side_effect=get
+            answer=dict(summary='One fictional contrast.',designs=[_economic_design()],selection=[],
+                history_selection=[],data_characteristics=[],tree=dict(roots=['r'],nodes=[dict(
+                    node_id='r',parent_id=None,parent_arm_id=None,design_index=0,
+                    targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
+            def model(brief):
+                fields_tool=next(t for t in task_tools(read_design_task(directory)) if t['name']=='get_datafields')
+                self.assertIn('full',fields_tool['inputSchema']['properties'])
+                req=[dict(jsonrpc='2.0',id=1,method='initialize',params=dict(protocolVersion='2025-06-18'))]
+                for i,args in enumerate((dict(limit=6),dict(limit=6,full=True)),2):
+                    req.append(dict(jsonrpc='2.0',id=i,method='tools/call',params=dict(name='get_datafields',arguments=args)))
+                replies=[]
+                serve(directory,io.BytesIO(('\n'.join(map(json.dumps,req))+'\n').encode()),replies.append)
+                self.assertTrue(all(not r['result'].get('isError') for r in replies))
+                compact,full=[json.loads(r['result']['content'][0]['text']) for r in replies[1:]]
+                self.assertEqual(full['items'],saved)
+                self.assertEqual([x['description'] for x in compact['items']],[x['description'] for x in saved])
+                self.assertEqual([x['id'] for x in compact['items']],[x['id'] for x in saved])
+                self.assertEqual(compact['source'],full['source'])
+                self.assertEqual(compact['dataset_metadata']['d']['dataset'],saved[0]['dataset'])
+                self.assertNotIn('e',compact['dataset_metadata'])
+                self.assertEqual(compact['items'][-1]['region'],'OTHER')
+                self.assertEqual(compact['items'][-1]['dataset'],saved[-1]['dataset'])
+                self.assertNotIn('vendor_note',compact['items'][0])
+                self.assertLess(len(json.dumps(compact).encode()),len(json.dumps(full).encode()))
+                raw=query_design_task(directory,'get_datafields',dict(limit=6),origin='worker_preload')
+                self.assertEqual(raw['items'],saved)
+                resource=json.loads((directory/LIVE_RESPONSES_PATH).read_text())['responses'][0]
+                self.assertEqual(resource['payload']['results'],saved)
+                query_design_task(directory,'get_operators',{})
+                return answer
+            with patch('wqb.client.WQBClient',return_value=client):
+                result=prepare_retrieval_design(directory,root/'knowledge',SCOPE,dict(option_id='test'),
+                    config,model_runner=model,check_cancelled=lambda:None)
+            self.assertEqual(result['status'],'completed',result.get('reason'))
+            progress=json.loads((directory/PROGRESS_PATH).read_text())
+            self.assertEqual(progress['resource_usage'],dict(client_dispatches=2,lane_cache_hits=2,shared_cache_hits=0))
+            self.assertEqual(progress['charged_queries_by_origin']['mcp']['get_datafields'],2)
+            self.assertEqual(client.get_json.call_count,2)
+            self.assertEqual(rows,saved)
+
     def test_hump_scale_advisories_survive_draft_and_completed_plan_without_syntax_rejection(self):
         from wqb.config import DEFAULT_CONFIG
         from wqb.retrieval_research_planning import prepare_retrieval_design, query_design_task

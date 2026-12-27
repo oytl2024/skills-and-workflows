@@ -5,6 +5,18 @@ from wqb.live_research_resources import LiveResearchResources
 
 
 class LiveResearchResourcesTests(unittest.TestCase):
+    def test_explicit_returned_field_scope_conflict_cannot_bind(self):
+        from wqb.live_research_resources import selected_resources
+        self.client.get_json.return_value=dict(results=[
+            dict(id='good',dataset=dict(id='d'),type='MATRIX',region='USA',delay=1,universe='TOP3000'),
+            dict(id='wrong',dataset=dict(id='d'),type='MATRIX',region='CHN',delay=1,universe='TOP3000'),
+            dict(id='unspecified',dataset=dict(id='d'),type='MATRIX')],count=3)
+        self.reader.query('get_datafields',{})
+        responses=list(self.reader.cache.values())
+        self.assertEqual(len(selected_resources(responses,[('d','good'),('d','unspecified')],self.scope,{})['field_rows']),2)
+        with self.assertRaisesRegex(ValueError,'field.*scope'):
+            selected_resources(responses,[('d','wrong')],self.scope,{})
+
     def test_live_call_shapes_reject_proven_conflicts_not_new_operators(self):
         from wqb.expression_tools import compile_expression
         from wqb.live_research_resources import selected_resources

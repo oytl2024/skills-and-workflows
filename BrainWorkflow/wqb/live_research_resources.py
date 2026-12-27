@@ -38,6 +38,18 @@ def explicit_non_regular(operator_scope) -> bool:
             and all(isinstance(value, str) and value in ('COMBO', 'SELECTION') for value in operator_scope))
 
 
+def _check_field_scope(fact: dict, scope: dict) -> None:
+    """Missing per-row metadata is unknown; an explicit contradiction cannot bind."""
+    for wire,key in (('region','region'),('universe','universe'),('delay','delay'),
+                     ('instrumentType','instrument_type'),('instrument_type','instrument_type')):
+        observed=fact.get(wire)
+        if observed is None or observed=='':
+            continue
+        expected=scope[key]
+        if type(observed) is not type(expected) or observed!=expected:
+            raise ValueError('returned field scope differs from the scoped query: '+wire)
+
+
 def selected_resources(responses: list, selection: list, scope: dict, settings: dict,
                        *, operators: set | None = None) -> dict:
     """Input: task-returned response dicts, selected pairs/scope/settings. Output: minimal compiler resources."""
@@ -81,6 +93,7 @@ def selected_resources(responses: list, selection: list, scope: dict, settings: 
         if (dataset, field) not in fields:
             raise ValueError('field was not returned for this task scope: ' + dataset + '/' + field)
         fact, source = fields[(dataset, field)]
+        _check_field_scope(fact,scope)
         path = material('field', fact, source)
         row = dict(scope, dataset_id=dataset, field_id=field, field_type=fact.get('type', 'UNKNOWN'),
                    source_paths=[path], field_description=fact.get('description', ''),
@@ -130,6 +143,7 @@ def verify_resources(resources: dict, scope: dict) -> None:
         for path in row['source_paths']:
             observed = json.loads(texts[path])
             fact = observed['fact']
+            _check_field_scope(fact,scope)
             if (observed['kind'] != 'field' or observed['scope'] != scope
                     or (fact.get('dataset', {}).get('id'), fact.get('id'), fact.get('type', 'UNKNOWN')) !=
                     (row['dataset_id'], row['field_id'], row['field_type'])):

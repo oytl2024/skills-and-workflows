@@ -162,6 +162,16 @@ the final draft object, emitting compact diagnostics without echoing resource
 annotations. The measured parent is resolved from its owned receipt, not
 reconstructed by another agent.
 
+For Scout model field discovery, `get_datafields` defaults to compact rows
+retaining exact dataset/field IDs, full field descriptions, types, coverage and
+the available multiplier/underutilized markers. Identical repeated dataset
+metadata is factored into a shared map; conflicting observations stay explicit.
+`full=true` with the same query filters returns all original metadata from the
+same task cache. Worker preloads and compiler receipts retain the original
+payload; presentation does not change the platform request, field authority or
+resource binding. Explicit contradictory per-row scope is rejected on binding;
+missing per-row scope is not fabricated.
+
 An initial model may make one additional *technical-only* correction of its
 own returned invalid draft when its complete measured receipt, original
 owner, remaining tool budget and shared token budget permit a similarly sized

@@ -63,6 +63,50 @@ def _bytes(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
 
 
+def compact_scout_field_page(result: dict) -> dict:
+    """Project model-facing discovery rows only; raw broker evidence stays exact.
+
+    Full descriptions and exact IDs/types/coverage survive. Repeated dataset
+    metadata is factored out without merging conflicting observations. The
+    same scoped query with full=true obtains the original rows from the cache.
+    """
+    from copy import deepcopy
+    from collections import Counter
+    rows=result.get('items')
+    if not isinstance(rows,list) or not rows or not all(isinstance(row,dict) and
+            isinstance(row.get('dataset'),dict) and isinstance(row['dataset'].get('id'),str)
+            and row['dataset']['id'] for row in rows):
+        return result
+    essentials=('id','type','description','coverage','dateCoverage','underutilized','pyramidMultiplier')
+    metadata={}; conflicts=set(); counts=Counter(row['dataset']['id'] for row in rows)
+    for row in rows:
+        key=row['dataset']['id']
+        value={k:row[k] for k in ('dataset','category','subcategory') if k in row}
+        if key in metadata and metadata[key]!=value:
+            conflicts.add(key)
+        metadata[key]=value
+    metadata={key:value for key,value in metadata.items() if key not in conflicts and counts[key]>1}
+    scoped=('region','delay','universe','instrumentType','instrument_type')
+    scope=result.get('scope',{})
+    compact=[]
+    for row in rows:
+        key=row['dataset']['id']
+        projected={k:row[k] for k in essentials if k in row}
+        if key in metadata:
+            projected['dataset']=dict(id=key)
+        else:
+            projected.update({k:row[k] for k in ('dataset','category','subcategory') if k in row})
+        for k in scoped:
+            scope_key='instrument_type' if k=='instrumentType' else k
+            if k in row and (type(row[k]) is not type(scope.get(scope_key)) or row[k]!=scope.get(scope_key)):
+                projected[k]=row[k]
+        compact.append(projected)
+    view=deepcopy(dict(result,items=compact,dataset_metadata=metadata,
+        field_view='compact; use full=true with the same filters for all original metadata'))
+    # Small or heterogeneous pages may not benefit. Do not inflate the reply.
+    return view if len(_bytes(view))<len(_bytes(result)) else result
+
+
 def tool_limits(config: dict) -> dict:
     """Input: nonsecret task config. Output: exact positive local-tool budgets, independent of simulations."""
     limits = dict(max_queries=config.get('retrieval_max_queries', DEFAULT_MAX_QUERIES),
@@ -213,9 +257,20 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
                         operation=operation if operation in OPERATIONS else '',
                         activity_at=datetime.now(timezone.utc).isoformat(), **budget.snapshot(), **telemetry())
                     _write(_safe(directory, PROGRESS_PATH), progress)
-                    result = budget.execute(operation, request['arguments'],
-                        lambda op, args: _query_design_task_local(directory, op, args,
-                            **({'live_reader': live_reader} if live_reader is not None else {})), origin=origin)
+                    def evaluate(op,args):
+                        model_field_view=(live_reader is not None and budget.scout_preview_only
+                                          and origin=='mcp' and op=='get_datafields')
+                        forwarded=args
+                        full=False
+                        if model_field_view:
+                            forwarded=dict(args)
+                            full=forwarded.pop('full',False)
+                            if type(full) is not bool:
+                                raise ValueError('full must be a boolean field-view option')
+                        data=_query_design_task_local(directory,op,forwarded,
+                            **({'live_reader':live_reader} if live_reader is not None else {}))
+                        return compact_scout_field_page(data) if model_field_view and not full else data
+                    result = budget.execute(operation, request['arguments'], evaluate, origin=origin)
                     response = dict(result=result)
                 except Exception as error:
                     response = dict(error=type(error).__name__, message=str(error)[:1000])
