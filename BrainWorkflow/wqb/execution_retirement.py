@@ -323,10 +323,13 @@ def _adaptive_round_refs(run, finish, refs):
         if returned_rejection:
             _read(directory,'stages/ai/ai_checkpoints.jsonl',refs,lines=True)
             _read(directory,'stages/ai/ai_checkpoint_events.jsonl',refs,lines=True)
-        for name in ('execution.json','checked.json','results.json','unresolved.json'):
+        for name in ('execution.json','checked.json','results.json','unresolved.json','resume.json','reconciled.json'):
             row=_read(directory,name,refs,optional=True)
             if name=='unresolved.json' and row is not None:
-                raise ValueError('adaptive_round_unresolved')
+                # Full _history proof verifies the exact accepted read receipt,
+                # result identity, and preserved original failure before retire.
+                if index>=finish['next_round'] or not _path(directory,'reconciled.json').is_file():
+                    raise ValueError('adaptive_round_unresolved')
             if index<finish['next_round'] and name=='results.json':
                 if row is None:
                     raise ValueError('adaptive_round_result_changed')

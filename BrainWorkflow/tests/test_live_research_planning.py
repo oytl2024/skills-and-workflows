@@ -888,7 +888,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
             self.assertEqual(json.loads((old_job/'job.json').read_text()),exited)
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False,preview_stop=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False,preview_stop=False,slow_feedback=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -977,6 +977,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
         fake_http=[]
         field_paths=[]
         unknown_posts=[]
+        delayed_child=[]
+        def wait_feedback(seconds):
+            from wqb.runtime_control import DEADLINE_ENV
+            import time
+            self.assertEqual(seconds,180)
+            self.assertGreater(float(os.environ[DEADLINE_ENV])-time.monotonic(),seconds)
         def request(method,url,**kwargs):
             path=urlsplit(url).path
             fake_http.append((method,path))
@@ -1015,6 +1021,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     unknown_posts.append(kwargs['json'])
                     raise requests.Timeout('fictional lost response')
                 response=original(method,url,**kwargs)
+                if (slow_feedback and method=='GET' and path in transport.progress
+                        and len(transport.posted)==3 and not delayed_child):
+                    delayed_child.append(path)
+                    response.headers['Retry-After']='180'
+                    response._content=json.dumps(dict(status='RUNNING')).encode()
                 if qualified_case and method=='GET' and path.endswith('/check'):
                     response._content=json.dumps({'is':{'checks':[dict(name=name,result='PASS')
                         for name in ('SELF_CORRELATION','PROD_CORRELATION')]}}).encode()
@@ -1187,7 +1198,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
               patch.object(codex_ai_worker,'scoped_research_mcp',side_effect=partial(
                   codex_ai_worker.scoped_research_mcp, runner=fixture_cli_inventory)),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
-              patch('wqb.research_group_driver.SOURCE_MULTI_CHUNK_SLEEP_SECONDS',0),redirect_stdout(io.StringIO())):
+              patch('wqb.research_group_driver.SOURCE_MULTI_CHUNK_SLEEP_SECONDS',0),
+              patch('wqb.simulator.cooperative_sleep',side_effect=wait_feedback) if slow_feedback else __import__('contextlib').nullcontext(),
+              redirect_stdout(io.StringIO())):
             for run in runs:
                 worker=json.loads((run/'runtime/group_worker.json').read_text())
                 cfg=json.loads((Path(worker['evidence_dir'])/'config.json').read_text())['config']
@@ -1414,6 +1427,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(sum(len(summary['checked_rows']) for summary in summaries),expected_count)
             self.assertEqual(refresh_task(host.paths,task['task_id'])['status'],'completed_no_candidate')
             return
+        if slow_feedback:
+            self.assertEqual(len(delayed_child),1)
+            self.assertEqual(transport.calls.count(('GET',delayed_child[0])),2)
         self.assertEqual(len(transport.posted),cap, [p.read_text() for p in scoped.runs_root.rglob('planning_feedback.json')] if raw_feedback else '')
         self.assertEqual(len(set(transport.posted)),cap)
         self.assertEqual(len(model_calls),cap-2*lanes)
@@ -1482,6 +1498,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(filters[1]['search'],['signal'])
             self.assertEqual(filters[2]['dataset.id'],['new'])
             print('Fictional parent lookup paths:',json.dumps(filters))
+
+    def test_normal_feedback_child_waits_through_platform_retry_after_over_two_minutes(self):
+        self._incremental_normal_driver(cap=3,depth=2,slow_feedback=True)
 
     def test_normal_model_stop_after_invalid_preview_preserves_evidence_without_an_extra_call_or_post(self):
         self._incremental_normal_driver(cap=3,depth=2,preview_stop=True)

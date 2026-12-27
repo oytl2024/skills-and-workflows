@@ -342,10 +342,11 @@ class TreeRuntimeTests(unittest.TestCase):
         from wqb.research_group import reserve_payloads, record_payload_outcome
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import scout_wire_answer
-        terminal=case in ('retire_weak','retire_recovered','retire_repair','retire_no_rule','retire_recovered_repair','retire_qualified')
-        weak_terminal=case in ('retire_weak','retire_recovered')
+        resume_cases=('resume_child','retire_resume','resume_foreign','resume_invalid_location','resume_expired')
+        terminal=case in ('retire_weak','retire_resume','retire_recovered','retire_repair','retire_no_rule','retire_recovered_repair','retire_qualified')
+        weak_terminal=case in ('retire_weak','retire_resume','retire_recovered')
         new_field=case in ('new_field_repair','new_field_no_rule','new_field_bad_window','new_field_bad_identity','retire_repair','retire_no_rule','retire_recovered_repair')
-        self._task_lane( adaptive_repair=new_field or terminal, terminal=terminal, cap=2 if case=='budget' else 3 if case=='exact_cap' else 5, fork_limit=1 if case=='depth1' else 2)
+        self._task_lane( adaptive_repair=new_field or terminal, terminal=terminal, cap=2 if case=='budget' else 3 if (case=='exact_cap' or case in resume_cases) else 5, fork_limit=1 if case=='depth1' else 2)
         from wqb.console_start import read_start_request
         config = read_start_request(self.run.parent)['preplanned_config']
         scope = {key:self.fixture.scope[key] for key in ('region','delay','universe')}
@@ -355,6 +356,12 @@ class TreeRuntimeTests(unittest.TestCase):
         repairable=['LOW_SHARPE'] if weak_terminal else ['CONCENTRATED_WEIGHT'] if case=='repairable' or new_field else []
         parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=repairable, pending=initial_deferred, measurement_scope=scope)
         source_calls, model_calls, posts = [], [], []
+        child_polls=[]
+        def bounded_wait(seconds):
+            self.assertEqual(seconds,180)
+            current=float(os.environ[DEADLINE_ENV])
+            self.assertGreater(current-time.monotonic(),seconds)
+            self.assertLessEqual(current,original_deadline)
         def initial(config, metadata):
             source_calls.append(metadata)
             result = self.source(config, metadata)
@@ -429,7 +436,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 return [dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='add',definition='add(x,y)')] if new_field else [])
             self.fail('unexpected resource '+path)
         resources.get_json.side_effect=resource
-        client=WQBClient();client.authenticated=True
+        client=WQBClient(max_retries=0) if case in resume_cases else WQBClient();client.authenticated=True
         def dispatch(method,url,**kw):
             if method=='POST':
                 posts.append(kw['json'])
@@ -439,7 +446,15 @@ class TreeRuntimeTests(unittest.TestCase):
                 return Mock(status_code=201,headers={'Location':'https://api.worldquantbrain.com/simulations/child'})
             response=Mock(status_code=200,headers={})
             if '/simulations/' in url:
-                response.json.return_value=dict(status='COMPLETE',alpha=None if case=='partial' else 'child-alpha')
+                child_polls.append(url)
+                if case in resume_cases and len(child_polls)==1:
+                    import requests
+                    raise requests.ReadTimeout('fictional accepted child progress temporarily unavailable')
+                if case=='slow_child' and len(child_polls)==1:
+                    response.headers={'Retry-After':'180'}
+                    response.json.return_value=dict(status='RUNNING')
+                else:
+                    response.json.return_value=dict(status='COMPLETE',alpha=None if case=='partial' else 'child-alpha')
             elif case=='retire_qualified' and url.endswith('/recordsets/pnl'):
                 response.json.return_value=dict(schema=dict(name='pnl',properties=[dict(name='date',type='date'),dict(name='pnl',type='double')]),
                     records=[[self.fixture.period['start'],0.],[self.fixture.period['end'],1.]])
@@ -459,15 +474,33 @@ class TreeRuntimeTests(unittest.TestCase):
             result=Mock(hard_pass=False,pending=[SimpleNamespace(name='SELF_CORRELATION')],failed=[],warnings=[],
                 metrics={**alpha_detail['is'],EVIDENCE_KEY:fetch_window_evidence(client,alpha_id,alpha_detail)})
             return result
-        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+        original_deadline=time.monotonic()+600
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(original_deadline)}),
               patch('wqb.tree_runtime._decision_for_source',return_value=None),
               patch('wqb.client.WQBClient',return_value=resources),
               patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
               patch('wqb.cli.build_client',return_value=client),patch.object(client,'_dispatch',side_effect=dispatch),
+              patch('wqb.simulator.cooperative_sleep',side_effect=bounded_wait) if case=='slow_child' else patch('wqb.simulator.cooperative_sleep',wraps=__import__('wqb.simulator',fromlist=['cooperative_sleep']).cooperative_sleep),
               patch('wqb.checker.fetch_check_summary',side_effect=check_with_window) if case=='retire_qualified' else patch('wqb.checker.fetch_check_summary',return_value=summary)):
             for i in range(4):
                 result=subject.continue_tree(self.run,config,f'2026-10-23T00:00:0{i}Z',enable_live_api=True,source_batch_runner=initial)
+                directory=self.run/'scout_rounds/round-2'
+                if (directory/'unresolved.json').exists() and not (directory/'resume.json').exists():
+                    if case in ('resume_foreign','resume_invalid_location'):
+                        from wqb.research_tasks import task_for_root
+                        from wqb.cli import simulation_identity_hash
+                        workspace,_=task_for_root(self.run.parent)
+                        ledger=workspace/'research_groups/simulation_reservations.json'
+                        rows=json.loads(ledger.read_text())
+                        identity=simulation_identity_hash(posts[0]['regular'],posts[0]['settings'])
+                        if case=='resume_foreign':
+                            rows[identity]['run_id']='another-lane'
+                        else:
+                            rows[identity]['progress_url']='https://api.worldquantbrain.com/alphas/not-progress'
+                        ledger.write_text(json.dumps(rows))
+                    if case=='resume_expired':
+                        os.environ[DEADLINE_ENV]=str(time.monotonic()-1)
             if case=='budget':
                 # A later allowance change must not silently reopen a finished Scout.
                 with patch('wqb.scout_rounds._allowance',return_value=5):
@@ -476,9 +509,9 @@ class TreeRuntimeTests(unittest.TestCase):
         self.assertEqual(len(model_calls),0 if case in ('budget','depth1','wrong_dataset') else 1,result)
         if case=='wrong_dataset':
             self.assertIn('parent field',planning.read_design_task(self.run/'scout_rounds/round-2')['reason'])
-        self.assertEqual(len(posts),1 if case in ('ok','unknown','partial','exact_cap','deferred_checks','repairable') or new_field or recover_case or terminal else 0,result)
-        if case not in ('ok','exact_cap','deferred_checks','repairable') and not new_field and not recover_case and not terminal:
-            self.assertEqual(read_daily_budget(self.run)['task_used'],3 if case in ('unknown','partial') else 2)
+        self.assertEqual(len(posts),1 if case in ('ok','slow_child','resume_child','unknown','partial','exact_cap','deferred_checks','repairable') or case in resume_cases or new_field or recover_case or terminal else 0,result)
+        if case not in ('ok','slow_child','resume_child','exact_cap','deferred_checks','repairable') and not new_field and not recover_case and not terminal:
+            self.assertEqual(read_daily_budget(self.run)['task_used'],3 if case in ('unknown','partial') or case in resume_cases else 2)
             if case=='stop_during_model':
                 self.assertEqual(result['next_action'],'runtime-paused')
                 return
@@ -507,7 +540,18 @@ class TreeRuntimeTests(unittest.TestCase):
                     subject.verify_tree_results(self.run)
             else:
                 self.assertFalse((self.run/'all_alphas.jsonl').exists())
+            if case in ('resume_foreign','resume_invalid_location','resume_expired'):
+                self.assertEqual(len(child_polls),1)
+                self.assertFalse((self.run/'scout_rounds/round-2/resume.json').exists())
             return
+        if case in ('slow_child','resume_child','retire_resume'):
+            self.assertEqual(len(child_polls),2)
+            self.assertEqual(child_polls[0],child_polls[1])
+        if case in ('resume_child','retire_resume'):
+            directory=self.run/'scout_rounds/round-2'
+            self.assertEqual(json.loads((directory/'unresolved.json').read_text())['error_type'],'ReadTimeout')
+            self.assertTrue((directory/'resume.json').is_file())
+            self.assertTrue((directory/'reconciled.json').is_file())
         self.assertIsInstance(posts[0],dict)
         self.assertEqual(posts[0]['regular'],'add(trade_when(pulse_field > 0, ts_delta(pulse_field, 5), -1), other_field)' if new_field else 'if_else(pulse_field < 0, trade_when(pulse_field > 0, ts_delta(pulse_field, 5), -1), 0)')
         self.assertEqual(read_daily_budget(self.run)['task_used'],3)
@@ -532,6 +576,15 @@ class TreeRuntimeTests(unittest.TestCase):
                          json.loads(tree_before)['retained_expression_hashes'])
         verified=subject.verify_tree_results(self.run)
         self.assertEqual(verified['adaptive_scout']['incumbent']['alpha_id'],'child-alpha')
+        if case in ('resume_child','retire_resume'):
+            reconciled=self.run/'scout_rounds/round-2/reconciled.json'
+            original=reconciled.read_bytes(); tampered=json.loads(original)
+            tampered['resume_sha256']='0'*64
+            reconciled.write_text(json.dumps(tampered))
+            with self.assertRaises(ValueError):
+                subject.verify_tree_results(self.run)
+            reconciled.write_bytes(original)
+            subject.verify_tree_results(self.run)
         if terminal:
             self._finish_adaptive_retirement(config,verified,case)
             return
@@ -922,6 +975,18 @@ class TreeRuntimeTests(unittest.TestCase):
     def test_incremental_two_forks_reuse_measured_parent(self):
         self._incremental_case()
 
+    def test_feedback_child_uses_normal_poll_budget_not_artificial_two_minute_cutoff(self):
+        self._incremental_case('slow_child')
+
+    def test_accepted_feedback_child_resumes_exact_read_only_progress_at_exhausted_simulation_cap(self):
+        self._incremental_case('resume_child')
+
+    def test_accepted_child_resume_never_reads_foreign_or_non_simulation_location_or_expired_task(self):
+        for case in ('resume_foreign','resume_invalid_location','resume_expired'):
+            with self.subTest(case=case):
+                self.prepare_tree()
+                self._incremental_case(case)
+
     def test_incremental_repairable_incumbent_reaches_seed(self):
         self._incremental_case('repairable')
 
@@ -1035,6 +1100,10 @@ class TreeRuntimeTests(unittest.TestCase):
             self.assertTrue(proof['summary']['adaptive_scout']['check_recovery_sha256'])
             self.assertEqual(proof['summary']['checked_rows'][-1]['pending'],[])
         self.assertIn(str(self.run/'scout_rounds/round-2/results.json'),{row['path'] for row in proof['evidence_refs']})
+        if case=='retire_resume':
+            paths={row['path'] for row in proof['evidence_refs']}
+            for name in ('resume.json','reconciled.json','unresolved.json'):
+                self.assertIn(str(self.run/'scout_rounds/round-2'/name),paths)
         finish=self.run/'scout_rounds/finish.json'
         raw=finish.read_bytes()
         finish.write_bytes(raw+b' ')
@@ -1104,6 +1173,9 @@ class TreeRuntimeTests(unittest.TestCase):
         self.assertFalse((self.run/'runtime/experiment_tree.json').exists())
         self.assertNotIn('unverified_incremental_scout',report)
         self.assertEqual(read_daily_budget(self.run)['task_used'],4 if case=='retire_repair' else 3)
+
+    def test_reconciled_accepted_feedback_child_retires_with_preserved_failure_and_resume_proof(self):
+        self._incremental_case('retire_resume')
 
     def test_incremental_terminal_retirement_archives_actual_sealed_workflow(self):
         self._incremental_case('retire_weak')

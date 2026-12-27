@@ -32,6 +32,66 @@ def _ledger(run):
     return _read(_safe(workspace, 'research_groups/simulation_reservations.json'))
 
 
+# One bounded re-entry for a confirmed accepted simulation after recoverable
+# read failures. Never retry an unknown POST or a terminal/semantic failure.
+_RECOVERABLE_ACCEPTED_READ_ERRORS = frozenset({
+    'Timeout','ReadTimeout','ConnectTimeout','ConnectionError',
+    'SimulationPollTimeout','RuntimeBudgetExhausted',
+})
+
+
+def _accepted_location(run, identity):
+    from urllib.parse import urlsplit
+    import re
+    from wqb.client import wqb_api_url
+    entry=_ledger(run).get(identity,{})
+    group=group_for_run(run)
+    status=entry.get('status_code')
+    location=entry.get('progress_url')
+    if (entry.get('group_id')!=group['group_id'] or entry.get('run_id')!=run.name
+            or entry.get('submission_status')!='sent' or type(status) is not int
+            or not 200<=status<300 or not isinstance(location,str) or not location):
+        raise ValueError('Scout child has no verified accepted submission')
+    url=urlsplit(wqb_api_url(location))
+    parts=url.path.strip('/').split('/')
+    if (len(parts)!=2 or parts[0]!='simulations' or not re.fullmatch(r'[A-Za-z0-9_-]{1,200}',parts[1])
+            or url.query or url.fragment):
+        raise ValueError('Scout accepted progress location is not an exact simulation')
+    return location
+
+
+def _resume_binding(run,directory,claim,package,node):
+    if _read(_safe(directory,'execution.json'))!=dict(package_sha256=_digest(package)):
+        raise ValueError('Scout accepted execution seal changed')
+    unresolved=_read(_safe(directory,'unresolved.json'))
+    if (not isinstance(unresolved,dict) or set(unresolved)!={'error_type'}
+            or unresolved['error_type'] not in _RECOVERABLE_ACCEPTED_READ_ERRORS):
+        raise ValueError('Scout unresolved outcome is not a recoverable accepted read')
+    identity=node['expected']['treatment']['simulation_identity']
+    location=_accepted_location(run,identity)
+    return dict(claim_sha256=_digest(claim),package_sha256=_digest(package),
+                simulation_identity=identity,progress_url_sha256=hashlib.sha256(location.encode()).hexdigest(),
+                unresolved_sha256=_digest(unresolved))
+
+
+def _verify_reconciled_round(run,directory,claim,package,result):
+    """Preserve the original failure and bind one successful read-only resume."""
+    unresolved=_safe(directory,'unresolved.json')
+    resume=_safe(directory,'resume.json')
+    reconciled=_safe(directory,'reconciled.json')
+    if _safe(directory,'resume_failure.json').exists():
+        raise ValueError('Scout round has failed reconciliation evidence')
+    if not any(p.exists() for p in (unresolved,resume,reconciled)):
+        return
+    if not all(p.is_file() for p in (unresolved,resume,reconciled)):
+        raise ValueError('Scout unresolved round lacks complete reconciliation')
+    from wqb.scout_execution import _node
+    binding=_resume_binding(run,directory,claim,package,_node(run,package,claim,directory=directory))
+    if (_read(resume)!=binding or _read(reconciled)!=dict(resume_sha256=_digest(binding),
+            results_sha256=_digest(result))):
+        raise ValueError('Scout accepted read reconciliation changed')
+
+
 def _allowance(run):
     budget=read_daily_budget(run)
     return min(budget['remaining'],budget['task_remaining'],remaining_submission_allowance(run))
@@ -285,6 +345,7 @@ def _history(run, index, *, readonly=False, hypothesis_forks=None):
                 or _read(_safe(directory,'checked.json')) != dict(results_sha256=_digest(result))
                 or result != _round_record(run,directory,claim,package,result['child']['row'],result['child']['location'],history,hypothesis_forks=forks)):
             raise ValueError('incremental Scout round evidence changed')
+        _verify_reconciled_round(run,directory,claim,package,result)
         history['rows'].append(result['child']['row'])
         if result['comparison']['outcome']=='accepted':
             history['parent']=result['child']
@@ -315,7 +376,7 @@ def _authority(run, *, readonly=False):
     return group,task,start,config
 
 
-def verify_round_owner(directory, owner, identity=None, *, sealed=False):
+def verify_round_owner(directory, owner, identity=None, *, sealed=False, accepted_identity=None):
     """Typed broker and pre-reservation phase authentication. Returns verified parent."""
     directory=Path(directory).absolute();run=directory.parent.parent
     claim=_read(_safe(directory,'claim.json'))
@@ -350,7 +411,18 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False):
             or identity['config'].get('retrieval_owner') or identity['config'].get('retrieval_correction_owner')):
         raise ValueError('incremental Scout broker input changed')
     check_account_cooldown(_safe(task_for_root(run.parent)[0],'research_groups/account_cooldown'))
-    if _allowance(run)<1:
+    if accepted_identity is not None:
+        # Read-only reconciliation cannot spend another slot. This exception
+        # applies only to the exact original accepted treatment, never to POST.
+        from wqb.scout_execution import _node
+        if not sealed:
+            raise ValueError('Scout accepted read requires a sealed round')
+        package=_read(_safe(directory,'package.json'))
+        node=_node(run,package,claim,directory=directory)
+        if node['expected']['treatment']['simulation_identity']!=accepted_identity:
+            raise ValueError('Scout accepted read identity changed')
+        _resume_binding(run,directory,claim,package,node)
+    elif _allowance(run)<1:
         raise ValueError('incremental Scout requires one novel simulation budget')
     return history
 
@@ -415,10 +487,86 @@ def validate_parent_plan(task, tree, resources):
     return history['parent']['row']['expression_hash']
 
 
+def _poll_child(client, run, directory, claim, package, history, node, location, *, resumed=None):
+    from wqb import simulator
+    from wqb.scout_execution import fetch_measured_arm
+    arm=node['expected']['treatment']
+    # Use the standard WQ poll pacing/caps and original worker runtime fence.
+    progress=simulator.poll_simulation(client,location)
+    alpha_id=simulator.extract_alpha_id(progress)
+    child=fetch_measured_arm(client,alpha_id,arm,claim['scope'],run.name)
+    if _history(run,claim['round'])!=history:
+        raise ValueError('incremental Scout parent changed during execution')
+    check_submission_allowed()
+    result=_round_record(run,directory,claim,package,child,location,history)
+    _write(_safe(directory,'results.json'),result)
+    if resumed is not None:
+        _write(_safe(directory,'reconciled.json'),dict(resume_sha256=_digest(resumed),
+            results_sha256=_digest(result)))
+    _write(_safe(directory,'checked.json'),dict(results_sha256=_digest(result)))
+    return 'checked'
+
+
+def _resume_accepted(run,directory,config):
+    """One read-only continuation of a confirmed POST under original authority.
+
+    The normal group driver permits re-entry only through its owned control
+    path. No new model, simulation reservation, POST, or runtime extension.
+    """
+    from wqb import cli
+    from wqb.scout_execution import _node
+    prior=os.environ.get(DEADLINE_ENV)
+    if os.environ.get(CONTROL_ENV)!=str(run) or not prior:
+        return 'unresolved'
+    if any(_safe(directory,name).exists() for name in ('resume.json','results.json','checked.json','reconciled.json')):
+        return 'unresolved'
+    if not _safe(directory,'unresolved.json').is_file() or not _safe(directory,'execution.json').is_file():
+        return 'unresolved'
+    claim=_read(_safe(directory,'claim.json'))
+    package=_read(_safe(directory,'package.json'))
+    node=_node(run,package,claim,directory=directory)
+    binding=_resume_binding(run,directory,claim,package,node)
+    identity=binding['simulation_identity']
+    owner=dict(mode='incremental_scout',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
+    history=verify_round_owner(directory,owner,sealed=True,accepted_identity=identity)
+    _parent_matches(node,history['parent'])
+    require_structural_extension(node)
+    require_feedback_progress(run,claim['round'],node,history)
+    _verify_usage(directory,package)
+    elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(claim['claimed_at'])).total_seconds()
+    remaining=claim['limits']['planning_seconds']+claim['limits']['execution_seconds']-elapsed
+    deadline=min(float(prior),time.monotonic()+remaining)
+    if deadline<=time.monotonic():
+        return 'unresolved'
+    with _safe(directory,'resume.json').open('x',encoding='utf8') as stream:
+        json.dump(binding,stream)
+    try:
+        os.environ[DEADLINE_ENV]=str(deadline)
+        check_submission_allowed()
+        if _resume_binding(run,directory,claim,package,node)!=binding:
+            raise ValueError('Scout accepted read binding changed')
+        location=_accepted_location(run,identity)
+        if hashlib.sha256(location.encode()).hexdigest()!=binding['progress_url_sha256']:
+            raise ValueError('Scout accepted progress location changed before read')
+        client=cli.build_client(dict(request_timeout_seconds=config.get('request_timeout_seconds',30),
+            max_retries=config.get('max_retries',1),base_backoff_seconds=config.get('base_backoff_seconds',3),
+            active_workflow_run_dir=str(run)))
+        client.measurement_window_required=True
+        def refuse_post(*_):
+            raise ValueError('Scout accepted read reconciliation is not submission authority')
+        client.before_simulation_reservation=refuse_post
+        return _poll_child(client,run,directory,claim,package,history,node,location,resumed=binding)
+    except Exception as error:
+        _write(_safe(directory,'resume_failure.json'),dict(error_type=type(error).__name__))
+        return 'unresolved'
+    finally:
+        os.environ[DEADLINE_ENV]=prior
+
+
 def _execute(run,directory,claim,owner,package,config,history):
     from wqb import cli,simulator
     from wqb.generator import simulation_payload
-    from wqb.scout_execution import _node,fetch_measured_arm
+    from wqb.scout_execution import _node
     node=_node(run,package,claim,directory=directory)
     _parent_matches(node,history['parent'])
     require_structural_extension(node)
@@ -444,19 +592,9 @@ def _execute(run,directory,claim,owner,package,config,history):
             max_retries=config.get('max_retries',1),base_backoff_seconds=config.get('base_backoff_seconds',3),active_workflow_run_dir=str(run)))
         client.measurement_window_required=True;client.before_simulation_reservation=fence
         location=simulator.submit_simulation(client,payload)
-        progress=simulator.poll_simulation(client,location,max_retry_after_wait_seconds=120)
-        alpha_id=progress.get('alpha')
-        if not isinstance(alpha_id,str) or not alpha_id:
-            raise ValueError('incremental Scout incomplete child result')
-        child=fetch_measured_arm(client,alpha_id,arm,claim['scope'],run.name)
-        current=_history(run,claim['round'])
-        if current!=history:
-            raise ValueError('incremental Scout parent changed during execution')
-        check_submission_allowed()
-        result=_round_record(run,directory,claim,package,child,location,history)
-        _write(_safe(directory,'results.json'),result)
-        _write(_safe(directory,'checked.json'),dict(results_sha256=_digest(result)))
-        return 'checked'
+        if location!=_accepted_location(run,arm['simulation_identity']):
+            raise ValueError('Scout accepted progress location differs from reservation')
+        return _poll_child(client,run,directory,claim,package,history,node,location)
     except Exception as error:
         _write(_safe(directory,'unresolved.json'),dict(error_type=type(error).__name__))
         return 'unresolved'
@@ -608,6 +746,20 @@ def _unresolved_round(directory, index):
     proof = verified_preflight(inputs[0]) if len(inputs) == 1 else None
     if proof:
         result.update(planning_status='blocked', reason='model_not_dispatched: ' + proof['reason'])
+    # A confirmed accepted request differs from an unknown POST. Keep the
+    # private progress location in the ledger, not in the displayed message.
+    if _safe(directory,'unresolved.json').is_file() and _safe(directory,'execution.json').is_file():
+        try:
+            from wqb.scout_execution import _node
+            run=directory.parent.parent
+            claim=_read(_safe(directory,'claim.json')); package=_read(_safe(directory,'package.json'))
+            node=_node(run,package,claim,directory=directory)
+            _resume_binding(run,directory,claim,package,node)
+            result.update(submission_status='accepted_result_unresolved',
+                reason='accepted_child_read_reconciliation_unresolved' if _safe(directory,'resume.json').exists()
+                    else 'accepted_child_requires_read_only_reconciliation')
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+            pass
     return result
 
 
@@ -629,6 +781,13 @@ def advance_incremental(run):
                 finished=_finish_rejected_if_known(run,index)
                 if finished is not None:
                     return finished
+            if outcome.is_file() and _read(outcome).get('status')=='sealed':
+                directory=_directory(run,index)
+                try:
+                    if _resume_accepted(run,directory,config)=='checked':
+                        return dict(status='checked',round=index)
+                except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+                    pass  # fail closed, without a new POST or model
             return _unresolved_round(_directory(run,index),index)
         index+=1
     round_root=_finish_path(run).parent
@@ -647,7 +806,7 @@ def advance_incremental(run):
         return dict(status='unresolved',round=index,reason='runtime deadline')
     limits=dict(model_calls=1,resource_queries=min(12,config.get('retrieval_max_queries',12)),
         validations=min(4,config.get('retrieval_max_validations',4)),returned_bytes=min(32768,config.get('retrieval_max_returned_bytes',32768)),
-        planning_seconds=120,execution_seconds=120,simulations=1)
+        planning_seconds=120,simulations=1)
     if limits['resource_queries']<4 or limits['validations']<1:
         return _finish(run,history,index,'resource_budget')
     feedback = _current_feedback(history, index, limit, forks)
@@ -662,8 +821,13 @@ def advance_incremental(run):
     _safe(run.parent, 'scout_model_budget.guard')
     with json_lock_transition_guard(guard, 120, .1, 'Scout model budget busy'):
         group,task,start,config=_authority(run)
-        if float(prior)-time.monotonic()<240:
+        remaining = int(float(prior)-time.monotonic())
+        if remaining<240:
             return dict(status='unresolved',round=index,reason='runtime deadline after waiting for model budget')
+        # Bind the available child runtime at claim time, after the shared
+        # model lock. Never extend the original worker deadline, reserve the
+        # existing two-minute planning allowance, and let WQ use normal polls.
+        limits['execution_seconds'] = remaining - limits['planning_seconds']
         cost = inspect_budget(run.parent, token_limit(config,len(group['lanes'])),len(group['lanes']))
         if cost['reason']:
             return _finish(run,history,index,cost['reason'],cost=cost)
