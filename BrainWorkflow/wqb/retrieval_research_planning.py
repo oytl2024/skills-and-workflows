@@ -762,6 +762,48 @@ def query_design_task(directory: Path, operation: str, arguments: dict, *, origi
     return request_tool(directory, operation, arguments, origin=origin)
 
 
+def resolve_scout_mean_projection(task, field):
+    """Resolve an explicitly requested mean/level projection from owned facts.
+
+    No additional resource call, type guess, alias substitution or engine
+    special operator. A MATRIX is already one value per stock/date; VECTOR
+    averaging must have a returned regular signature. Other reductions and
+    operator semantics stay explicit and the normal compiler checks the result.
+    """
+    from wqb.live_research_resources import live_mode, selected_resources, verify_resources
+    identity=task['identity']
+    if not live_mode(identity['config']):
+        raise ValueError('@mean projection requires live scoped field facts')
+    pair=(field['dataset_id'],field['field_id'])
+    if not all(isinstance(value,str) and value for value in pair):
+        raise ValueError('@mean projection requires an exact field identity')
+    if task.get('status')=='completed':
+        resources=task['result']['resources']
+        verify_resources(resources,identity['scope'])
+    else:
+        saved=json.loads(_safe(Path(identity['task_directory']),LIVE_RESPONSES_PATH).read_text(encoding='utf-8'))
+        if saved['input_sha256']!=task['input_sha256']:
+            raise ValueError('@mean projection resource owner changed')
+        resources=selected_resources(saved['responses'],[pair],identity['scope'],{},operators=set())
+        verify_resources(resources,identity['scope'])
+    rows=[row for row in resources['field_rows'] if (row['dataset_id'],row['field_id'])==pair]
+    if len(rows)!=1:
+        raise ValueError('@mean projection requires one exact field observation')
+    kind=rows[0]['field_type']
+    if kind=='MATRIX':
+        return deepcopy(field)
+    if kind!='VECTOR':
+        raise ValueError('@mean projection accepts MATRIX or VECTOR field, got '+str(kind))
+    if task.get('status')!='completed':
+        resources=selected_resources(saved['responses'],[pair],identity['scope'],{},operators={'vec_avg'})
+        verify_resources(resources,identity['scope'])
+    if not any(row['operator']=='vec_avg' and row.get('raw_definition')=='vec_avg(x)'
+               and isinstance(row.get('operator_scope'),list) and 'REGULAR' in row['operator_scope']
+               for row in resources['operator_rows']):
+        raise ValueError('@mean projection needs returned REGULAR vec_avg(x) signature for VECTOR field')
+    return dict(kind='call',operator='vec_avg',args=[deepcopy(field)],kwargs={})
+
+
 def normalize_task_scout_wire(task,proposed):
     """Shared model-preview and final-worker normalization using only the owned task."""
     from wqb.compact_tree import normalize_scout_wire
@@ -776,7 +818,8 @@ def normalize_task_scout_wire(task,proposed):
         parent_ast=expression_ast(parent['expression'],dict(field_rows=[
             dict(dataset_id=dataset,field_id=field) for dataset,field,_ in parent['fields']]))
     return normalize_scout_wire(task['brief']['output_schema'],proposed,incremental=incremental,
-        parent_ast=parent_ast,formula_resolver=lambda text:resolve_scout_formula(task,text))
+        parent_ast=parent_ast,formula_resolver=lambda text:resolve_scout_formula(task,text),
+        mean_projection=lambda field:resolve_scout_mean_projection(task,field))
 
 
 def _task_contract(task: dict, arguments: dict) -> dict:

@@ -99,7 +99,9 @@ def _check_call_shape(node: dict, rows: list, kinds: dict, path: str) -> None:
         kind = kinds.get((first.get('dataset_id'), first.get('field_id')))
         if (name in {'vec_avg', 'vec_count', 'vec_sum'} and kind in ('MATRIX', 'GROUP')
                 or name == 'rank' and kind in ('VECTOR', 'GROUP')):
-            raise ExpressionConstructionError('field_type', path, f'{name}: incompatible direct {kind} input')
+            detail=(f'; use MATRIX field {first["dataset_id"]}/{first["field_id"]} directly, without vec_avg'
+                    if name=='vec_avg' and kind=='MATRIX' else '')
+            raise ExpressionConstructionError('field_type', path, f'{name}: incompatible direct {kind} input'+detail)
 
 
 class ExpressionConstructionError(ValueError):

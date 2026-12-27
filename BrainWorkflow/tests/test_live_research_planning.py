@@ -856,7 +856,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
             self.assertEqual(json.loads((old_job/'job.json').read_text()),exited)
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -1130,6 +1130,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(parent_case,'hidden')
                 wire['baseline']=json.dumps(parent)
                 wire['extension']=dict(path=[],template=json.dumps(['add',['local'],['new']]),new_feature='novel')
+            if scalar_feedback:
+                self.assertEqual(parent_case,'hidden')
+                wire['baseline']=json.dumps(['parent'])
+                wire['extension']=dict(path=[],template=json.dumps(['add',['local'],['new']]),
+                    new_feature=json.dumps(['@mean',['$','new','novel']]))
+                from wqb.retrieval_research_planning import query_design_task
+                preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
+                self.assertTrue(preview['valid'],preview)
+                self.assertEqual(preview['scout_expansion']['added_fields'],[['new','novel']])
             Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
@@ -1404,11 +1413,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
             # The report distinguishes logical queries from broker client dispatches.
             late=[row for row in metadata['planning_tool_usage'] if 'scout_rounds' in row['path']]
             self.assertEqual(len(late),1)
-            self.assertEqual(late[0]['recorded_queries'],5)
+            self.assertEqual(late[0]['recorded_queries'],6 if scalar_feedback else 5)
             self.assertEqual(late[0]['resource_usage']['client_dispatches'],4)
             self.assertEqual(late[0]['charged_queries_by_origin']['worker_preload'],
                              {'get_datafields':2,'get_operators':1})
-            self.assertEqual(late[0]['charged_queries_by_origin']['mcp'],{'get_datafields':1})
+            self.assertEqual(late[0]['charged_queries_by_origin']['mcp'],{'get_datafields':1,**({'validate':1} if scalar_feedback else {})})
             self.assertEqual(late[0]['charged_queries_by_origin']['worker_final_validation'],{'validate':1})
             from urllib.parse import parse_qs
             filters=[parse_qs(urlsplit(url).query) for url in field_paths]
@@ -1445,6 +1454,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_explicit_encoded_formula_draft_from_actual_feedback_uses_returned_new_field(self):
         self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden',raw_feedback=True)
+
+    def test_explicit_typed_matrix_projection_survives_feedback_preview_and_dispatch(self):
+        self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden',scalar_feedback=True)
 
     def test_late_parent_missing_or_changed_stops_before_model(self):
         for case in ('missing','changed'):
