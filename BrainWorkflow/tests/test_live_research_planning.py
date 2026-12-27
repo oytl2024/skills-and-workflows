@@ -114,6 +114,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertTrue(all(not r['result'].get('isError') for r in replies))
                 compact,full=[json.loads(r['result']['content'][0]['text']) for r in replies[1:]]
                 self.assertEqual(full['items'],saved)
+                wire_compact=compact
+                if 'item_columns' in compact:
+                    cols=compact['item_columns']
+                    compact=dict(compact,items=[{key:value for j,(key,value) in enumerate(zip(cols,row))
+                                if j not in compact.get('missing_columns',{}).get(str(i),[])}
+                                for i,row in enumerate(compact['items'])])
                 self.assertEqual([x['description'] for x in compact['items']],[x['description'] for x in saved])
                 self.assertEqual([x['id'] for x in compact['items']],[x['id'] for x in saved])
                 self.assertEqual(compact['source'],full['source'])
@@ -122,7 +128,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(compact['items'][-1]['region'],'OTHER')
                 self.assertEqual(compact['items'][-1]['dataset'],saved[-1]['dataset'])
                 self.assertNotIn('vendor_note',compact['items'][0])
-                self.assertLess(len(json.dumps(compact).encode()),len(json.dumps(full).encode()))
+                self.assertLess(len(json.dumps(wire_compact).encode()),len(json.dumps(full).encode()))
                 raw=query_design_task(directory,'get_datafields',dict(limit=6),origin='worker_preload')
                 self.assertEqual([x['id'] for x in raw['items']],[x['id'] for x in saved])
                 self.assertEqual([x['type'] for x in raw['items']],[x['type'] for x in saved])
@@ -532,6 +538,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 ir=dict(roles=dict(a=dict(meaning='Fictional observed signal',proxies=[['d','signal'],['noise','noise1']] if root_hint else [['d','signal']],projection='level')),
                     base=['peer_level',role],treatment=['hold_until',['above',role,['grid',0,1]],['parent'],['below',role,-1]])
                 wire.update(baseline='null',extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
+                wire['hypothesis']['expected_return_a_vs_b']='conditional'
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
             if field_object_wire:
@@ -1189,6 +1196,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 ir=dict(roles=dict(a=dict(meaning='Fictional observed signal',proxies=[[dataset,name]],projection='level')),
                     base=None,treatment=['when',['below',role,['grid',0,-1]],['parent'],0])
                 wire.update(baseline=json.dumps(['parent']),extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
+                wire['hypothesis']['expected_return_a_vs_b']='conditional'
                 from wqb.retrieval_research_planning import query_design_task
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
@@ -1471,6 +1479,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertTrue(ended['report_path'])
         report=Path(ended['report_path']).read_text()
         self.assertIn('adaptive_scout',report)
+        if ir_wire:self.assertIn('A vs B expected return: conditional on stated sign/regime.',report)
         self.assertNotIn('unverified_incremental_scout',report)
         tokens=lanes*240+(cap-2*lanes)*120
         self.assertIn(f'"measured_input_plus_output_tokens": {tokens}',report)

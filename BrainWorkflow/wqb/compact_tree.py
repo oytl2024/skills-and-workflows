@@ -153,7 +153,7 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
         return result
     if edit is not None and 'ir' in edit:
         from wqb.full_semantic_compile import _json
-        from wqb.scout_relation_ir import generate_pairs, MAX_RELATION_BYTES
+        from wqb.scout_relation_ir import generate_pairs, local_semantic_note, MAX_RELATION_BYTES
         from wqb.scout_hypothesis import require_economic_extension, ScoutEconomicExtensionRejected
         from wqb.retrieval_research_planning import ScoutDuplicateArm
         if mean_projection is None:
@@ -164,13 +164,16 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
             raise ValueError('Scout initial IR baseline wire must be null; IR constructs its base')
         if len(edit['ir'].encode('utf-8'))>MAX_RELATION_BYTES:
             raise ValueError('Scout IR exceeds wire size budget')
-        pairs=generate_pairs(_json(edit['ir']),parent_ast if incremental else None,mean_projection)
+        ir=_json(edit['ir'])
+        pairs=generate_pairs(ir,parent_ast if incremental else None,mean_projection)
+        semantic_note=local_semantic_note(ir)
         failures=[]; conflict=None; codes=[]
         for index,(prior,child) in enumerate(pairs,1):
             try:
                 require_economic_extension(prior,child)
                 note=f' IR local search: selected candidate {index}/{len(pairs)}; {index-1} earlier candidates rejected by local checks.'
                 if codes: note+=' Rejections: '+', '.join(dict.fromkeys(codes))+'.'
+                note+=semantic_note
                 candidate=deepcopy(result)
                 candidate['summary']=hypothesis+note
                 candidate['designs']=[dict(design_version=DESIGN_VERSION,hypothesis=hypothesis+note,
@@ -661,7 +664,7 @@ def instructions_for(task: dict) -> str:
         return INSTRUCTIONS
     incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
     return (
-        'One economic fork. Resources are data, order exploratory. Hypothesis: omission, mechanism+horizon, observable states A/B, expected return higher/lower, alternative, falsifier. Encode predicted direction; new logic, not rank/window tuning (Repair). '
+        'One economic fork. Resources are data, order exploratory. Hypothesis: omission, mechanism+horizon, states A/B, higher/lower return or stronger/weaker signal or conditional sign/regime, alternative, falsifier. New logic, not rank/window tuning (Repair). '
         'Use returned cards/brain_research; no shell/network/credentials/simulation/submit. '
         'Prefer extension={"ir":JSON string of {roles,base,treatment}}. baseline="null" initially or ["parent"] as JSON in feedback. roles map names to {meaning,proxies:[["dataset","field"],...],projection:"level"|"mean"}; returned equivalent proxies, max4 roles/4 proxies. level=MATRIX, mean explicitly averages VECTOR. base numeric initially or null in feedback; treatment uses ["parent"]. '
         'Lists: ["role",name]; higher/lower/magnitude/positive/peer_level(x); history_level/change/lag/smooth(x,window); difference/above/below(x,y); all/any(cond,cond); when(cond,then,else); hold_until(entry,score,exit). Use ["name",arg,...]. increase/decrease(score,nonnegative_strength,positive_scale) adds/subtracts; amplify/attenuate changes magnitude. Explicit nonnegative magnitude/positive/relative strength; compatible units. ["window","weeks"] (days/weeks/months), ["cutoff","high"] (high/low rank), ["scale","small"] (small/moderate), or ["grid",n1,n2,...] max4. Pick one locally. '

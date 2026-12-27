@@ -202,6 +202,26 @@ class ScoutIRWireTests(unittest.TestCase):
         self.assertIn('IR local search',result['summary'])
         self.assertEqual(result,self.normalize(self.wire(sample()),candidate_validator=validate))
 
+    def test_signed_modulation_hypothesis_can_express_magnitude_or_conditional_return(self):
+        ir=dict(roles=dict(b=role(('n','b'))),base=None,
+                treatment=['attenuate',['parent'],['magnitude',['role','b']],['scale','small']])
+        parent=field('a','d')
+        for verdict,claim in [('weaker_signal','A vs B expected signal magnitude: weaker.'),
+                              ('stronger_signal','A vs B expected signal magnitude: stronger.'),
+                              ('conditional','A vs B expected return: conditional on stated sign/regime.'),
+                              ('lower','A vs B expected return: lower.')]:
+            wire=self.wire(ir,True);wire['hypothesis']['expected_return_a_vs_b']=verdict
+            answer=self.normalize(wire,incremental=True,parent_ast=parent)
+            row,=answer['designs']
+            self.assertIn(claim,row['hypothesis'])
+            self.assertIn('IR local semantics:',row['hypothesis'])
+            self.assertIn('preserves input sign',row['hypothesis'])
+            self.assertIn('absolute strength includes negative values',row['hypothesis'])
+            self.assertIn('not proof of return direction',row['hypothesis'])
+            self.assertEqual(row['baseline'],parent)
+            self.assertEqual(row['treatment'],binary('/',parent,binary('+',literal(1),
+                binary('*',literal(0.1),call('abs',field('b','n'))))))
+
     def test_rejected_economic_relation_cannot_be_retried_via_other_local_implementations(self):
         from wqb.scout_hypothesis import ScoutEconomicExtensionRejected
         tried=[]

@@ -2,7 +2,7 @@
 
 The normal Scout model can propose an economic relation rather than a BRAIN
 formula. It still supplies its own falsifiable hypothesis, conditions,
-direction, horizon (in mechanism), alternative explanation, and falsifier.
+direction, horizon (in mechanism), alternative explanation, and falsifier. The prediction may compare returns (higher/lower), signal magnitude (stronger_signal/weaker_signal), or a conditional return direction stated in the sign/regime. A signed signal's modulation does not by itself establish a higher or lower return.
 The program never supplies an economic hypothesis for the model.
 
 The model returns the existing `action/hypothesis/baseline/extension/repair_recipe`
@@ -42,7 +42,7 @@ are also accepted. Relative rank-based strength can use a linear or increasing
 squared response; raw signed strength is not accepted as an unsigned increment.
 The initial score and additive increment must have compatible units; actual
 economic meaning, data timing, and whether any formula predicts returns remain
-proposed, not verified. Unknown relation families may be expressed explicitly
+proposed, not verified. Script notes distinguish finite sign-preserving modulation and absolute strength (including negative inputs) from the model prediction. Unknown relation families may be expressed explicitly
 through the existing fully validated AST local-edit contract in the same flow.
 
 Local candidate generation is bounded to 12 distinct pairs, with one consistent
@@ -57,3 +57,11 @@ does not evade these gates. The normal model preview and final worker use the sa
 construction, and the selected hypothesis includes the number/order of candidates
 and local rejection categories. Selection is for legal implementation, not
 performance: real research feedback remains the sole WQ-server result.
+
+Scout on-demand discovery uses object rows or, when smaller, a lossless table
+with item_columns and items. missing_columns records omitted zero-based column
+indexes by row, distinguishing omitted keys from null; dataset metadata, full
+descriptions, exact identity/type/scope, coverage, provenance and pagination
+remain available. full=true returns original object rows from the same owned
+resource cache. The broker charges the actual serialized view. This does not
+change field binding or WQ request authority.

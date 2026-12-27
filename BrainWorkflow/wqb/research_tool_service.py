@@ -123,6 +123,32 @@ def compact_scout_field_page(result: dict) -> dict:
     return view if len(_bytes(view))<len(_bytes(result)) else result
 
 
+def compact_scout_field_table(result: dict) -> dict:
+    """Losslessly factor repeated card keys in larger model-facing pages.
+
+    Only the presentation changes. Preserve the compact page's exact values,
+    distinction between absent and null metadata, dataset conflict handling,
+    scope, source and pagination. Small/irregular views stay object rows if
+    the table would inflate the response. Full raw observations never change.
+    """
+    from copy import deepcopy
+    view=compact_scout_field_page(result)
+    rows=view.get('items')
+    if view is result or not isinstance(rows,list) or not rows:
+        return view
+    keys={key for row in rows for key in row}
+    preferred=('dataset','id','type','description','coverage','dateCoverage','underutilized','pyramidMultiplier')
+    columns=[key for key in preferred if key in keys]+sorted(keys-set(preferred))
+    missing={str(i):[j for j,key in enumerate(columns) if key not in row]
+             for i,row in enumerate(rows) if any(key not in row for key in columns)}
+    table=deepcopy(dict(view,item_columns=columns,
+        items=[[row.get(key) for key in columns] for row in rows],
+        field_view='table: items use item_columns; missing_columns lists omitted zero-based column indexes by row; full=true restores original rows'))
+    if missing:
+        table['missing_columns']=missing
+    return table if len(_bytes(table))<len(_bytes(view)) else view
+
+
 def compact_worker_preload(operation: str, result: dict) -> dict:
     """Only internal brief construction needs these cards, never compiler authority.
 
@@ -216,7 +242,7 @@ class ToolBudget:
             self.elapsed_seconds = round(self.elapsed_seconds + time.monotonic() - started, 6)
         items = result.get('items', [])
         rows = len(items)
-        source_bytes = sum(len(item.get('excerpt', '').encode('utf-8')) for item in items)
+        source_bytes = sum(len(item.get('excerpt', '').encode('utf-8')) for item in items if isinstance(item,dict))
         total = self.returned_bytes
         for _ in range(8):
             reply = dict(result, tool_budget={**self.snapshot(), 'returned_bytes': total,
@@ -341,7 +367,7 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
                             **({'live_reader':live_reader} if live_reader is not None else {}))
                         if live_reader is not None and budget.scout_preview_only and origin=='worker_preload':
                             return compact_worker_preload(op,data)
-                        return compact_scout_field_page(data) if model_field_view and not full else data
+                        return compact_scout_field_table(data) if model_field_view and not full else data
                     result = budget.execute(operation, request['arguments'], evaluate, origin=origin)
                     response = dict(result=result)
                 except Exception as error:

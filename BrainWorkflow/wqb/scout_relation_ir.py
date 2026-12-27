@@ -223,6 +223,27 @@ def _compile(value, bindings, parent):
     return result
 
 
+def local_semantic_note(ir):
+    """Describe compiled relation semantics, not the model's economic claim.
+
+    This is observational guidance for a validated IR; neither it nor the
+    claimed prediction proves predictive value or the sign of a data field.
+    """
+    ops=set()
+    def walk(node):
+        if isinstance(node,list) and node and isinstance(node[0],str):
+            ops.add(node[0])
+            for arg in node[1:]:
+                walk(arg)
+    walk(ir['treatment'])
+    notes=[]
+    if ops & {'amplify','attenuate'}:
+        notes.append('finite modulation preserves input sign; magnitude change is not proof of return direction')
+    if 'magnitude' in ops:
+        notes.append('absolute strength includes negative values; field sign interpretation unverified')
+    return ' IR local semantics: '+'; '.join(notes)+'.' if notes else ''
+
+
 def generate_pairs(ir, parent, projection):
     """Yield at most 12 deterministic distinct (base, child) AST pairs as a list.
 

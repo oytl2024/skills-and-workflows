@@ -8,6 +8,42 @@ from wqb.research_tool_service import ToolBudget
 
 
 class ResearchToolServiceTests(unittest.TestCase):
+    def test_scout_field_table_preserves_values_missing_columns_and_exact_cost(self):
+        from wqb.research_tool_service import compact_scout_field_page,compact_scout_field_table,_bytes
+        rows=[dict(dataset=dict(id='d',name='Dataset'),category=dict(id='c'),
+                   id=f'field_{i}',type='MATRIX',description=f'Complete evidence for field {i}',
+                   coverage=.8,dateCoverage=.9,underutilized=False,pyramidMultiplier=1)
+              for i in range(12)]
+        rows[2].pop('type'); rows[3]['type']=None; rows[4]['region']='OTHER'
+        view=dict(items=rows,scope=dict(region='USA',delay=1,universe='TOP3000'),
+                  source=dict(sha256='a'*64),count=12,has_more=False,query_complete=True)
+        original=compact_scout_field_page(view)
+        table=compact_scout_field_table(view)
+        cols=table['item_columns']
+        decoded=[{k:v for j,(k,v) in enumerate(zip(cols,values))
+                  if j not in table.get('missing_columns',{}).get(str(i),[])}
+                 for i,values in enumerate(table['items'])]
+        self.assertEqual(decoded,original['items'])
+        self.assertNotIn('type',decoded[2])
+        self.assertIsNone(decoded[3]['type'])
+        self.assertEqual(decoded[4]['region'],'OTHER')
+        self.assertEqual(table['dataset_metadata'],original['dataset_metadata'])
+        self.assertEqual(table['source'],view['source'])
+        self.assertLess(len(_bytes(table)),len(_bytes(original)))
+        self.assertEqual(view['items'],rows)
+        budget=ToolBudget(dict(max_queries=4,max_validations=2,max_returned_bytes=65536),scout_preview_only=True)
+        reply=budget.execute('get_datafields',{},lambda *_:table,origin='mcp')
+        self.assertEqual(reply['tool_budget']['rows_returned'],12)
+        self.assertEqual(reply['tool_budget']['source_bytes'],0)
+        self.assertEqual(reply['tool_budget']['returned_bytes'],len(_bytes(reply)))
+        self.assertEqual(budget.returned_bytes_by_origin['mcp']['get_datafields'],len(_bytes(reply)))
+
+    def test_scout_field_table_keeps_small_or_malformed_pages_unmodified_if_not_beneficial(self):
+        from wqb.research_tool_service import compact_scout_field_page,compact_scout_field_table
+        for page in (dict(items=[dict(id='a',type='MATRIX',dataset=dict(id='d'))]),
+                     dict(items=[dict(id='a',type='MATRIX')]),dict(items=[])):
+            self.assertEqual(compact_scout_field_table(page),compact_scout_field_page(page))
+
     def test_independent_scout_preview_evidence_is_owner_bound_and_survives_final_validation(self):
         from unittest.mock import patch
         import hashlib

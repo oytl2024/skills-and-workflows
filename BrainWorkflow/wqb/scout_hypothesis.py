@@ -283,7 +283,8 @@ def economic_hypothesis_schema():
     """A small scientific prediction, not an operator/category label."""
     keys=('omission','mechanism','state_a','state_b','expected_return_a_vs_b','alternative','falsifier')
     fields={k:dict(type='string') for k in keys}
-    fields['expected_return_a_vs_b']['enum']=['higher','lower']
+    fields['expected_return_a_vs_b']['enum']=['higher','lower','stronger_signal','weaker_signal','conditional']
+    fields['expected_return_a_vs_b']['description']='Higher/lower returns, stronger/weaker signal magnitude, or return conditional on stated sign/regime.'
     return dict(type='object',properties=fields,required=list(keys),additionalProperties=False)
 
 
@@ -300,7 +301,14 @@ def render_economic_hypothesis(value):
         raise ValueError('economic hypothesis exceeds compact text bound')
     # Put the falsifiable contrast first: bounded feedback prefixes should
     # retain the two observable states and relative return direction.
-    return (f"A vs B expected return: {claims['expected_return_a_vs_b']}. "
+    direction=claims['expected_return_a_vs_b']
+    if direction in ('stronger_signal','weaker_signal'):
+        prediction='A vs B expected signal magnitude: '+direction.removesuffix('_signal')+'.'
+    elif direction=='conditional':
+        prediction='A vs B expected return: conditional on stated sign/regime.'
+    else:
+        prediction=f'A vs B expected return: {direction}.'
+    return (prediction+' '
             f"A: {claims['state_a']}. B: {claims['state_b']}. "
             f"Mechanism: {claims['mechanism']}. Omission: {claims['omission']}. "
             f"Alternative: {claims['alternative']}. Falsifier: {claims['falsifier']}.")
