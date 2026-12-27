@@ -13,7 +13,7 @@ class ConstructiveScoutWireTests(unittest.TestCase):
         self.schema=design_schema(expression_tool=True)
 
     def wire(self, base, kind, template, path=(), feature=None):
-        edit=dict(kind=kind,path=list(path),template=json.dumps(template))
+        edit=dict(path=list(path),template=json.dumps(template))
         if kind=='variable':
             edit['new_feature']=json.dumps(feature)
         return dict(action='fork',hypothesis='Test a neglected economic mechanism.',
@@ -35,6 +35,26 @@ class ConstructiveScoutWireTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.resolve(dict(action='fork',hypothesis='x',baseline=json.dumps(prior),
                 treatment=json.dumps(['multiply',prior,prior]),repair_recipe='{}'))
+
+    def test_classification_is_derived_from_new_feature_not_model_label(self):
+        prior=['$','d','a']; feature=['$','n','b']
+        wire=self.wire(prior,'variable',['multiply',['local'],['new']],feature=feature)
+        # A constructive interaction in ordinary language may still be a
+        # new economic variable in the strict structural gate.
+        wire['extension']['kind']='interaction'
+        row=self.resolve(wire,incremental=True,parent_ast=field('a','d'))
+        self.assertEqual(row['treatment'],call('multiply',field('a','d'),field('b','n')))
+        from wqb.scout_hypothesis import require_economic_extension
+        self.assertEqual(require_economic_extension(row['baseline'],row['treatment']),'new_economic_variable')
+        wire['extension'].pop('kind')
+        self.assertEqual(self.resolve(wire,incremental=True,parent_ast=field('a','d')),row)
+        edit_schema=scout_wire_schema(self.schema)['properties']['extension']['anyOf'][0]
+        self.assertNotIn('kind',edit_schema['properties'])
+
+    def test_inline_fresh_field_without_explicit_new_feature_still_rejected(self):
+        wire=self.wire(['$','d','a'],'decision',['multiply',['local'],['$','n','b']])
+        with self.assertRaises(ScoutEconomicExtensionRejected):
+            self.resolve(wire)
 
     def test_square_is_not_a_novel_feature_or_a_decision_or_interaction(self):
         prior=['$','d','a']

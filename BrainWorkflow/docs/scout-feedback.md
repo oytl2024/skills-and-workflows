@@ -135,8 +135,9 @@ cannot become a live research adapter.
 Scout models author their own hypothesis and one typed economic edit. The
 closed provider contract has five keys: `action`, `hypothesis`, `baseline`,
 `extension`, `repair_recipe`. For continuation the baseline can reference
-the exact measured parent. The extension describes its kind (variable,
-decision, interaction), one local child-index path, and an AST template. For
+the exact measured parent. The extension gives one local child-index path, an AST template, and an
+optional new_feature. The compiler derives the economic category from the
+constructed AST; the model need not label variable/decision/interaction. For
 a variable extension, the model must provide a separate exact scoped
 `new_feature`; the template must use both `["local"]` and `["new"]`.
 A decision edit retains the prior local signal while inserting a genuine

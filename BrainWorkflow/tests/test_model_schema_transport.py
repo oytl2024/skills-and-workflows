@@ -45,7 +45,7 @@ def scout_wire_answer(canonical, answer):
     """Fake current provider proposes a local edit derived from fictional test fixtures only."""
     from wqb.compact_tree import scout_wire_schema
     from wqb.scout_hypothesis import (children,contains,same,walk,exact_fields,
-        require_economic_extension,ECONOMIC_EDIT_KINDS,_relation)
+        require_economic_extension,_relation)
     if not answer['designs']:
         value=dict(action='stop',hypothesis=answer['summary'],baseline='null',extension=None,repair_recipe={})
     else:
@@ -53,7 +53,7 @@ def scout_wire_answer(canonical, answer):
         base,child=design['baseline'],design['treatment']
         try:
             semantic=require_economic_extension(base,child)
-            kind=next(k for k,v in ECONOMIC_EDIT_KINDS.items() if semantic==v)
+            kind={'new_economic_variable':'variable','new_economic_decision_logic':'decision','new_economic_interaction':'interaction'}[semantic]
         except ValueError:
             kind='decision'
         a,b=base,child; path=[]
@@ -83,7 +83,7 @@ def scout_wire_answer(canonical, answer):
                 for k in keys[:-1]:slot=slot[k]
                 slot[keys[-1]]=template(part)
             return target
-        edit=dict(kind=kind,path=path,template=json.dumps(template(b),ensure_ascii=False))
+        edit=dict(path=path,template=json.dumps(template(b),ensure_ascii=False))
         if kind=='variable':edit['new_feature']=json.dumps(feature,ensure_ascii=False)
         value=dict(action='fork',hypothesis=design['hypothesis'],
                    baseline=json.dumps(base,ensure_ascii=False),extension=edit,repair_recipe=design['repair_recipe'])

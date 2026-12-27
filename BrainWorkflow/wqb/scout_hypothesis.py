@@ -299,18 +299,14 @@ def require_economic_extension(base, child):
     raise ScoutEconomicExtensionRejected('Scout structural extension must preserve prior economic operands and add a new exact field, data-dependent decision gate or distinct cross-variable interaction; same-hypothesis function/operator/parameter tuning belongs to Repair')
 
 
-ECONOMIC_EDIT_KINDS = {'variable':'new_economic_variable', 'decision':'new_economic_decision_logic',
-                       'interaction':'new_economic_interaction'}
-
-
-def construct_economic_extension(base, kind, path, template, feature=None):
+def construct_economic_extension(base, path, template, feature=None):
     """Construct one local edit from exact prior AST and explicit economic operands.
 
     The output is a normal canonical AST, never a new execution route. Neither
     predicted returns nor the actual platform meaning are established here.
     """
-    if kind not in ECONOMIC_EDIT_KINDS or not isinstance(path,list) or len(path)>MAX_AST_DEPTH:
-        raise ValueError('invalid Scout edit type or path')
+    if not isinstance(path,list) or len(path)>MAX_AST_DEPTH:
+        raise ValueError('invalid Scout edit path')
     if any(type(i) is not int or i<0 for i in path):
         raise ValueError('Scout edit path requires nonnegative child indexes')
     def stats(node):
@@ -338,15 +334,13 @@ def construct_economic_extension(base, kind, path, template, feature=None):
     constructed_count=0
     old_fields=exact_fields(base)
     novel_fields=set()
-    if kind=='variable':
+    if feature is not None:
         if not isinstance(feature,dict):
             raise ScoutEconomicExtensionRejected('variable extension requires a new explicit feature')
         stats(feature)
         novel_fields=exact_fields(feature)-old_fields
         if not novel_fields or not novel_fields<=_substantive_fields(feature):
             raise ScoutEconomicExtensionRejected('variable extension must introduce a substantive new exact field')
-    elif feature is not None:
-        raise ValueError('new_feature is only for a variable extension')
     relation=_relation(retained)
     uses={'local':0,'new':0,'operands':set()}
 
@@ -366,7 +360,7 @@ def construct_economic_extension(base, kind, path, template, feature=None):
         if role in ('local','root','new','operand'):
             if role=='operand':
                 idx=node.get('index')
-                if (set(node)!={'kind','index'} or kind!='interaction' or relation is None
+                if (set(node)!={'kind','index'} or feature is not None or relation is None
                         or type(idx) is not int or not 0<=idx<len(relation[1])):
                     raise ValueError('Scout operand hole requires an exact prior relation operand')
                 uses['operands'].add(idx)
@@ -378,8 +372,8 @@ def construct_economic_extension(base, kind, path, template, feature=None):
                 return reserve(retained,depth)
             if role=='root':
                 return reserve(base,depth)
-            if kind!='variable':
-                raise ValueError('new hole requires declared new_feature')
+            if feature is None:
+                raise ScoutEconomicExtensionRejected('new hole requires declared new_feature')
             uses['new']+=1
             return reserve(feature,depth)
         if role in ('parent','parameter'):
@@ -395,12 +389,10 @@ def construct_economic_extension(base, kind, path, template, feature=None):
         return part
 
     replacement=substitute(template)
-    if kind=='variable' and (not uses['local'] or not uses['new']):
+    if feature is not None and (not uses['local'] or not uses['new']):
         raise ScoutEconomicExtensionRejected('variable extension must use both prior local and new feature')
-    if kind=='decision' and not uses['local']:
-        raise ScoutEconomicExtensionRejected('decision extension must retain its prior local signal')
-    if kind=='interaction' and not uses['local'] and len(uses['operands'])<2:
-        raise ScoutEconomicExtensionRejected('interaction extension must retain local signal or two original relation operands')
+    if feature is None and not uses['local'] and len(uses['operands'])<2:
+        raise ScoutEconomicExtensionRejected('extension must retain local signal or two original relation operands')
     if parent is None:
         result=replacement
     else:
@@ -408,10 +400,16 @@ def construct_economic_extension(base, kind, path, template, feature=None):
         for k in key[:-1]:slot=slot[k]
         slot[key[-1]]=replacement
     actual_kind=require_economic_extension(base,result)
-    if actual_kind!=ECONOMIC_EDIT_KINDS[kind]:
-        raise ScoutEconomicExtensionRejected('constructed Scout edit does not implement the declared economic extension kind')
-    if kind=='variable' and exact_fields(result)-old_fields!=novel_fields:
-        raise ScoutEconomicExtensionRejected('variable extension must use exactly the declared new feature fields')
+    # The economic category is a derived fact of the structural edit, not
+    # a second model prediction. Novel fields still require explicit feature
+    # declaration and exact local/new-hole use.
+    if feature is not None:
+        if actual_kind!='new_economic_variable' or exact_fields(result)-old_fields!=novel_fields:
+            raise ScoutEconomicExtensionRejected('variable extension must use exactly the declared new feature fields')
+    elif actual_kind=='new_economic_variable':
+        raise ScoutEconomicExtensionRejected('variable extension requires a new explicit feature')
+    elif actual_kind=='new_economic_decision_logic' and not uses['local']:
+        raise ScoutEconomicExtensionRejected('decision extension must retain its prior local signal')
     return result
 
 

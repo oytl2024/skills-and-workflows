@@ -14,7 +14,7 @@ class ScoutWireTests(unittest.TestCase):
         self.canonical = design_schema(expression_tool=True)
         self.schema = scout_wire_schema(self.canonical)
         self.fork = dict(action='fork',hypothesis='Hypothesis and falsifier.',
-            baseline=['rank',['$','d','f']], extension=dict(kind='variable',path=[],template=json.dumps(['add',['local'],['new']]),new_feature=json.dumps(['$','n','news'])),
+            baseline=['rank',['$','d','f']], extension=dict(path=[],template=json.dumps(['add',['local'],['new']]),new_feature=json.dumps(['$','n','news'])),
             repair_recipe={})
 
     def test_smaller_closed_provider_schema_has_no_graph_fields(self):
@@ -86,7 +86,7 @@ class ScoutWireTests(unittest.TestCase):
         left = {'$':'d', 'field':'signal'}
         right = {'$':'other', 'field':'activity'}
         wire = dict(self.fork, baseline=json.dumps(left),
-            extension=dict(kind='variable',path=[],template=json.dumps(['multiply',['local'],['new']]),new_feature=json.dumps(right)), repair_recipe='{}')
+            extension=dict(path=[],template=json.dumps(['multiply',['local'],['new']]),new_feature=json.dumps(right)), repair_recipe='{}')
         answer = normalize_scout_wire(self.canonical, wire, incremental=False)
         pair=answer['designs'][0]
         self.assertEqual(pair['baseline'], field('signal','d'))

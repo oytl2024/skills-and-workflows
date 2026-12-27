@@ -271,7 +271,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 from wqb.retrieval_research_planning import read_design_task
                 from tests.test_model_schema_transport import scout_wire_answer
                 wire=scout_wire_answer(read_design_task(directory)['brief']['output_schema'],answer)
-                wire.update(baseline='rank(add(a,b))',extension=dict(kind='interaction',path=[0],template=json.dumps(['multiply',['operand',0],['operand',1]])))
+                wire.update(baseline='rank(add(a,b))',extension=dict(path=[0],template=json.dumps(['multiply',['operand',0],['operand',1]])))
                 invalid=query_design_task(directory,'validate',dict(scout_draft=dict(wire,treatment='rank(multiply(a,invented))')))
                 self.assertFalse(invalid['valid'],invalid)
                 self.assertIn('field',invalid['diagnostics'][0]['message'])
@@ -498,7 +498,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             wire=scout_wire_answer(brief['output_schema'],planned)
             if field_object_wire:
                 left={'$':'d','field':'signal'}; right={'$':'new','field':'novel'}
-                wire.update(baseline=json.dumps(left),extension=dict(kind='variable',path=[],template=json.dumps(['multiply',['local'],['new']]),new_feature=json.dumps(right)),repair_recipe='{}')
+                wire.update(baseline=json.dumps(left),extension=dict(path=[],template=json.dumps(['multiply',['local'],['new']]),new_feature=json.dumps(right)),repair_recipe='{}')
             if research_conflict in ('sent','unknown') and not already_called:
                 from wqb.cli import simulation_identity_hash
                 from wqb.generator import build_settings
@@ -508,7 +508,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 ledger.parent.mkdir(parents=True,exist_ok=True)
                 ledger.write_text(json.dumps({digest:dict(submission_status=research_conflict)}))
             if research_conflict=='economic':
-                wire['extension']=dict(kind='decision',path=[],template=json.dumps(['rank',['local']]))
+                wire['extension']=dict(path=[],template=json.dumps(['rank',['local']]))
             if initial_retry and not already_called:
                 wire['baseline']='rank(invented_field)'
             if initial_retry and already_called:
@@ -1060,11 +1060,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
             wire=scout_wire_answer(schema,proposed)
             if invalid_feedback:
                 wire['baseline']=json.dumps(parent)
-                wire['extension']=dict(kind='decision',path=[],template=json.dumps(['ts_mean',['local'],5]))
+                wire['extension']=dict(path=[],template=json.dumps(['ts_mean',['local'],5]))
             if raw_feedback:
                 self.assertEqual(parent_case,'hidden')
                 wire['baseline']=json.dumps(parent)
-                wire['extension']=dict(kind='variable',path=[],template=json.dumps(['add',['local'],['new']]),new_feature='novel')
+                wire['extension']=dict(path=[],template=json.dumps(['add',['local'],['new']]),new_feature='novel')
             Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
