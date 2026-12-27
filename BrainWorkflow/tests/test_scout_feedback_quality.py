@@ -36,6 +36,13 @@ class FeedbackEconomicProgressTests(unittest.TestCase):
             with self.subTest(child=child),self.assertRaisesRegex(ScoutEconomicExtensionRejected,'rejected.*edit'):
                 self.require(child)
 
+    def test_required_vector_reduction_does_not_disguise_same_product(self):
+        self.old_node=pair(self.base,call('multiply',self.base,call('vec_avg',field('b','d'))),
+                           child_id='rejected')
+        with self.assertRaisesRegex(ScoutEconomicExtensionRejected,'rejected.*edit'):
+            self.require(call('multiply',self.base,field('c','d')))
+        self.require(call('multiply',self.base,call('ts_delta',field('c','d'),literal(5))))
+
     def test_actual_parent_plan_validator_applies_repeat_guard(self):
         from wqb.scout_rounds import validate_parent_plan
         row=dict(expression='a',settings={},scope={},measurement_period={},expression_hash='parent')

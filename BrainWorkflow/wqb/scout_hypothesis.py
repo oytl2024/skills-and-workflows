@@ -394,7 +394,8 @@ def construct_economic_extension(base, path, template, feature=None):
                 return reserve(relation[1][idx],depth)
             if set(node)!={'kind'}:
                 raise ValueError('invalid Scout edit hole')
-            if role=='local':
+            if role=='local' or (role=='root' and not path):
+                # At the root, both holes resolve to the identical retained AST.
                 uses['local']+=1
                 return reserve(retained,depth)
             if role=='root':
@@ -444,7 +445,8 @@ def repeats_rejected_single_variable_edit(base, rejected, proposed):
     """Detect an identical local economic edit with only the novel field swapped.
 
     Deliberately narrow: one added exact variable in each arm, same parent;
-    normalize direct arithmetic aliases and cosmetic ranking of that variable.
+    normalize direct arithmetic aliases, cosmetic ranking and direct vector
+    mean projection of that variable (not time-series transformations).
     Do not globally prohibit an operator, multiple new variables, a dynamic gate,
     or a genuinely different relation/transformation. No economic truth claim.
     """
@@ -462,6 +464,12 @@ def repeats_rejected_single_variable_edit(base, rejected, proposed):
         kind=node['kind']
         if kind=='field' and (node['dataset_id'],node['field_id']) in novel:
             return {'kind':'novel_feature'}
+        if (kind=='call' and node['operator']=='vec_avg' and len(node['args'])==1
+                and not node['kwargs'] and node['args'][0]['kind']=='field'
+                and exact_fields(node)==novel):
+            # VECTOR-to-MATRIX level projection is a field representation,
+            # not by itself a new relation to the retained parent.
+            return shape(node['args'][0],novel)
         if (kind=='call' and node['operator'] in ('rank','zscore','normalize')
                 and node['args'] and exact_fields(node)==novel
                 and all(part.get('kind')=='literal' for part in

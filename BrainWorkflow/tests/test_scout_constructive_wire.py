@@ -37,6 +37,18 @@ class ConstructiveScoutWireTests(unittest.TestCase):
             self.resolve(dict(action='fork',hypothesis='x',baseline=json.dumps(prior),
                 treatment=json.dumps(['multiply',prior,prior]),repair_recipe='{}'))
 
+    def test_root_hole_at_empty_path_is_exact_local_alias(self):
+        prior=['$','d','a']; feature=['$','n','b']
+        row=self.resolve(self.wire(prior,'variable',['multiply',['root'],['new']],feature=feature),
+                         incremental=True,parent_ast=field('a','d'))
+        self.assertEqual(row['treatment'],call('multiply',field('a','d'),field('b','n')))
+
+    def test_root_hole_at_nested_path_does_not_replace_required_local(self):
+        prior=['rank',['$','d','a']]
+        with self.assertRaisesRegex(ScoutEconomicExtensionRejected,'prior local'):
+            self.resolve(self.wire(prior,'variable',['multiply',['root'],['new']],
+                                   path=(0,),feature=['$','n','b']))
+
     def test_fork_requires_two_observable_states_and_directional_economic_prediction(self):
         prior=['$','d','a']; feature=['$','d','b']
         wire=self.wire(prior,'variable',['multiply',['local'],['new']],feature=feature)
