@@ -70,3 +70,56 @@ class ProjectionTests(TestCase):
         del brief['historical_exploration']
         wire,_=planning_context(task,lambda *_:self.fail('unexpected tool call'))
         self.assertNotIn('historical_exploration',json.loads(wire))
+
+
+class RecentScoutEvidenceTests(TestCase):
+    def test_recent_completed_autonomous_same_scope_pairs_are_bounded_soft_evidence(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from copy import deepcopy
+        # Load production modules before patching so their module-level imports
+        # never retain a fictional fixture after this test.
+        from wqb import console_start, console_api, research_task_console, preplanned_start
+        from wqb import historical_exploration as h
+        recent=getattr(h,'workspace_recent_scout_outcomes',None)
+        self.assertIsNotNone(recent)
+        scope=dict(region='USA',universe='TOP3000',delay=1,instrument_type='EQUITY')
+        window=dict(start='2014-01-01',end='2023-12-29')
+        settings=dict(region='USA',universe='TOP3000',delay=1,instrumentType='EQUITY')
+        def arm(expr,sharpe):
+            return dict(status='CHECKED',expression=expr,settings=settings,alpha_id='PRIVATE-ID',
+                metrics=dict(sharpe=sharpe,fitness=-.1,turnover=.3,private='OMIT'))
+        node=dict(state='finished',comparison=dict(baseline=arm('signal',-.4),
+            measured_child=arm('multiply(signal, activity)',-.2),outcome='rejected',submission_qualified=False))
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            def task(tag,status='completed_no_candidate'):
+                r=root/'research_tasks'/tag/'runs'; g=r/'research_groups'/'g'
+                return dict(task_id=tag,runs_root=str(r),group_dir=str(g),status=status)
+            good=task('good'); injected=task('injected'); wrong=task('wrong'); active=task('active','running')
+            rows=[active,injected,wrong,good]
+            def start(run):
+                tag=run.parent.name; config=dict(ai_executor='codex',scout_launch=True,measurement_period=window)
+                if tag=='injected': config['planning_contrast']={}
+                if tag=='wrong': config['measurement_period']=window|{'end':'2022-12-30'}
+                return dict(status='completed',passed=True,group_dir=str(run/'research_groups'/'g'),group_dispatch=dict(status='acknowledged'),preplanned_config=config)
+            with (patch('wqb.research_tasks.list_tasks',return_value=rows),
+                    patch('wqb.console_start.read_start_request',side_effect=start),
+                    patch('wqb.research_group.read_group',return_value=dict(scout_launch=True,lanes=[dict(run_id='lane')])),
+                    patch('wqb.console_api._lane',return_value=dict(status='completed',stage='complete',nodes=[node,node])) as lane):
+                profile=recent(root,scope,window)
+                lane.assert_called_once()
+                self.assertEqual(len(profile['pairs']),1)
+                self.assertEqual(profile['pairs'][0]['sharpe'],[-.4,-.2])
+                self.assertLessEqual(len(json.dumps(profile,ensure_ascii=False).encode()),900)
+                self.assertNotIn('PRIVATE-ID',json.dumps(profile))
+                self.assertNotIn('OMIT',json.dumps(profile))
+                self.assertIsNone(recent(root,scope|{'region':'EUR'},window))
+                broken=deepcopy(node); broken['comparison']['measured_child']['expression']='signal; untrusted()'
+                lane.return_value['nodes']=[broken]
+                self.assertIsNone(recent(root,scope,window))
+        from wqb.compact_tree import planning_context
+        brief=dict(scope=scope,objective={},scout_fork_limit=2,tool_limits={'max_queries':1},recent_scout_outcomes=profile)
+        wire,_=planning_context(dict(brief=brief,identity={'config':{}}),lambda *_:self.fail('unexpected tool query'))
+        self.assertEqual(json.loads(wire)['recent_scout_outcomes'],profile)
+        self.assertEqual(json.loads(wire).get('excluded_selections',[]),[])

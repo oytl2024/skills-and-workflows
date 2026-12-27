@@ -650,8 +650,12 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
         # Optional, compact history for new initial incremental forks only.
         # Read once at seal time; never rescan mutable history on recovery.
         if 'scout_fork_limit' in config and config.get('retrieval_owner') and not config.get('retrieval_review_owner'):
-            from wqb.historical_exploration import workspace_exploration_profile
-            profile = workspace_exploration_profile(Path(config['retrieval_owner']['runs_root']), scope)
+            from wqb.historical_exploration import workspace_exploration_profile, workspace_recent_scout_outcomes
+            workspace=Path(config['retrieval_owner']['runs_root'])
+            recent=workspace_recent_scout_outcomes(workspace,scope,config['measurement_period'])
+            if recent is not None:
+                brief['recent_scout_outcomes']=recent
+            profile = workspace_exploration_profile(workspace, scope)
             if profile is not None:
                 brief['historical_exploration'] = profile
         task = dict(identity=identity, input_sha256=expected, status='running', brief=brief)

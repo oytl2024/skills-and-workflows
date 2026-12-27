@@ -2,6 +2,8 @@
 import ast
 from collections import Counter
 import json
+import math
+import re
 from pathlib import Path
 
 from wqb.account_identity_inventory import _read, _digest, _identity_sets
@@ -120,3 +122,99 @@ def workspace_exploration_profile(root: Path, scope: dict) -> dict | None:
         return profile if valid_profile(profile) else None
     except (OSError, KeyError, TypeError, ValueError, RecursionError):
         return None
+
+
+RECENT_SCOUT_INTERPRETATION = ('Recent measured same-scope/window nonqualified Scout pairs; avoid repeating exact '
+    'contrasts, explore a distinct mechanism. Observations are not causal or independent validation.')
+MAX_RECENT_PAIRS = 2
+MAX_RECENT_TASKS = 8
+MAX_RECENT_EXPRESSION_BYTES = 256
+
+
+def _recent_expression(value):
+    return (isinstance(value,str) and 0 < len(value) <= MAX_RECENT_EXPRESSION_BYTES
+            and re.fullmatch(r'[A-Za-z0-9_.,()+*/%<>=!\- ]+',value) is not None)
+
+
+def valid_recent_scout_outcomes(profile):
+    """Only bounded, structured measured results, not text directives or account identities."""
+    if (type(profile) is not dict or set(profile)!={'kind','pairs','interpretation'}
+            or profile['kind']!='recent_measured_scout_pairs'
+            or profile['interpretation']!=RECENT_SCOUT_INTERPRETATION
+            or type(profile['pairs']) is not list or not 1 <= len(profile['pairs']) <= MAX_RECENT_PAIRS):
+        return False
+    seen=set()
+    for row in profile['pairs']:
+        if (type(row) is not dict or set(row)!={'baseline','child','sharpe','fitness','turnover','outcome'}
+                or not _recent_expression(row['baseline']) or not _recent_expression(row['child'])
+                or row['baseline']==row['child'] or row['outcome'] not in ('accepted','rejected')):
+            return False
+        key=row['baseline'],row['child']
+        if key in seen:return False
+        seen.add(key)
+        if any(type(row[metric]) is not list or len(row[metric])!=2 or not all(
+                type(v) in (int,float) and abs(v)<=1_000_000 and math.isfinite(v) for v in row[metric])
+                for metric in ('sharpe','fitness','turnover')):
+            return False
+    return len(json.dumps(profile,ensure_ascii=False).encode('utf-8'))<=MAX_PROFILE_BYTES
+
+
+def workspace_recent_scout_outcomes(root: Path, scope: dict, measurement_period: dict) -> dict | None:
+    """Prior completed autonomous task evidence; optional, never a new simulation or model call."""
+    from wqb.research_tasks import list_tasks
+    from wqb.console_start import read_start_request
+    from wqb.research_group import read_group
+    from wqb.console_api import _lane
+    from wqb.llm_executor import EXTERNAL_RESEARCH_INPUTS
+    try:
+        root=canonical_runs_root(root)
+        expected={key:scope[name] for key,name in (('instrumentType','instrument_type'),
+            ('region','region'),('universe','universe'),('delay','delay'))}
+        tasks=list_tasks(root)[:MAX_RECENT_TASKS]
+    except (OSError,KeyError,ValueError,TypeError,RecursionError):
+        return None
+    profile=dict(kind='recent_measured_scout_pairs',pairs=[],interpretation=RECENT_SCOUT_INTERPRETATION)
+    for task in tasks:
+        if task.get('status')!='completed_no_candidate':
+            continue
+        try:
+            run_root=_safe(Path(task['runs_root'])); group_path=_safe(Path(task['group_dir']))
+            if (run_root.name!='runs' or run_root.parent.parent!=root/'research_tasks'
+                    or group_path.parent!=run_root/'research_groups'):
+                continue
+            request=read_start_request(run_root); config=request['preplanned_config']
+            if (request.get('status')!='completed' or request.get('passed') is not True
+                    or request.get('group_dispatch',{}).get('status')!='acknowledged'
+                    or request.get('group_dir')!=str(group_path)
+                    or config.get('scout_launch') is not True or not config.get('ai_executor')
+                    or EXTERNAL_RESEARCH_INPUTS.intersection(config)
+                    or config.get('measurement_period')!=measurement_period):
+                continue
+            group=read_group(group_path)
+            if group.get('scout_launch') is not True:
+                continue
+            for lane in group['lanes'][:2]:
+                run=_safe(run_root/lane['run_id'])
+                if run.parent!=run_root:continue
+                view=_lane(run)
+                if view.get('status')!='completed' or view.get('stage')!='complete':continue
+                for node in reversed(view.get('nodes',[])[:16]):
+                    comparison=node.get('comparison') or {}
+                    if node.get('state')!='finished' or comparison.get('submission_qualified') is not False:
+                        continue
+                    arms=[comparison.get('baseline'),comparison.get('measured_child')]
+                    if any(not isinstance(a,dict) or a.get('status')!='CHECKED' or any(
+                            type(a.get('settings',{}).get(k)) is not type(v) or a['settings'][k]!=v
+                            for k,v in expected.items()) for a in arms):
+                        continue
+                    pair=dict(baseline=arms[0].get('expression'),child=arms[1].get('expression'),outcome=comparison.get('outcome'))
+                    for metric in ('sharpe','fitness','turnover'):
+                        values=[a.get('metrics',{}).get(metric) for a in arms]
+                        pair[metric]=[round(v,5) if type(v) in (int,float) and abs(v)<=1_000_000 and math.isfinite(v) else None for v in values]
+                    candidate=dict(profile,pairs=[*profile['pairs'],pair])
+                    if valid_recent_scout_outcomes(candidate):
+                        profile=candidate
+                    if len(profile['pairs'])>=MAX_RECENT_PAIRS:return profile
+        except (OSError,KeyError,ValueError,TypeError,AttributeError,RecursionError):
+            continue
+    return profile if valid_recent_scout_outcomes(profile) else None

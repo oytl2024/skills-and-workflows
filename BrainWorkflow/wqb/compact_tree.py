@@ -399,6 +399,14 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         raise ValueError('planning_field_focus exact pair not returned by scoped field query; check the field before planning')
     if 'scout_fork_limit' in brief or required_pairs:
         data['remaining_model_lookups']=max(0,brief['tool_limits']['max_queries']-1-preload_calls)
+    # Recent actual paired observations have priority over the coarse partial
+    # inventory distribution. Neither displaces scoped resources or parent data.
+    if 'recent_scout_outcomes' in brief and 'scout_fork_limit' in brief and not review:
+        from wqb.historical_exploration import valid_recent_scout_outcomes
+        if valid_recent_scout_outcomes(brief['recent_scout_outcomes']):
+            data['recent_scout_outcomes']=brief['recent_scout_outcomes']
+            if len(encode().encode('utf-8'))>MAX_BRIEF_BYTES:
+                del data['recent_scout_outcomes']
     # A soft prior never displaces actual resource cards or parent evidence.
     if 'historical_exploration' in brief and 'scout_fork_limit' in brief and not review:
         from wqb.historical_exploration import valid_profile
