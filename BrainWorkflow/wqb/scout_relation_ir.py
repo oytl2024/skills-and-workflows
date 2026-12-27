@@ -9,7 +9,6 @@ from wqb.scout_hypothesis import children
 from itertools import islice, product
 import json
 import math
-import re
 
 MAX_CANDIDATES = 12
 MAX_ROLES = 4
@@ -248,12 +247,17 @@ def generate_pairs(ir, parent, projection):
         raise ValueError('IR must use exactly its declared roles and retain the parent')
     if not _parent_score(ir['treatment']):
         raise ValueError('IR treatment must retain parent in its score, not only in a condition')
+    # Role names are opaque JSON references, never FASTEXPR identifiers.
+    # The complete IR byte budget already bounds them; preserve exact names
+    # (including Unicode and descriptive labels) rather than imposing an
+    # unrelated operator-identifier restriction or guessing aliases.
+    if any(not isinstance(name,str) or not name.strip() or not name.isprintable()
+           for name in ir['roles']):
+        raise ValueError('IR role name must be nonblank printable text')
     options=[]
     role_names=sorted(ir['roles'])
     for name in role_names:
         role=ir['roles'][name]
-        if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,15}',name):
-            raise ValueError('IR invalid role name')
         _keys(role,('meaning','proxies','projection'),'role meaning/proxies/projection')
         if not isinstance(role['meaning'],str) or not role['meaning'].strip() or len(role['meaning'].encode())>400:
             raise ValueError('IR role requires concise economic meaning')

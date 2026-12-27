@@ -22,6 +22,33 @@ class ScoutRelationIRTests(unittest.TestCase):
         from wqb.scout_relation_ir import generate_pairs
         return generate_pairs(ir,parent,projection or (lambda node:node))
 
+    def test_role_labels_are_opaque_and_do_not_become_platform_identifiers(self):
+        base_label='long_descriptive_business_measurement'
+        new_label='状态：经营质量 / context'
+        a=field('a','d');b=field('b','n')
+        ir=dict(roles={base_label:role(('d','a'),projection='mean'),new_label:role(('n','b'))},
+                base=['role',base_label],treatment=['attenuate',['parent'],['magnitude',['role',new_label]],['scale','small']])
+        def project(node):
+            return call('vec_avg',node) if node==a else node
+        rows=self.compile(ir,projection=project)
+        prior=call('vec_avg',a)
+        self.assertEqual(rows[0],(prior,binary('/',prior,binary('+',literal(1),
+            binary('*',literal(0.1),call('abs',b))))))
+        self.assertEqual(len(rows),2)
+        self.assertNotIn(base_label,json.dumps(rows))
+        self.assertNotIn(new_label,json.dumps(rows,ensure_ascii=False))
+
+    def test_opaque_role_names_still_require_exact_nonblank_printable_references(self):
+        for label in ('','  ','bad\nlabel'):
+            ir=dict(roles={label:role(('d','a')),'other':role(('d','b'))},
+                    base=['role',label],treatment=['increase',['parent'],['magnitude',['role','other']],1])
+            with self.subTest(label=label),self.assertRaises(ValueError):
+                self.compile(ir)
+        ir=dict(roles={'UPPER':role(('d','a')),'lower':role(('d','b'))},base=['role','upper'],
+                treatment=['increase',['parent'],['magnitude',['role','lower']],1])
+        with self.assertRaises(ValueError):
+            self.compile(ir)
+
     def test_direction_and_conditions_are_explicit_and_parent_is_retained(self):
         rows=self.compile(sample())
         self.assertEqual(len(rows),12)

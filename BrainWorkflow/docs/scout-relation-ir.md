@@ -26,7 +26,7 @@ For illustration only (fictional field IDs, not a recommended alpha):
 }
 ```
 
-Each role names only economically equivalent exact proxies from task-returned
+Role labels are opaque, exact, nonblank printable text within the total IR byte budget, not platform identifiers. Each role names only economically equivalent exact proxies from task-returned
 facts; local code verifies identity/scope and scalar projection (MATRIX level,
 explicit VECTOR mean only with documented REGULAR `vec_avg`). It does not infer
 semantics from field spelling. Relations can combine:
