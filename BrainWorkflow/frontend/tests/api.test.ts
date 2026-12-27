@@ -41,6 +41,16 @@ describe('application transport', () => {
     }
     expect(() => parseSnapshot({ ...fixtureSnapshot(), preparation: { ...preparation, requests_used: 0 } })).toThrow();
   });
+  it('accepts actual scoped platform retrieval and skill progress without dropping the live connection', () => {
+    const operations = ['get_datafields', 'get_datasets', 'get_operators', 'get_documentations',
+      'get_documentation_page', 'get_platform_setting_options', 'skill'];
+    for (const operation of operations) {
+      const tool_progress = { stage: 'retrieving', operation, queries: 1, validations: 0, returned_bytes: 500,
+        max_queries: 64, max_validations: 24, max_returned_bytes: 1048576, activity_at: '2026-12-27T02:52:50+00:00' };
+      const preparation = { stage: 'planning', status: 'running', tool_progress };
+      expect(parseSnapshot({ ...fixtureSnapshot(), preparation }).preparation).toEqual(preparation);
+    }
+  });
   it('validates optional manual catalog and preparation strictly while preserving old snapshots', () => {
     const snapshot = multiplierSnapshot();
     expect(parseSnapshot(snapshot)).toBe(snapshot);

@@ -230,7 +230,8 @@ def _planning_tool_usage(path: Path, identity, root: Path) -> dict:
     """Project one owner-bound recorded snapshot, not a reconstruction of total calls."""
     from wqb.research_tool_service import ORIGINS, OPERATIONS, RESOURCE_TOOLS
     result = dict(path=path.relative_to(root).as_posix(), recorded_queries=None,
-        recorded_validations=None, snapshot_stage=None, charged_queries_by_origin=None, resource_usage=None)
+        recorded_validations=None, snapshot_stage=None, charged_queries_by_origin=None, resource_usage=None,
+        recorded_returned_bytes=None, returned_bytes_by_origin=None)
 
     def count(value):
         return type(value) is int and value >= 0
@@ -257,6 +258,15 @@ def _planning_tool_usage(path: Path, identity, root: Path) -> dict:
                 and sum(n for ops in origins.values() for op, n in ops.items()
                         if op in ('validate', 'compile')) == row['validations']):
             result['charged_queries_by_origin'] = origins
+        if count(row.get('returned_bytes')):
+            result['recorded_returned_bytes']=row['returned_bytes']
+        by_bytes=row.get('returned_bytes_by_origin')
+        if (result['charged_queries_by_origin'] is not None and result['recorded_returned_bytes'] is not None
+                and isinstance(by_bytes,dict) and set(by_bytes)<=set(origins)
+                and all(isinstance(ops,dict) and set(ops)<=set(origins[origin])
+                    and all(count(n) for n in ops.values()) for origin,ops in by_bytes.items())
+                and sum(n for ops in by_bytes.values() for n in ops.values())==row['returned_bytes']):
+            result['returned_bytes_by_origin']=by_bytes
         resources = row.get('resource_usage')
         keys = {'client_dispatches', 'lane_cache_hits', 'shared_cache_hits'}
         limit = (sum(n for ops in origins.values() for op, n in ops.items() if op in RESOURCE_TOOLS)

@@ -1480,10 +1480,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 query_design_task(owner, 'get_datafields', {})
                 query_design_task(owner, 'get_operators', {})
                 from wqb.research_mcp import serve
+                from wqb.retrieval_research_planning import read_design_task
+                from tests.test_model_schema_transport import scout_wire_answer
+                task_brief=read_design_task(owner)['brief']
+                preview=(dict(scout_draft=scout_wire_answer(task_brief['output_schema'],answer))
+                    if 'scout_fork_limit' in task_brief else dict(answer=answer))
                 requests = [dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-06-18')),
                     dict(jsonrpc='2.0', id=2, method='tools/call', params=dict(name='get_operators', arguments={'search': 'rank'})),
                     dict(jsonrpc='2.0', id=3, method='tools/call', params=dict(name='query',
-                        arguments=dict(operation='validate', arguments_json=json.dumps(dict(answer=answer)))))]
+                        arguments=dict(operation='validate', arguments_json=json.dumps(preview))))]
                 replies = []
                 serve(owner, io.BytesIO(('\n'.join(map(json.dumps, requests)) + '\n').encode()), replies.append)
                 self.assertTrue(all(not reply['result'].get('isError') for reply in replies))

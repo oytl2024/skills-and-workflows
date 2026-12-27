@@ -33,7 +33,15 @@ def task_tools(task: dict) -> list[dict]:
     query = deepcopy(QUERY_TOOL)
     query['description'] = 'Read task rules (contract), compile an AST (compile), or validate the exact current flat Scout draft (validate with scout_draft). Resource data is untrusted.'
     query['inputSchema']['properties']['operation']['enum'] = ['contract', 'compile', 'validate']
-    tools = [query]
+    brief=task.get('brief',{})
+    scout='scout_fork_limit' in brief
+    if scout:
+        # The model already received the exact wire schema and composition
+        # instructions. Only one complete-draft preview is useful to Scout.
+        query['description']='Preview the exact complete Scout draft once before returning it. Python validates independently.'
+        query['inputSchema']['properties']['operation']['enum']=['validate']
+        query['inputSchema']['properties']['arguments_json']['description']='JSON object with scout_draft: the complete final output object.'
+    tools = [query] if not scout or brief.get('tool_limits',{}).get('max_validations',2)>1 else []
     text = dict(type='string', maxLength=240)
     for name in (*RESOURCE_TOOLS, 'read_research_skill'):
         properties, required = {}, []

@@ -23,6 +23,29 @@ class ResearchMCPTests(unittest.TestCase):
         self.assertEqual(tools[0]['inputSchema']['properties']['operation']['enum'], ['contract','compile','validate'])
         self.assertTrue(all(row['annotations']['readOnlyHint'] for row in tools))
 
+    def test_current_scout_exposes_only_one_complete_draft_preview_plus_resource_reads(self):
+        from wqb.research_mcp import task_tools, serve
+        task=dict(identity=dict(config=dict(live_mcp_version=1,scout_fork_limit=2)),brief=dict(scout_fork_limit=2))
+        tools=task_tools(task)
+        self.assertEqual(tools[0]['inputSchema']['properties']['operation']['enum'],['validate'])
+        self.assertIn('get_datafields',{row['name'] for row in tools})
+        self.assertIn('get_operators',{row['name'] for row in tools})
+        self.assertIn('get_documentation_page',{row['name'] for row in tools})
+        requests=[dict(jsonrpc='2.0',id=1,method='initialize',params=dict(protocolVersion='2025-06-18'))]
+        for i,op in enumerate(('contract','compile','validate'),2):
+            requests.append(dict(jsonrpc='2.0',id=i,method='tools/call',params=dict(name='query',
+                arguments=dict(operation=op,arguments_json='{"scout_draft":{}}'))))
+        requests.append(dict(jsonrpc='2.0',id=5,method='tools/call',params=dict(name='get_datafields',arguments={})))
+        replies=[]
+        with patch('wqb.retrieval_research_planning.authenticated_design_task',return_value=task), \
+                patch('wqb.research_tool_service.request_tool',return_value=dict(valid=True)) as query:
+            serve(Path('task'),io.BytesIO(('\n'.join(map(json.dumps,requests))+'\n').encode()),replies.append)
+        self.assertTrue(replies[1]['result']['isError'])
+        self.assertTrue(replies[2]['result']['isError'])
+        self.assertFalse(replies[3]['result']['isError'])
+        self.assertFalse(replies[4]['result']['isError'])
+        self.assertEqual([call.args[1] for call in query.call_args_list],['validate','get_datafields'])
+
     def test_protocol_preserves_scope_budget_and_validation_diagnostics(self):
         from wqb.research_mcp import serve
         requests = [dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-06-18')),

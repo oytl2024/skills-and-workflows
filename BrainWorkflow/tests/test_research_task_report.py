@@ -117,6 +117,8 @@ class ResearchTaskReportTests(unittest.TestCase):
                     'worker_preload': {'get_operators': 1},
                     'worker_final_validation': {'validate': 1}},
                 resource_usage=dict(client_dispatches=1, lane_cache_hits=1, shared_cache_hits=0),
+                returned_bytes=100,returned_bytes_by_origin={'mcp': {'get_operators':20,'validate':30},
+                    'worker_preload':{'get_operators':10},'worker_final_validation':{'validate':40}},
                 raw_argument='OMIT_PRIVATE_ARGUMENT')
             variants = {
                 'current': counts,
@@ -124,6 +126,7 @@ class ResearchTaskReportTests(unittest.TestCase):
                 'missing': None,
                 'mismatch': dict(counts, input_sha256='b'*64),
                 'bad_attribution': dict(counts, charged_queries_by_origin={'mcp': {'validate': 4}}),
+                'bad_bytes': dict(counts, returned_bytes_by_origin={'mcp': {'validate': 99}}),
             }
             for name, progress in variants.items():
                 owner = root / name / 'runtime/retrieval_research_planning'
@@ -138,6 +141,10 @@ class ResearchTaskReportTests(unittest.TestCase):
             self.assertEqual(set(rows), set(variants))
             self.assertEqual(rows['current']['charged_queries_by_origin'], counts['charged_queries_by_origin'])
             self.assertEqual(rows['current']['resource_usage'], counts['resource_usage'])
+            self.assertEqual(rows['current']['returned_bytes_by_origin'],counts['returned_bytes_by_origin'])
+            self.assertEqual(rows['current']['recorded_returned_bytes'],100)
+            self.assertIsNone(rows['legacy']['returned_bytes_by_origin'])
+            self.assertIsNone(rows['bad_bytes']['returned_bytes_by_origin'])
             self.assertEqual(rows['legacy']['recorded_queries'], 4)
             self.assertIsNone(rows['legacy']['charged_queries_by_origin'])
             self.assertIsNone(rows['legacy']['resource_usage'])

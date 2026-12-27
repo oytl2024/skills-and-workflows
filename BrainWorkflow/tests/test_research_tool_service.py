@@ -61,6 +61,25 @@ class ResearchToolServiceTests(unittest.TestCase):
         self.assertGreaterEqual(counts['elapsed_seconds'], 0)
         self.assertNotIn('tokens', counts)
 
+    def test_scout_model_preview_is_single_exact_draft_but_final_validation_reserved(self):
+        budget=ToolBudget(dict(max_queries=8,max_validations=4,max_returned_bytes=10000),scout_preview_only=True)
+        result=lambda *_:dict(valid=True)
+        for op,args in [('contract',{}),('compile',{}),('validate',dict(answer={}))]:
+            with self.subTest(op=op),self.assertRaises(ValueError):
+                budget.execute(op,args,result,origin='mcp')
+        self.assertEqual(budget.queries,0)
+        first=budget.execute('validate',dict(scout_draft={}),result,origin='mcp')
+        with self.assertRaisesRegex(ValueError,'one Scout draft preview'):
+            budget.execute('validate',dict(scout_draft={}),result,origin='mcp')
+        final=budget.execute('validate',dict(answer={}),result,origin='worker_final_validation')
+        resource=budget.execute('get_datafields',{},lambda *_:dict(items=[]),origin='mcp')
+        self.assertEqual(budget.validations,2)
+        self.assertEqual(budget.queries,3)
+        from wqb.research_tool_service import _bytes
+        self.assertEqual(budget.returned_bytes_by_origin,{'mcp':{'validate':len(_bytes(first)),
+            'get_datafields':len(_bytes(resource))},'worker_final_validation':{'validate':len(_bytes(final))}})
+        self.assertNotIn('returned_bytes_by_origin',resource['tool_budget'])
+
     def test_origin_counts_track_charges_not_budget_rejections_or_model_bytes(self):
         budget = ToolBudget(dict(max_queries=3, max_validations=2, max_returned_bytes=5000))
         result = budget.execute('validate', {}, lambda *_: {'valid': True}, origin='mcp')

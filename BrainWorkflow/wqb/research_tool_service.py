@@ -76,16 +76,26 @@ def tool_limits(config: dict) -> dict:
 class ToolBudget:
     """Account only the allowed tool interface; it is not a sandbox filesystem allowlist."""
 
-    def __init__(self, limits: dict):
+    def __init__(self, limits: dict, *, scout_preview_only=False):
         """Input: validated limit dict. Output: task-owned zero-use counter, not research or model-call authority."""
         self.limits, self.queries, self.validations, self.returned_bytes = limits, 0, 0, 0
         self.rows_returned, self.source_bytes, self.elapsed_seconds = 0, 0, 0.0
         self.charged_queries_by_origin = {}
+        self.returned_bytes_by_origin = {}
+        self.scout_preview_only = scout_preview_only
 
     def execute(self, operation: str, arguments: dict, evaluator, *, origin: str = 'unspecified') -> dict:
         """Input: allowed operation/JSON args/callable. Output: bounded result with exact cumulative counters."""
         if operation not in OPERATIONS or not isinstance(arguments, dict) or not isinstance(origin, str) or origin not in ORIGINS:
             raise ValueError('unsupported local tool request')
+        if self.scout_preview_only and origin=='mcp':
+            if operation in ('contract','compile'):
+                raise ValueError('Scout has its complete contract; use one final draft preview')
+            if operation=='validate':
+                if set(arguments)!={'scout_draft'} or not isinstance(arguments['scout_draft'],dict):
+                    raise ValueError('Scout preview requires the exact complete scout_draft object')
+                if self.charged_queries_by_origin.get('mcp',{}).get('validate',0):
+                    raise ValueError('one Scout draft preview per fork; final validation is worker-owned')
         if len(_bytes(arguments)) > MAX_ARGUMENT_BYTES:
             raise ValueError('tool arguments exceed byte bound')
         if self.queries >= self.limits['max_queries']:
@@ -116,6 +126,8 @@ class ToolBudget:
             raise ValueError('local tool response exceeds byte bound; request fewer fields')
         if total > self.limits['max_returned_bytes']:
             raise ValueError('retrieval_response_budget_exhausted')
+        returned=self.returned_bytes_by_origin.setdefault(origin,{})
+        returned[operation]=returned.get(operation,0)+total-self.returned_bytes
         self.returned_bytes = total
         self.rows_returned += rows
         self.source_bytes += source_bytes
@@ -138,7 +150,7 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
         from wqb.client import WQBClient
         live_reader = LiveResearchResources(WQBClient(timeout_seconds=12, max_retries=0, metrics_run_dir=directory),
             task['identity']['scope'], check_cancelled=check_cancelled, start_cache=start_cache)
-    budget = ToolBudget(tool_limits(config))
+    budget = ToolBudget(tool_limits(config),scout_preview_only=config.get('scout_fork_limit') is not None)
     token = task['input_sha256']
     family = 'AF_PIPE' if os.name == 'nt' else 'AF_INET'
     address = r'\\.\pipe\brain-research-' + uuid4().hex if os.name == 'nt' else ('127.0.0.1', 0)
@@ -154,7 +166,8 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
         # Client dispatches are resource calls, not HTTP attempts (auth/redirects are recorded
         # separately by the existing WQBClient request metrics). Missing legacy counters are unknown.
         counts = dict(charged_queries_by_origin={key: dict(value)
-            for key, value in budget.charged_queries_by_origin.items()})
+            for key, value in budget.charged_queries_by_origin.items()},returned_bytes_by_origin={key:dict(value)
+            for key,value in budget.returned_bytes_by_origin.items()})
         if live_reader is not None:
             counts['resource_usage'] = dict(client_dispatches=live_reader.requests,
                 lane_cache_hits=live_reader.lane_cache_hits, shared_cache_hits=live_reader.shared_cache_hits)

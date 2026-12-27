@@ -42,7 +42,9 @@ function validPreparation(value: unknown): value is Preparation {
       (Number.isSafeInteger(p.requests_used) && p.requests_used! >= 0 && Number.isSafeInteger(p.request_limit) && p.request_limit! >= 0)) &&
     (t === undefined || (!!t && typeof t === 'object' && !Array.isArray(t) &&
       ['retrieving', 'validating', 'planning'].includes(t.stage) &&
-      ['contract', 'resources', 'fields', 'operators', 'templates', 'experience', 'source', 'compile', 'validate'].includes(t.operation) &&
+      ['contract', 'resources', 'fields', 'operators', 'templates', 'experience', 'source', 'compile', 'validate',
+        'get_datafields', 'get_datasets', 'get_operators', 'get_documentations', 'get_documentation_page',
+        'get_platform_setting_options', 'skill'].includes(t.operation) &&
       bounded(t.queries, t.max_queries) && bounded(t.validations, t.max_validations) && bounded(t.returned_bytes, t.max_returned_bytes) &&
       typeof t.activity_at === 'string' && Number.isFinite(Date.parse(t.activity_at)))) &&
     (p.scope === undefined || validScope(p.scope)) && (p.field_count === undefined || (Number.isSafeInteger(p.field_count) && p.field_count >= 0)) &&
