@@ -22,6 +22,29 @@ class ScoutRelationIRTests(unittest.TestCase):
         from wqb.scout_relation_ir import generate_pairs
         return generate_pairs(ir,parent,projection or (lambda node:node))
 
+    def test_documented_percentile_range_is_nonnegative_but_not_unit_normalized(self):
+        from wqb.scout_relation_ir import documented_strength_kind,generate_pairs
+        for desc in ('Current value (1-100 percentile rank) for a fictional score',
+                     'Current value (0–100 percentile rank) for a fictional score'):
+            self.assertEqual(documented_strength_kind(desc),'nonnegative')
+        for desc in ('rank', 'change in current value (1-100 percentile rank) for score',
+                     'Current value (-1-100 percentile rank) for score',
+                     'Current value (100-1 percentile rank) for score',
+                     'Current value (1-101 percentile rank) for score',
+                     'Current value (1-100 percentile rank) change in score',
+                     'Current value (1-100 percentile rank) for score; missing values use -1',None):
+            self.assertEqual(documented_strength_kind(desc),'scalar')
+        a,b=field('a','d'),field('b','n')
+        ir=dict(roles=dict(b=role(('n','b'))),base=None,
+                treatment=['increase',['parent'],['role','b'],0.1])
+        rows=generate_pairs(ir,a,lambda n:n,role_projection=lambda n:(n,'nonnegative'))
+        self.assertEqual(rows,[(a,binary('+',a,binary('*',literal(0.1),b)))])
+        with self.assertRaisesRegex(ValueError,'nonnegative'):
+            generate_pairs(ir,a,lambda n:n)
+        ir['treatment']=['when',['above',['role','b'],['cutoff','high']],['parent'],0]
+        with self.assertRaisesRegex(ValueError,'relative'):
+            generate_pairs(ir,a,lambda n:n,role_projection=lambda n:(n,'nonnegative'))
+
     def test_initial_constant_base_is_rejected_with_actionable_correction(self):
         ir=sample()
         ir['base']=0

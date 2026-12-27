@@ -780,7 +780,7 @@ def query_design_task(directory: Path, operation: str, arguments: dict, *, origi
     return request_tool(directory, operation, arguments, origin=origin)
 
 
-def resolve_scout_mean_projection(task, field):
+def _resolve_scout_projection(task, field):
     """Resolve an explicitly requested mean/level projection from owned facts.
 
     No additional resource call, type guess, alias substitution or engine
@@ -809,7 +809,7 @@ def resolve_scout_mean_projection(task, field):
         raise ValueError('@mean projection requires one exact field observation')
     kind=rows[0]['field_type']
     if kind=='MATRIX':
-        return deepcopy(field)
+        return deepcopy(field),rows[0]
     if kind!='VECTOR':
         raise ValueError('@mean projection accepts MATRIX or VECTOR field, got '+str(kind))
     if task.get('status')!='completed':
@@ -819,7 +819,20 @@ def resolve_scout_mean_projection(task, field):
                and isinstance(row.get('operator_scope'),list) and 'REGULAR' in row['operator_scope']
                for row in resources['operator_rows']):
         raise ValueError('@mean projection needs returned REGULAR vec_avg(x) signature for VECTOR field')
-    return dict(kind='call',operator='vec_avg',args=[deepcopy(field)],kwargs={})
+    return dict(kind='call',operator='vec_avg',args=[deepcopy(field)],kwargs={}),rows[0]
+
+
+def resolve_scout_mean_projection(task, field):
+    return _resolve_scout_projection(task,field)[0]
+
+
+def resolve_scout_role_projection(task, field):
+    from wqb.scout_relation_ir import documented_strength_kind
+    node,row=_resolve_scout_projection(task,field)
+    # Only the original MATRIX field has the documented value domain.
+    # Do not infer the output domain for VECTOR reductions or other transforms.
+    kind=documented_strength_kind(row['field_description']) if node==field else 'scalar'
+    return node,kind
 
 
 def normalize_task_scout_wire(task,proposed):
@@ -838,6 +851,7 @@ def normalize_task_scout_wire(task,proposed):
     return normalize_scout_wire(task['brief']['output_schema'],proposed,incremental=incremental,
         parent_ast=parent_ast,formula_resolver=lambda text:resolve_scout_formula(task,text),
         mean_projection=lambda field:resolve_scout_mean_projection(task,field),
+        role_projection=lambda field:resolve_scout_role_projection(task,field),
         candidate_validator=lambda answer:_resolve_answer(task,answer,draft=True))
 
 

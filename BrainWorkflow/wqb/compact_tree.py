@@ -109,7 +109,7 @@ def _scout_expression(expression, *, formula_resolver=None, allow_null=False):
     return _node(expression,[])
 
 
-def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, formula_resolver=None, parent_ast=None, mean_projection=None, candidate_validator=None) -> dict:
+def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, formula_resolver=None, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None) -> dict:
     """Strict model wire -> canonical one-node plan, building treatment from one local edit."""
     from wqb.full_semantic_model_worker import normalize_worker_answer
     from wqb.expression_planning import DESIGN_VERSION
@@ -165,7 +165,7 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
         if len(edit['ir'].encode('utf-8'))>MAX_RELATION_BYTES:
             raise ValueError('Scout IR exceeds wire size budget')
         ir=_json(edit['ir'])
-        pairs=generate_pairs(ir,parent_ast if incremental else None,mean_projection)
+        pairs=generate_pairs(ir,parent_ast if incremental else None,mean_projection,role_projection=role_projection)
         semantic_note=local_semantic_note(ir)
         failures=[]; conflict=None; codes=[]
         for index,(prior,child) in enumerate(pairs,1):

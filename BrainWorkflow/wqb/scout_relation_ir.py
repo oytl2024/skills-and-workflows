@@ -9,6 +9,7 @@ from wqb.scout_hypothesis import children
 from itertools import islice, product
 import json
 import math
+import re
 
 MAX_CANDIDATES = 12
 MAX_ROLES = 4
@@ -24,6 +25,24 @@ PARAMETER_CHOICES = {
 
 class _SkipCandidate(ValueError):
     """An implementation choice collapses the intended relation."""
+
+
+def documented_strength_kind(description):
+    """Recognize explicit field-level percentile ranges, not names/claims.
+
+    An unscaled percentile is nonnegative but not necessarily a 0-1 relative
+    level. Missing, broad or contradictory descriptions remain unknown.
+    This is only a sign fact; units, missing-value handling and economics
+    are outside this inference.
+    """
+    if not isinstance(description,str):
+        return 'scalar'
+    match=re.match(r'^Current value \(([0-9]{1,3})\s*[-–—]\s*([0-9]{1,3}) percentile rank\) for ',description,re.IGNORECASE)
+    if match and 0<=int(match[1])<int(match[2])<=100:
+        if not re.search(r'\b(?:negative|sentinel|missing|unavailable|invalid)\b|(?<![\w])[-−]\s*[0-9]',
+                         description[match.end():],re.IGNORECASE):
+            return 'nonnegative'
+    return 'scalar'
 
 
 def _parameters(value, category):
@@ -120,7 +139,7 @@ def _compile(value, bindings, parent):
         return [(_literal(value),'nonnegative' if value>=0 else 'scalar')]
     op,args=value[0],value[1:]
     if op=='role':
-        return [(bindings[args[0]],'scalar')]
+        return [bindings[args[0]]]
     if op=='parent':
         if parent is None:
             raise ValueError('IR initial base cannot refer to a parent')
@@ -189,7 +208,7 @@ def _compile(value, bindings, parent):
         else:
             numbers(0,1,2)
             if kinds[1] not in ('nonnegative','relative'):
-                raise ValueError('IR directional effect requires explicit nonnegative strength (magnitude/positive/relative level)')
+                raise _SkipCandidate('IR directional effect requires nonnegative strength: use a documented nonnegative range or explicit magnitude/positive/relative level')
             # A relative strength is dimensionless and ordered/nonnegative.
             # Linear and squared response are different implementations of
             # the same increasing response (both zero at 0, positive above).
@@ -239,16 +258,18 @@ def local_semantic_note(ir):
     notes=[]
     if ops & {'amplify','attenuate'}:
         notes.append('finite modulation preserves input sign; magnitude change is not proof of return direction')
+    if ops & {'increase','decrease'}:
+        notes.append('additive score contribution, not a change in parent sensitivity; scale/units not verified')
     if 'magnitude' in ops:
         notes.append('absolute strength includes negative values; field sign interpretation unverified')
     return ' IR local semantics: '+'; '.join(notes)+'.' if notes else ''
 
 
-def generate_pairs(ir, parent, projection):
+def generate_pairs(ir, parent, projection, *, role_projection=None):
     """Yield at most 12 deterministic distinct (base, child) AST pairs as a list.
 
     Role proxy choices are model-confirmed candidates only, projected from exact
-    returned type evidence by the caller. No automatic semantic claim or extra
+    returned type and documented value-range evidence by the caller. No automatic semantic claim or extra
     lookup. Grid choices express allowed local implementation variation.
     """
     _keys(ir,('roles','base','treatment'),'roles/base/treatment')
@@ -291,7 +312,9 @@ def generate_pairs(ir, parent, projection):
                 raise ValueError('IR proxy requires exact dataset/field pair')
             leaf=dict(kind='field',dataset_id=pair[0],field_id=pair[1])
             try:
-                resolved=projection(leaf)
+                resolved,kind=(role_projection(leaf) if role_projection is not None else (projection(leaf),'scalar'))
+                if kind not in ('nonnegative','scalar'):
+                    raise ValueError('IR unrecognized field strength evidence')
                 if mode=='level' and resolved!=leaf:
                     raise ValueError('IR level requires MATRIX; explicit mean needed for VECTOR')
                 if resolved!=leaf and resolved!=_call('vec_avg',leaf):
@@ -299,8 +322,9 @@ def generate_pairs(ir, parent, projection):
             except ValueError as exc:
                 errors.append(str(exc)[:160])
                 continue
-            if resolved not in choices:
-                choices.append(resolved)
+            bound=(resolved,kind)
+            if bound not in choices:
+                choices.append(bound)
         if not choices:
             raise ValueError('IR no usable proxy for role '+name+': '+('; '.join(errors)[:400]))
         options.append(choices)

@@ -44,10 +44,10 @@ semantics from field spelling. Relations can combine:
 Qualitative choices are locally expanded: windows days/weeks/months, high/low
 relative rank cutoffs, small/moderate positive scales. Numeric bounded grids
 are also accepted. Relative rank-based strength can use a linear or increasing
-squared response; raw signed strength is not accepted as an unsigned increment.
+squared response; raw signed strength is not accepted as an unsigned increment. An exact scoped MATRIX field with a documented current-value percentile range (e.g. 1–100) can be used directly as nonnegative strength, without pretending it is normalized to 0–1. The bound is derived from verified returned field descriptions, not names or model claims. Unknown or transformed domains remain unknown; an ineligible proxy can be skipped in bounded local search. No implicit rank, absolute value, unit rescaling, or extra server call is introduced.
 The initial score and additive increment must have compatible units; actual
 economic meaning, data timing, and whether any formula predicts returns remain
-proposed, not verified. Script notes distinguish finite sign-preserving modulation and absolute strength (including negative inputs) from the model prediction. Unknown relation families may be expressed explicitly
+proposed, not verified. Script notes distinguish additive score shifts (not parent sensitivity interactions), finite sign-preserving modulation and absolute strength (including negative inputs) from the model prediction. Unknown relation families may be expressed explicitly
 through the existing fully validated AST local-edit contract in the same flow.
 
 Local candidate generation is bounded to 12 distinct pairs, with one consistent

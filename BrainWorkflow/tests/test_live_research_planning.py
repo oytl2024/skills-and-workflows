@@ -443,7 +443,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False, documented_strength=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -481,7 +481,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
         client = Mock()
         def resources(path):
             if path.startswith('/data-fields?'):
-                return _fictional_field_page(path,parent_case,lanes)
+                page=_fictional_field_page(path,parent_case,lanes)
+                if documented_strength:
+                    for row in page['results']:
+                        if row['id']=='novel':
+                            row['description']='Current value (1-100 percentile rank) for a fictional quality measure; higher scores indicate higher quality'
+                return page
             if path=='/operators':
                 return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='multiply',definition='multiply(x,y)')] if field_object_wire else [])
             self.fail('unexpected fictional resource '+path)
@@ -539,6 +544,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     base=['peer_level',role],treatment=['hold_until',['above',role,['grid',0,1]],['parent'],['below',role,-1]])
                 wire.update(baseline='null',extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
                 wire['hypothesis']['expected_return_a_vs_b']='conditional'
+                preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
+                self.assertTrue(preview['valid'],preview)
+            if documented_strength:
+                ir=dict(roles=dict(a=dict(meaning='Fictional signal',proxies=[['d','signal']],projection='level'),
+                    b=dict(meaning='Fictional quality score',proxies=[['noise','noise1'],['new','novel']],projection='level')),
+                    base=['role','a'],treatment=['increase',['parent'],['role','b'],0.1])
+                wire.update(baseline='null',extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
             if field_object_wire:
@@ -729,6 +741,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
         node,=tree['tree']['nodes']
         self.assertEqual(node['expected']['baseline']['expression'],'rank(noise1)')
         self.assertIn('trade_when(noise1 > 0',node['expected']['treatment']['expression'])
+
+    def test_normal_ir_documented_nonnegative_strength_is_not_rewritten_or_guessed(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(
+            launch=True,parent_case='field_object_fixture',documented_strength=True)
+        self.assertEqual(len(models),1)
+        from wqb.research_tree import _load
+        run=scoped.runs_root/group['lanes'][0]['run_id']
+        tree,_=_load(run)
+        node,=tree['tree']['nodes']
+        self.assertEqual(node['expected']['baseline']['expression'],'signal')
+        self.assertEqual(node['expected']['treatment']['expression'],'signal + 0.1 * novel')
 
     def test_normal_start_accepts_exact_field_objects_in_one_model_response(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,
