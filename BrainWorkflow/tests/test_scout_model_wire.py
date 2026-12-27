@@ -79,6 +79,36 @@ class ScoutWireTests(unittest.TestCase):
             normalize_scout_wire(self.canonical,dict(self.fork,baseline='invented_field',repair_recipe='{}'),
                 incremental=False,formula_resolver=resolver)
 
+    def test_exact_field_object_is_a_positional_operand_not_keyword_arguments(self):
+        from wqb.scout_hypothesis import require_economic_extension
+        from wqb.expression_tools import compile_expression
+        from tests.test_expression_tools import SCOPE, resources, field, call
+        left = {'$':'d', 'field':'signal'}
+        right = {'$':'other', 'field':'activity'}
+        wire = dict(self.fork, baseline=json.dumps(left),
+            treatment=json.dumps(['multiply', left, right]), repair_recipe='{}')
+        answer = normalize_scout_wire(self.canonical, wire, incremental=False)
+        pair=answer['designs'][0]
+        self.assertEqual(pair['baseline'], field('signal','d'))
+        self.assertEqual(pair['treatment'], call('multiply', field('signal','d'), field('activity','other')))
+        self.assertEqual(require_economic_extension(pair['baseline'],pair['treatment']), 'new_economic_variable')
+        snapshot=resources()
+        snapshot['field_rows'].append(dict(SCOPE,dataset_id='other',field_id='activity',field_type='MATRIX'))
+        snapshot['operator_rows'].append(dict(operator='multiply', definition=dict(input_types=['MATRIX','MATRIX'],output_type='MATRIX',parameters=[dict(name='x',type='MATRIX',required=True),dict(name='y',type='MATRIX',required=True)])))
+        compiled=compile_expression(pair['treatment'],snapshot,SCOPE)
+        self.assertTrue(compiled['valid'],compiled)
+        self.assertEqual(compiled['expression'],'multiply(signal, activity)')
+        snapshot['field_rows'].pop()
+        self.assertFalse(compile_expression(pair['treatment'],snapshot,SCOPE)['valid'])
+
+    def test_ambiguous_or_malformed_field_object_is_rejected(self):
+        for bad in ({'$':'d'}, {'$':0,'field':'signal'}, {'$':'d','field':''},
+                    {'$':'d','field':'signal','kind':'field'}, {'$':'d','field':'signal','other':1}):
+            for candidate in (bad,['rank',bad]):
+                with self.subTest(candidate=candidate),self.assertRaisesRegex(ValueError,'exact dataset and field pair'):
+                    normalize_scout_wire(self.canonical,dict(self.fork,baseline=json.dumps(candidate),
+                        treatment=json.dumps(['$','d','f']),repair_recipe='{}'),incremental=False)
+
     def test_measured_parent_placeholder_reuses_exact_ast_without_rewriting_baseline(self):
         from tests.test_expression_tools import call,field
         parent=call('rank',field('f','d'))

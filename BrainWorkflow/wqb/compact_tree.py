@@ -19,6 +19,14 @@ def _node(value, fields: list, depth: int = 0) -> dict:
     if depth > MAX_AST_DEPTH:
         raise ValueError('compact expression exceeds AST depth')
     if isinstance(value, dict):
+        # A model may serialize an explicit field pair as an object. Normalize
+        # only the exact, unambiguous identity; final scope/type checks remain
+        # mandatory. A malformed pair is never treated as a named argument.
+        if '$' in value:
+            if set(value) != {'$', 'field'} or not all(isinstance(value[key], str) and value[key]
+                                                       for key in ('$', 'field')):
+                raise ValueError('invalid field object; use an exact dataset and field pair')
+            return dict(kind='field', dataset_id=value['$'], field_id=value['field'])
         return deepcopy(value)
     if type(value) in (bool, int, float, str):
         return dict(kind='literal', value=value)
@@ -35,7 +43,7 @@ def _node(value, fields: list, depth: int = 0) -> dict:
     if not args and name in ('parent', 'parameter'):
         return dict(kind=name)
     kwargs = {}
-    if args and isinstance(args[-1], dict) and 'kind' not in args[-1]:
+    if args and isinstance(args[-1], dict) and not {'kind', '$'} & args[-1].keys():
         kwargs = {key: _node(item, fields, depth + 1) for key, item in args.pop().items()}
     children = [_node(item, fields, depth + 1) for item in args]
     if not kwargs and name in UNARY and len(children) == 1:

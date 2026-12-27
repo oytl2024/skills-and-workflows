@@ -346,7 +346,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -377,7 +377,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             if path.startswith('/data-fields?'):
                 return _fictional_field_page(path,parent_case,lanes)
             if path=='/operators':
-                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]
+                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='multiply',definition='multiply(x,y)')] if field_object_wire else [])
             self.fail('unexpected fictional resource '+path)
         client.get_json.side_effect=resources
         models, jobs = [], []
@@ -413,6 +413,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 from tests.test_expression_tools import call,field,literal
                 planned['designs'][0]=_economic_design('other','e')
             wire=scout_wire_answer(brief['output_schema'],planned)
+            if field_object_wire:
+                left={'$':'d','field':'signal'}; right={'$':'new','field':'novel'}
+                wire.update(baseline=json.dumps(left),treatment=json.dumps(['multiply',left,right]),repair_recipe='{}')
             if initial_retry and not already_called:
                 wire['baseline']='rank(invented_field)'
             if initial_retry and already_called:
@@ -517,6 +520,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=240,reason=None))
         from wqb.scout_field_contract import verified_preregistered_initials
         self.assertEqual(verified_preregistered_initials(scoped.runs_root),[])
+
+    def test_normal_start_accepts_exact_field_objects_in_one_model_response(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,
+            parent_case='field_object_fixture',field_object_wire=True)
+        self.assertEqual(len(models),1)
+        from wqb.scout_token_budget import inspect_budget
+        self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=240,reason=None))
 
     def test_zero_remaining_lookup_disables_only_per_process_brain_server(self):
         self._incremental_console_prepare(launch=True,lookup_budget=3)
