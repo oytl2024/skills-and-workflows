@@ -153,6 +153,41 @@ class ResearchTaskReportTests(unittest.TestCase):
             self.assertIsNone(rows['bad_attribution']['charged_queries_by_origin'])
             self.assertNotIn('OMIT_PRIVATE_ARGUMENT', report)
 
+    def test_scout_preview_and_stop_observation_use_only_owner_bound_bounded_receipt(self):
+        from wqb.research_task_report import render_report
+        with TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            base=dict(input_sha256='a'*64,stage='planning',queries=1,validations=1,
+                      charged_queries_by_origin={'mcp':{'validate':1}})
+            receipt=dict(status='invalid',draft_sha256='f'*64,diagnostic_codes=['ValueError'])
+            variants={'invalid':dict(base,scout_preview=receipt),
+                      'valid':dict(base,scout_preview=dict(receipt,status='valid',diagnostic_codes=[])),
+                      'old':base,
+                      'wrong_owner':dict(base,input_sha256='e'*64,scout_preview=receipt),
+                      'bad_code':dict(base,scout_preview=dict(receipt,diagnostic_codes=['PRIVATE DATA'])),
+                      'wrong_count':dict(base,scout_preview=receipt,queries=2,validations=2,
+                                         charged_queries_by_origin={'mcp':{'validate':2}}),
+                      'no_preview':dict(base,queries=1,validations=1,charged_queries_by_origin={'worker_final_validation':{'validate':1}},
+                                         scout_preview=dict(status='not_called'))}
+            for name,progress in variants.items():
+                owner=root/name/'runtime/retrieval_research_planning';owner.mkdir(parents=True)
+                (owner/'task.json').write_text(json.dumps(dict(input_sha256='a'*64,status='completed',
+                    answer=dict(designs=[],tree=dict(roots=[],nodes=[])),
+                    result=dict(scout_stop_reason='no defensible hypothesis'))))
+                (owner/'progress.json').write_text(json.dumps(progress))
+            report=render_report(dict(runs_root=str(root),task_id='test',selection={},status='completed_no_candidate',
+                                      reason='',created_at='',ended_at=''))
+            meta=json.loads(report.split('```json\n',1)[1].split('\n```',1)[0])
+            rows={row['path'].split('/')[0]:row for row in meta['planning_tool_usage']}
+            self.assertEqual(rows['invalid']['scout_preview'],receipt)
+            self.assertEqual(rows['invalid']['model_stop_observation'],'after_invalid_preview')
+            self.assertEqual(rows['valid']['model_stop_observation'],'after_valid_preview')
+            self.assertEqual(rows['no_preview']['model_stop_observation'],'without_preview')
+            for name in ('old','wrong_owner','bad_code','wrong_count'):
+                self.assertIsNone(rows[name]['scout_preview'])
+                self.assertEqual(rows[name]['model_stop_observation'],'preview_outcome_unknown')
+            self.assertNotIn('PRIVATE DATA',report)
+
     def test_report_retains_structured_platform_rejection_not_response_body(self):
         from wqb.research_task_report import render_report
 

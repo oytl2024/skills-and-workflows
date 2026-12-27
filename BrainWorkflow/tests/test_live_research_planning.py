@@ -888,7 +888,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
             self.assertEqual(json.loads((old_job/'job.json').read_text()),exited)
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False,preview_stop=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -1162,6 +1162,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(parent_case,'hidden')
                 wire['baseline']=json.dumps(parent)
                 wire['extension']=dict(path=[],template=json.dumps(['add',['local'],['new']]),new_feature='novel')
+            if preview_stop:
+                from wqb.retrieval_research_planning import query_design_task
+                wire['extension']=dict(path=[],template=json.dumps(['ts_mean',['local'],5]))
+                preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
+                self.assertFalse(preview['valid'],preview)
+                wire=dict(action='stop',hypothesis='The draft did not pass structural validation.',
+                          baseline='null',extension=None,repair_recipe='{}')
             if scalar_feedback:
                 self.assertEqual(parent_case,'hidden')
                 wire['baseline']=json.dumps(['parent'])
@@ -1329,6 +1336,22 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertFalse(archived['candidate_evidence'])
                 self.assertEqual(transport.posted,seen)
                 self.assertEqual(len(model_calls),count)
+        if preview_stop:
+            self.assertEqual(len(transport.posted),2)
+            self.assertEqual(len(model_calls),1)
+            self.assertEqual(read_daily_budget(run)['task_used'],2)
+            round_dir=run/'scout_rounds/round-2'
+            self.assertFalse((round_dir/'execution.json').exists())
+            self.assertEqual(json.loads((run/'scout_rounds/finish.json').read_text())['reason'],'model_stop')
+            ended=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(ended['status'],'completed_no_candidate')
+            report=Path(ended['report_path']).read_text(encoding='utf-8')
+            metadata=json.loads(report.split('```json\n',1)[1].split('\n```',1)[0])
+            late,=[row for row in metadata['planning_tool_usage'] if 'scout_rounds' in row['path']]
+            self.assertEqual(late['scout_preview']['status'],'invalid')
+            self.assertIn('ScoutEconomicExtensionRejected',late['scout_preview']['diagnostic_codes'])
+            self.assertEqual(late['model_stop_observation'],'after_invalid_preview')
+            return
         if repeat_form:
             self.assertEqual(len(transport.posted),2)
             self.assertEqual(len(model_calls),1)
@@ -1459,6 +1482,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(filters[1]['search'],['signal'])
             self.assertEqual(filters[2]['dataset.id'],['new'])
             print('Fictional parent lookup paths:',json.dumps(filters))
+
+    def test_normal_model_stop_after_invalid_preview_preserves_evidence_without_an_extra_call_or_post(self):
+        self._incremental_normal_driver(cap=3,depth=2,preview_stop=True)
 
     def test_normal_scout_rejected_form_with_only_another_field_does_not_post(self):
         self._incremental_normal_driver(cap=3,depth=2,repeat_form=True)

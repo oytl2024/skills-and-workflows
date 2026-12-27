@@ -228,12 +228,13 @@ def _http_costs(paths: list[Path]) -> dict:
                 by_endpoint=by_endpoint, all_http_attempts=None, coverage='best_effort_diagnostic_records')
 
 
-def _planning_tool_usage(path: Path, identity, root: Path) -> dict:
+def _planning_tool_usage(path: Path, identity, root: Path, *, model_stopped=False) -> dict:
     """Project one owner-bound recorded snapshot, not a reconstruction of total calls."""
     from wqb.research_tool_service import ORIGINS, OPERATIONS, RESOURCE_TOOLS
     result = dict(path=path.relative_to(root).as_posix(), recorded_queries=None,
         recorded_validations=None, snapshot_stage=None, charged_queries_by_origin=None, resource_usage=None,
-        recorded_returned_bytes=None, returned_bytes_by_origin=None)
+        recorded_returned_bytes=None, returned_bytes_by_origin=None, scout_preview=None,
+        model_stop_observation='preview_outcome_unknown' if model_stopped else None)
 
     def count(value):
         return type(value) is int and value >= 0
@@ -260,6 +261,25 @@ def _planning_tool_usage(path: Path, identity, root: Path) -> dict:
                 and sum(n for ops in origins.values() for op, n in ops.items()
                         if op in ('validate', 'compile')) == row['validations']):
             result['charged_queries_by_origin'] = origins
+        # This is an observation about the one charged draft, not permission
+        # to retry or proof that the model received/obeyed the preview.
+        preview=row.get('scout_preview')
+        if result['charged_queries_by_origin'] is not None and isinstance(preview,dict):
+            charged=origins.get('mcp',{}).get('validate',0)
+            status=preview.get('status')
+            if (charged==0 and row['stage']=='planning' and preview=={'status':'not_called'}):
+                result['scout_preview']=preview
+            elif (charged==1 and status in ('valid','invalid','unknown')
+                    and set(preview)=={'status','draft_sha256','diagnostic_codes'}
+                    and isinstance(preview['draft_sha256'],str) and re.fullmatch('[0-9a-f]{64}',preview['draft_sha256'])
+                    and isinstance(preview['diagnostic_codes'],list) and len(preview['diagnostic_codes'])<=8
+                    and all(isinstance(code,str) and re.fullmatch('[A-Za-z_][A-Za-z0-9_]{0,79}',code)
+                            for code in preview['diagnostic_codes'])
+                    and len(set(preview['diagnostic_codes']))==len(preview['diagnostic_codes'])):
+                result['scout_preview']=preview
+            if model_stopped and result['scout_preview'] is not None:
+                result['model_stop_observation']={'valid':'after_valid_preview','invalid':'after_invalid_preview',
+                    'not_called':'without_preview','unknown':'preview_outcome_unknown'}[status]
         if count(row.get('returned_bytes')):
             result['recorded_returned_bytes']=row['returned_bytes']
         by_bytes=row.get('returned_bytes_by_origin')
@@ -394,7 +414,13 @@ def render_report(task: dict) -> str:
             try:
                 row = json.loads(path.read_text(encoding='utf-8'))
                 answer = row.get('answer')
-                tool_usage.append(_planning_tool_usage(path, row.get('input_sha256'), root))
+                resolved=row.get('result') or {}
+                model_stopped=(row.get('status')=='completed' and isinstance(resolved,dict)
+                    and isinstance(resolved.get('scout_stop_reason'),str) and bool(resolved['scout_stop_reason'])
+                    and isinstance(answer,dict) and answer.get('designs')==[]
+                    and answer.get('tree')==dict(roots=[],nodes=[]))
+                tool_usage.append(_planning_tool_usage(path, row.get('input_sha256'), root,
+                                                       model_stopped=model_stopped))
                 if row.get('status') == 'blocked' and str(row.get('reason','')).startswith('model_not_dispatched:'):
                     # Diagnostic only; cost accounting independently validates the receipt.
                     errors.append(dict(path=str(path.relative_to(root)), status='blocked', reason=row['reason']))

@@ -6,6 +6,7 @@ import hashlib
 from multiprocessing.connection import Client, Listener
 from multiprocessing import AuthenticationError
 import os
+import re
 from pathlib import Path
 import threading
 import time
@@ -177,6 +178,7 @@ class ToolBudget:
         self.charged_queries_by_origin = {}
         self.returned_bytes_by_origin = {}
         self.scout_preview_only = scout_preview_only
+        self.scout_preview = dict(status='not_called') if scout_preview_only else None
 
     def execute(self, operation: str, arguments: dict, evaluator, *, origin: str = 'unspecified') -> dict:
         """Input: allowed operation/JSON args/callable. Output: bounded result with exact cumulative counters."""
@@ -200,6 +202,13 @@ class ToolBudget:
         counts = self.charged_queries_by_origin.setdefault(origin, {})
         counts[operation] = counts.get(operation, 0) + 1
         self.validations += int(operation in ('validate','compile'))
+        is_preview = self.scout_preview_only and origin=='mcp' and operation=='validate'
+        if is_preview:
+            # Record exactly one charged attempt, even when the evaluator or
+            # response budget fails. No model output text or raw arguments.
+            self.scout_preview = dict(status='unknown', diagnostic_codes=[],
+                draft_sha256=hashlib.sha256(json.dumps(arguments['scout_draft'], ensure_ascii=False,
+                    allow_nan=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest())
         started = time.monotonic()
         try:
             result = evaluator(operation, arguments)
@@ -225,6 +234,15 @@ class ToolBudget:
         self.returned_bytes = total
         self.rows_returned += rows
         self.source_bytes += source_bytes
+        if is_preview and type(result.get('valid')) is bool:
+            diagnostics=result.get('diagnostics')
+            codes=[]
+            if isinstance(diagnostics,list):
+                for item in diagnostics[:8]:
+                    code=item.get('code') if isinstance(item,dict) else None
+                    if isinstance(code,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}',code) and code not in codes:
+                        codes.append(code)
+            self.scout_preview.update(status='valid' if result['valid'] else 'invalid', diagnostic_codes=codes)
         return reply
 
     def snapshot(self) -> dict:
@@ -262,6 +280,8 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
         counts = dict(charged_queries_by_origin={key: dict(value)
             for key, value in budget.charged_queries_by_origin.items()},returned_bytes_by_origin={key:dict(value)
             for key,value in budget.returned_bytes_by_origin.items()})
+        if budget.scout_preview is not None:
+            counts['scout_preview'] = dict(budget.scout_preview)
         if live_reader is not None:
             counts['resource_usage'] = dict(client_dispatches=live_reader.requests,
                 lane_cache_hits=live_reader.lane_cache_hits, shared_cache_hits=live_reader.shared_cache_hits)

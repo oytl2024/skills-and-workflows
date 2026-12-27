@@ -8,6 +8,53 @@ from wqb.research_tool_service import ToolBudget
 
 
 class ResearchToolServiceTests(unittest.TestCase):
+    def test_independent_scout_preview_evidence_is_owner_bound_and_survives_final_validation(self):
+        from unittest.mock import patch
+        import hashlib
+        import wqb.research_tool_service as service
+        task=dict(status='running',input_sha256='a'*64,
+                  identity=dict(config=dict(independent_tasks_version=1,scout_fork_limit=2),scope={}))
+        draft={'hypothesis':'PRIVATE_DRAFT','extension':{'template':'x'}}
+        def evaluate(directory,op,args):
+            if 'scout_draft' in args:
+                return dict(valid=False,diagnostics=[
+                    dict(code='ScoutEconomicExtensionRejected',message='PRIVATE_DIAGNOSTIC'),
+                    dict(code='not a code PRIVATE')])
+            return dict(valid=True)
+        with TemporaryDirectory() as d, patch(
+                'wqb.retrieval_research_planning.read_design_task',return_value=task), patch(
+                'wqb.retrieval_research_planning._query_design_task_local',side_effect=evaluate) as evaluator:
+            root=Path(d)
+            with service.local_tool_service(root,task) as budget:
+                preview=service.request_tool(root,'validate',{'scout_draft':draft},origin='mcp')
+                self.assertFalse(preview['valid'])
+                self.assertNotIn('scout_preview',preview)
+                first=json.loads((root/service.PROGRESS_PATH).read_text())
+                evidence=first['scout_preview']
+                self.assertEqual(evidence,dict(status='invalid',
+                    draft_sha256=hashlib.sha256(json.dumps(draft,ensure_ascii=False,allow_nan=False,
+                        sort_keys=True,separators=(',',':')).encode()).hexdigest(),
+                    diagnostic_codes=['ScoutEconomicExtensionRejected']))
+                with self.assertRaisesRegex(ValueError,'one Scout draft preview'):
+                    service.request_tool(root,'validate',{'scout_draft':{}},origin='mcp')
+                final=service.request_tool(root,'validate',{'answer':{}},origin='worker_final_validation')
+                self.assertTrue(final['valid'])
+                saved=(root/service.PROGRESS_PATH).read_text()
+                progress=json.loads(saved)
+                self.assertEqual(progress['input_sha256'],task['input_sha256'])
+                self.assertEqual(progress['scout_preview'],evidence)
+                self.assertEqual(evaluator.call_count,2)
+                self.assertNotIn('PRIVATE',saved)
+                self.assertFalse((root/service.DIAGNOSTICS_PATH).exists())
+
+    def test_charged_scout_preview_with_no_verdict_is_unknown(self):
+        budget=ToolBudget(dict(max_queries=4,max_validations=2,max_returned_bytes=512),scout_preview_only=True)
+        with self.assertRaisesRegex(ValueError,'response_budget_exhausted'):
+            budget.execute('validate',{'scout_draft':{}},lambda *_:dict(valid=True,padding='x'*1000),origin='mcp')
+        self.assertEqual(budget.scout_preview['status'],'unknown')
+        self.assertEqual(budget.scout_preview['diagnostic_codes'],[])
+        self.assertEqual(budget.charged_queries_by_origin,{'mcp':{'validate':1}})
+
     def test_transient_progress_write_failure_returns_charged_result_without_replaying_query(self):
         from unittest.mock import patch
         import wqb.research_tool_service as service
