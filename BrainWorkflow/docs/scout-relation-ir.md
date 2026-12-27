@@ -7,8 +7,13 @@ The program never supplies an economic hypothesis for the model.
 
 The model returns the existing `action/hypothesis/baseline/extension/repair_recipe`
 object. Use `extension={"ir":"<JSON object>"}`. The IR object has `roles`,
-`base`, and `treatment`. Baseline wire is JSON null initially; feedback uses
-the exact `["parent"]` reference and IR base is null.
+`base`, and `treatment`. Initially the outer baseline string is `"null"`;
+inside IR, base must be an observed-role signal expression, never a constant,
+null, or parent reference. The treatment uses `["parent"]` to mean that
+initial expression. Feedback instead uses the exact `["parent"]` outer
+baseline reference and IR base is null. Phase-specific instructions and the
+preview diagnostic spell this out; the compiler does not guess the missing
+base or insert a field on the model’s behalf.
 
 For illustration only (fictional field IDs, not a recommended alpha):
 

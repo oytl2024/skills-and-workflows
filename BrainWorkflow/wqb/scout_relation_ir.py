@@ -262,7 +262,7 @@ def generate_pairs(ir, parent, projection):
     if parent is None:
         _references(ir['base'],base_refs)
         if None in base_refs or not base_refs:
-            raise ValueError('IR initial base requires an observed role and cannot refer to a parent')
+            raise ValueError('Initial IR base must be a signal, not a constant: use at least one declared ["role",name] in base; no ["parent"] in base. Treatment uses ["parent"] for that base.')
     _references(ir['treatment'],treatment_refs)
     if None not in treatment_refs or (base_refs | (treatment_refs-{None}))!=set(ir['roles']):
         raise ValueError('IR must use exactly its declared roles and retain the parent')

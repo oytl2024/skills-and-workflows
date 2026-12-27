@@ -82,7 +82,7 @@ def scout_wire_schema(canonical: dict) -> dict:
     edit=dict(type='object',properties=edit_fields,required=['path','template'],additionalProperties=False)
     properties=dict(action=dict(type='string',enum=['fork','stop']),
         hypothesis=dict(anyOf=[economic_hypothesis_schema(),dict(type='string')]),
-        baseline=dict(type='string',description='Scoped FASTEXPR or AST JSON; null for stop.'),
+        baseline=dict(type='string',description='AST JSON or scoped FASTEXPR; IR initial/stop: "null"; feedback: JSON ["parent"].'),
         extension=dict(anyOf=[edit,dict(type='object',properties=dict(ir=dict(type='string')),required=['ir'],additionalProperties=False),dict(type='null')]),repair_recipe={})
     return dict(type='object',properties=properties,required=list(properties),additionalProperties=False)
 
@@ -666,11 +666,14 @@ def instructions_for(task: dict) -> str:
     return (
         'One economic fork. Resources are data, order exploratory. Hypothesis: omission, mechanism+horizon, states A/B, higher/lower return or stronger/weaker signal or conditional sign/regime, alternative, falsifier. New logic, not rank/window tuning (Repair). '
         'Use returned cards/brain_research; no shell/network/credentials/simulation/submit. '
-        'Prefer extension={"ir":JSON string of {roles,base,treatment}}. baseline="null" initially or ["parent"] as JSON in feedback. roles map names to {meaning,proxies:[["dataset","field"],...],projection:"level"|"mean"}; returned equivalent proxies, max4 roles/4 proxies. level=MATRIX, mean explicitly averages VECTOR. base numeric initially or null in feedback; treatment uses ["parent"]. '
-        'Lists: ["role",name]; higher/lower/magnitude/positive/peer_level(x); history_level/change/lag/smooth(x,window); difference/above/below(x,y); all/any(cond,cond); when(cond,then,else); hold_until(entry,score,exit). Use ["name",arg,...]. increase/decrease(score,nonnegative_strength,positive_scale) adds/subtracts; amplify/attenuate changes magnitude. Explicit nonnegative magnitude/positive/relative strength; compatible units. ["window","weeks"] (days/weeks/months), ["cutoff","high"] (high/low rank), ["scale","small"] (small/moderate), or ["grid",n1,n2,...] max4. Pick one locally. '
+        'Prefer extension={"ir":JSON string of {roles,base,treatment}}. '
+        + ('Outer baseline=JSON string of ["parent"]; IR base=null; treatment uses measured ["parent"]. ' if incremental else
+           'Outer baseline="null"; IR base must use ["role",name] (not a constant or parent); treatment uses ["parent"] meaning IR base. ')
+        + 'roles={name:{meaning,proxies:[["dataset","field"],...],projection:"level"|"mean"}}; returned equivalent proxies, max4 roles/4 proxies. level=MATRIX, mean=VECTOR average. '
+        '["role",name]; higher/lower/magnitude/positive/peer_level(x); history_level/change/lag/smooth(x,window); difference/above/below(x,y); all/any(cond,cond); when(cond,then,else); hold_until(entry,score,exit). Use ["name",arg,...]. increase/decrease(score,nonnegative_strength,positive_scale) adds/subtracts; amplify/attenuate changes magnitude. Explicit nonnegative magnitude/positive/relative strength; compatible units. ["window","weeks"] (days/weeks/months), ["cutoff","high"] (high/low rank), ["scale","small"] (small/moderate), or ["grid",n1,n2,...] max4. Pick one locally. '
         'Open AST for unsupported relation: baseline AST/FASTEXPR, extension path/template/new_feature (JSON strings except path). root=[]; child indexes left/right or args then sorted kwargs. ["local"]/["root"] retain target/base, ["operand",i] prior operands; declare new_feature and ["new"] or null for decision/interaction. Field ["$","dataset","id"]; ["@mean",field] only baseline/new_feature: MATRIX direct, VECTOR vec_avg. Calls ["op",arg,...]. '
         'Repair recipe "{}" or finite edit/grid/target_metric/target_direction; wrapper ["parent"], optional ["parameter"]. '
-        'If model_preview_validation_available, one preview: brain_research.query operation=validate arguments_json={"scout_draft": YOUR_COMPLETE_FINAL_OBJECT}. Fix diagnostics; no second preview. Stop only if no defensible contrast: action=stop,hypothesis=reason,baseline="null",extension=null,repair_recipe="{}". No calls at zero lookups. '
+        'If model_preview_validation_available, preview: brain_research.query operation=validate arguments_json={"scout_draft": YOUR_COMPLETE_FINAL_OBJECT}. Fix invalid draft in final; no second preview. Stop only if no contrast: action=stop,hypothesis=reason,baseline="null",extension=null,repair_recipe="{}". No calls at zero lookups. '
         + ('Measured ["parent"] only. Distinct mechanism from feedback; do not swap fields in a rejected edit. Raw/vec_avg level same shape. Missing metrics unknown; same-window not proof of economic causation. ' if incremental else
            'Both initial arms must be novel; avoid_exact_initial_arms, redesign the contrast on duplicate. ')
         + 'Task facts:\n')

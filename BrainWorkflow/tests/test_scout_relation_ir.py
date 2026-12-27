@@ -22,6 +22,13 @@ class ScoutRelationIRTests(unittest.TestCase):
         from wqb.scout_relation_ir import generate_pairs
         return generate_pairs(ir,parent,projection or (lambda node:node))
 
+    def test_initial_constant_base_is_rejected_with_actionable_correction(self):
+        ir=sample()
+        ir['base']=0
+        with self.assertRaisesRegex(ValueError,r'IR base.*not a constant.*role'):
+            self.compile(ir)
+        self.assertEqual(ir['base'],0)
+
     def test_role_labels_are_opaque_and_do_not_become_platform_identifiers(self):
         base_label='long_descriptive_business_measurement'
         new_label='状态：经营质量 / context'

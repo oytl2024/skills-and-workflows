@@ -154,3 +154,18 @@ class ScoutWireTests(unittest.TestCase):
             else:
                 self.assertIn('Both initial arms must be novel',prompt)
                 self.assertIn('redesign the contrast',prompt)
+
+    def test_ir_initial_base_wire_is_a_role_expression_not_a_numeric_literal(self):
+        from wqb.compact_tree import instructions_for
+        initial=dict(brief=dict(scout_fork_limit=2),identity=dict(config={}))
+        feedback=dict(brief=dict(scout_fork_limit=2),identity=dict(config=dict(
+            retrieval_review_owner=dict(mode='incremental_scout'))))
+        root_prompt=instructions_for(initial)
+        feedback_prompt=instructions_for(feedback)
+        self.assertIn('IR base must use ["role",name]',root_prompt)
+        self.assertIn('not a constant',root_prompt)
+        self.assertIn('baseline="null"',root_prompt)
+        self.assertIn('IR base=null',feedback_prompt)
+        self.assertNotIn('base numeric',root_prompt+feedback_prompt)
+        self.assertNotIn('IR base=null',root_prompt)
+        self.assertNotIn('IR base must use ["role",name]',feedback_prompt)
