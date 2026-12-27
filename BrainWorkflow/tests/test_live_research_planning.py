@@ -421,7 +421,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -525,7 +525,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
             request=console_start.register_start(scoped,form,job.job_id)
             jobs.append((scoped,form,job,request))
             return job
-        with (patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
+        from wqb import research_tool_service
+        original_broker_write=research_tool_service._write
+        def write_with_failure(path,row):
+            if (broker_failure and path.name=='progress.json' and row.get('stage')=='planning'
+                    and row.get('operation')=='skill'):
+                raise PermissionError('fictional persistent progress lock')
+            return original_broker_write(path,row)
+        with (patch.object(research_tool_service,'_write',side_effect=write_with_failure),
+              patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
               patch('wqb.client.WQBClient',return_value=client),
               patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
               patch.object(codex_ai_worker,'scoped_research_mcp',side_effect=partial(
@@ -542,14 +550,21 @@ class LiveResearchPlanningTests(unittest.TestCase):
             result=console_start.execute_start(scoped,form,request['request_id'])
             if expect_preparation_block:
                 self.assertFalse(result['passed'],result)
-                self.assertEqual(len(models),0 if tool_scope_failure else 1)
+                self.assertEqual(len(models),0 if tool_scope_failure or broker_failure else 1)
                 launcher.assert_not_called()
-                if tool_scope_failure:
+                if tool_scope_failure or broker_failure:
                     from wqb.model_preflight import verified_preflight
                     receipt,=scoped.runs_root.rglob('planning_token_usage.json')
                     proof=verified_preflight(receipt.with_name('input.json'))
                     self.assertIsNotNone(proof)
-                    self.assertEqual(proof['reason'],'codex_tool_isolation_failed')
+                    self.assertEqual(proof['reason'],'local_tool_broker_failed' if broker_failure else 'codex_tool_isolation_failed')
+                    if broker_failure:
+                        from wqb.research_task_report import _checkpoint_model_costs
+                        costs=_checkpoint_model_costs([receipt.with_name('input.json')],[receipt])
+                        self.assertEqual(costs['confirmed_no_dispatch'],1)
+                        self.assertEqual(costs['missing_or_unbound_checkpoint_receipts'],0)
+                        self.assertEqual(costs['measured_attempts'],0)
+                        self.assertEqual(costs['no_dispatch_reasons'],{'local_tool_broker_failed':1})
                 return
             self.assertTrue(result['passed'],result)
             Path(job.stdout_path).write_text(json.dumps(result),encoding='utf8')
@@ -647,6 +662,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_unverified_tool_scope_never_dispatches_a_model(self):
         self._incremental_console_prepare(launch=True,tool_scope_failure=True,expect_preparation_block=True)
+
+    def test_persistent_broker_progress_failure_is_confirmed_pre_model_no_dispatch(self):
+        self._incremental_console_prepare(launch=True,broker_failure=True,expect_preparation_block=True)
+
 
     def test_zero_remaining_lookup_disables_only_per_process_brain_server(self):
         self._incremental_console_prepare(launch=True,lookup_budget=3)

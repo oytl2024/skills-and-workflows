@@ -102,7 +102,7 @@ def stdin_stream():
 def serve(directory: Path, stream=None, emit=None) -> int:
     """Input: fixed task Path/optional binary stream and emitter. Output: exit code; JSON-RPC only, no authority expansion."""
     from wqb.retrieval_research_planning import authenticated_design_task, emit_query_result
-    from wqb.research_tool_service import request_tool
+    from wqb.research_tool_service import request_tool, BrokerProgressError, BrokerTransportError
     stream = stdin_stream() if stream is None else stream
     emit = emit_query_result if emit is None else emit
     initialized = False
@@ -147,6 +147,9 @@ def serve(directory: Path, stream=None, emit=None) -> int:
                         operation, arguments = ('skill' if name == 'read_research_skill' else name), args
                     value = request_tool(directory, operation, arguments, origin='mcp')
                     result = dict(content=[dict(type='text', text=json.dumps(value, ensure_ascii=False,separators=(',',':')))], isError=False)
+                except (BrokerProgressError, BrokerTransportError) as error:
+                    result = dict(content=[dict(type='text', text=str(error)[:900] +
+                        '; do not replay this unconfirmed tool call')], isError=True)
                 except (OSError, ValueError, TypeError, KeyError, InterruptedError) as error:
                     result = dict(content=[dict(type='text', text=str(error)[:1000])], isError=True)
             else:

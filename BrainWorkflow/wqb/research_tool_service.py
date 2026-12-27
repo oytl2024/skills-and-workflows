@@ -33,6 +33,29 @@ OPERATIONS = OPERATIONS | set(RESOURCE_TOOLS) | {'skill'}
 ORIGINS = {'unspecified', 'mcp', 'cli', 'worker_preload', 'worker_final_validation'}
 
 
+class BrokerProgressError(RuntimeError):
+    """The owner cannot durably publish resource accounting; never replay a query."""
+
+
+class BrokerTransportError(RuntimeError):
+    """A tool reply was not confirmed; do not silently treat it as missing optional data."""
+
+
+def _publish_progress(path, row):
+    # Windows can briefly deny atomic replacement while the UI reads progress.
+    # Retry only this local write, not the authenticated resource query.
+    for attempt in range(3):
+        try:
+            _write(path, row)
+            return
+        except PermissionError:
+            if attempt < 2:
+                time.sleep(.025 * (attempt + 1))
+        except OSError:
+            break
+    raise BrokerProgressError('local research tool progress publication failed')
+
+
 def record_tool_diagnostic(directory: Path, operation: str, arguments: dict,
                            response: dict, counters: dict, elapsed: float) -> None:
     """Input: task Path, request/result dicts and elapsed seconds. Output: bounded diagnostic JSON, never raw arguments."""
@@ -256,7 +279,7 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
                     progress = dict(input_sha256=token, stage='validating' if operation in ('validate', 'compile') else 'retrieving',
                         operation=operation if operation in OPERATIONS else '',
                         activity_at=datetime.now(timezone.utc).isoformat(), **budget.snapshot(), **telemetry())
-                    _write(_safe(directory, PROGRESS_PATH), progress)
+                    _publish_progress(_safe(directory, PROGRESS_PATH), progress)
                     def evaluate(op,args):
                         model_field_view=(live_reader is not None and budget.scout_preview_only
                                           and origin=='mcp' and op=='get_datafields')
@@ -284,9 +307,14 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
                         operation=(request['operation'] if isinstance(request.get('operation'), str)
                                    and request['operation'] in OPERATIONS else ''),
                         activity_at=datetime.now(timezone.utc).isoformat(), **budget.snapshot(), **telemetry())
-                    _write(_safe(directory, PROGRESS_PATH), progress)
+                    _publish_progress(_safe(directory, PROGRESS_PATH), progress)
+                except (OSError, ValueError, BrokerProgressError):
+                    response = dict(error='BrokerProgressError',
+                                    message='local research tool progress publication failed')
+                try:
                     connection.send_bytes(_bytes(response))
                 except (OSError, EOFError, ValueError):
+                    # The read has already been charged. Never evaluate it again here.
                     pass
         listener.close()
 
@@ -327,11 +355,16 @@ def request_tool(directory: Path, operation: str, arguments: dict, *, origin: st
     request = _bytes(dict(input_sha256=task['input_sha256'], operation=operation, arguments=arguments, origin=origin))
     if len(request) > MAX_ARGUMENT_BYTES + 4096:
         raise ValueError('local tool envelope exceeds byte bound')
-    with Client(address, family=descriptor['family'], authkey=bytes.fromhex(descriptor['authkey'])) as connection:
-        connection.send_bytes(request)
-        if not connection.poll(CLIENT_WAIT_SECONDS):
-            raise TimeoutError('local research tool response timed out')
-        response = json.loads(connection.recv_bytes(MAX_RESPONSE_BYTES + 4096))
+    try:
+        with Client(address, family=descriptor['family'], authkey=bytes.fromhex(descriptor['authkey'])) as connection:
+            connection.send_bytes(request)
+            if not connection.poll(CLIENT_WAIT_SECONDS):
+                raise TimeoutError('local research tool response timed out')
+            response = json.loads(connection.recv_bytes(MAX_RESPONSE_BYTES + 4096))
+    except (OSError, EOFError, ValueError) as error:
+        raise BrokerTransportError('local research tool reply unconfirmed: '+type(error).__name__) from error
+    if response.get('error') == 'BrokerProgressError':
+        raise BrokerProgressError(response['message'])
     if 'error' in response:
         raise ValueError(response['message'])
     return response['result']

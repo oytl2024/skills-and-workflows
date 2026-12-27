@@ -421,11 +421,17 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             from wqb.compact_tree import planning_context
             from wqb.retrieval_research_planning import query_design_task
             from wqb.model_preflight import ParentResourcePreflight, record_preflight
+            from wqb.research_tool_service import BrokerProgressError, BrokerTransportError
             try:
                 compact_data, compact_fields = planning_context(
                     retrieval_task, lambda op, args: query_design_task(run, op, args, origin='worker_preload'))
             except ParentResourcePreflight as error:
                 record_preflight(source, output_path, source_bytes, retrieval_task, error)
+                raise
+            except (BrokerProgressError, BrokerTransportError) as error:
+                if retrieval_config.get('scout_fork_limit'):
+                    record_preflight(source, output_path, source_bytes, retrieval_task,
+                                     ParentResourcePreflight('local_tool_broker_failed', str(error)))
                 raise
     for raw_path in paths[:MAX_EVIDENCE_FILES]:
         evidence = _bound_evidence(raw_path, run)

@@ -8,6 +8,58 @@ from wqb.research_tool_service import ToolBudget
 
 
 class ResearchToolServiceTests(unittest.TestCase):
+    def test_transient_progress_write_failure_returns_charged_result_without_replaying_query(self):
+        from unittest.mock import patch
+        import wqb.research_tool_service as service
+        task=dict(status='running',input_sha256='a'*64,
+                  identity=dict(config=dict(independent_tasks_version=1,scout_fork_limit=2),scope={}))
+        writer=service._write
+        failures=[]
+        def fail_once(path,row):
+            if path.name=='progress.json' and row.get('stage')=='planning' and not failures:
+                failures.append(True)
+                raise PermissionError('simulated locked progress file')
+            return writer(path,row)
+        with TemporaryDirectory() as d, patch(
+                'wqb.retrieval_research_planning.read_design_task',return_value=task), patch(
+                'wqb.retrieval_research_planning._query_design_task_local',
+                return_value={'text':'bounded method'}) as evaluator, patch.object(service,'_write',side_effect=fail_once):
+            root=Path(d)
+            with service.local_tool_service(root,task) as budget:
+                try:
+                    reply=service.request_tool(root,'skill',{},origin='worker_preload')
+                except EOFError:
+                    self.fail('progress publication failure disconnected the tool client')
+                self.assertEqual(reply['text'],'bounded method')
+                self.assertEqual(budget.queries,1)
+                self.assertEqual(evaluator.call_count,1)
+                self.assertEqual(json.loads((root/service.PROGRESS_PATH).read_text())['queries'],1)
+                self.assertEqual(failures,[True])
+
+    def test_persistent_progress_failure_returns_explicit_fatal_error_without_replaying(self):
+        from unittest.mock import patch
+        import wqb.research_tool_service as service
+        task=dict(status='running',input_sha256='b'*64,
+                  identity=dict(config=dict(independent_tasks_version=1,scout_fork_limit=2),scope={}))
+        writer=service._write
+        def inaccessible(path,row):
+            if path.name=='progress.json' and row.get('stage')=='planning':
+                raise PermissionError('simulated persistent progress lock')
+            return writer(path,row)
+        with TemporaryDirectory() as d, patch(
+                'wqb.retrieval_research_planning.read_design_task',return_value=task), patch(
+                'wqb.retrieval_research_planning._query_design_task_local',
+                return_value={'text':'bounded method'}) as evaluator, patch.object(service,'_write',side_effect=inaccessible):
+            root=Path(d)
+            with service.local_tool_service(root,task) as budget:
+                try:
+                    with self.assertRaisesRegex(RuntimeError,'progress publication failed'):
+                        service.request_tool(root,'skill',{},origin='worker_preload')
+                except EOFError:
+                    self.fail('persistent progress failure was lost as EOFError')
+                self.assertEqual(budget.queries,1)
+                self.assertEqual(evaluator.call_count,1)
+
     def test_diagnostics_are_bounded_and_do_not_copy_raw_arguments(self):
         from wqb.research_tool_service import record_tool_diagnostic, DIAGNOSTICS_PATH
         with TemporaryDirectory() as temporary:

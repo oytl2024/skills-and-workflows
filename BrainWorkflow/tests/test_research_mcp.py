@@ -66,6 +66,24 @@ class ResearchMCPTests(unittest.TestCase):
         self.assertEqual(result['tool_budget']['queries'], 1)
         query.assert_called_once_with(Path('task'), 'validate', dict(selection=[]), origin='mcp')
 
+    def test_broker_failure_returns_explicit_mcp_error_not_broken_pipe(self):
+        from wqb.research_mcp import serve
+        from wqb.research_tool_service import BrokerProgressError
+        task=dict(identity=dict(config=dict(live_mcp_version=1,scout_fork_limit=2)),
+                  brief=dict(scout_fork_limit=2))
+        rows=[dict(jsonrpc='2.0',id=1,method='initialize',params=dict(protocolVersion='2025-06-18')),
+              dict(jsonrpc='2.0',id=2,method='tools/call',params=dict(name='read_research_skill',arguments={}))]
+        replies=[]
+        with patch('wqb.retrieval_research_planning.authenticated_design_task',return_value=task), patch(
+                'wqb.research_tool_service.request_tool',side_effect=BrokerProgressError('progress publication failed')) as query:
+            try:
+                serve(Path('task'),io.BytesIO(('\n'.join(map(json.dumps,rows))+'\n').encode()),replies.append)
+            except BrokerProgressError:
+                self.fail('MCP failed to return the broker error')
+        self.assertTrue(replies[1]['result']['isError'])
+        self.assertIn('progress publication failed',replies[1]['result']['content'][0]['text'])
+        self.assertEqual(query.call_count,1)
+
     def test_task_path_is_not_a_tool_argument(self):
         from wqb.research_mcp import serve
         rows = [dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-06-18')),

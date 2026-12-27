@@ -14,7 +14,7 @@ REASONS = frozenset({'parent_binding_invalid', 'parent_binding_conflict',
     'parent_lookup_filter_limit', 'parent_resource_missing',
     'parent_lookup_budget', 'parent_lookup_failed','required_field_budget','required_field_missing',
     'required_field_type_or_scope','required_field_conflict','required_field_lookup_failed','required_operator_context_missing',
-    'codex_tool_isolation_failed'})
+    'codex_tool_isolation_failed','local_tool_broker_failed'})
 
 
 class ParentResourcePreflight(ValueError):
@@ -56,7 +56,7 @@ def _reason_matches(task,reason):
     if reason not in REASONS:
         return False
     config=task['identity']['config']
-    if reason == 'codex_tool_isolation_failed':
+    if reason in {'codex_tool_isolation_failed','local_tool_broker_failed'}:
         return bool(config.get('scout_fork_limit') and config.get('ai_executor') == 'codex'
                     and (config.get('retrieval_owner') or (config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'))
     if reason.startswith('required_'):
