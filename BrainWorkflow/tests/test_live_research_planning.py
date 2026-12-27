@@ -421,7 +421,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -449,6 +449,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
         answer = dict(summary='One controlled experiment.', designs=[_economic_design()], selection=[], history_selection=[],
             data_characteristics=[], tree=dict(roots=['r'], nodes=[dict(node_id='r', parent_id=None,
                 parent_arm_id=None, design_index=0, targets=dict(baseline=[], treatment=[]), fallback=[], reverse={})]))
+        if root_hint:
+            from wqb.cli import simulation_identity_hash
+            from wqb.generator import build_settings
+            settings=build_settings({**console_start.load_start_config(host.paths),**{k:host.case.scope[k] for k in ('instrument_type','region','delay','universe')}})
+            ledger=host.paths.runs_root/'research_groups/simulation_reservations.json'
+            ledger.parent.mkdir(parents=True,exist_ok=True)
+            ledger.write_text(json.dumps({simulation_identity_hash('rank(signal)',settings):dict(submission_status='sent')}))
         client = Mock()
         def resources(path):
             if path.startswith('/data-fields?'):
@@ -495,6 +502,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(facts['remaining_model_lookups'],0)
                 self.assertIn('mcp_servers.brain_research.enabled=false',argv)
                 self.assertIn('mcp_servers.brain_research.required=false',argv)
+            if root_hint:
+                facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
+                self.assertIn('rank(signal)',facts['avoid_exact_initial_arms'])
+                self.assertIn(['noise','noise1','MATRIX',''],facts['fields'])
+                planned['designs'][0]=_economic_design('noise1','noise')
             if index==1:
                 from tests.test_expression_tools import call,field,literal
                 planned['designs'][0]=_economic_design('other','e')
@@ -672,6 +684,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(len(models),1)
         from wqb.scout_token_budget import inspect_budget
         self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=240,reason=None))
+
+    def test_initial_model_gets_exact_preexisting_root_exclusion_and_can_choose_another_field(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,parent_case='hidden',root_hint=True)
+        self.assertEqual(len(models),1)
 
     def test_normal_start_accepts_exact_field_objects_in_one_model_response(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,

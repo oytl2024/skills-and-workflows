@@ -218,3 +218,87 @@ def workspace_recent_scout_outcomes(root: Path, scope: dict, measurement_period:
         except (OSError,KeyError,ValueError,TypeError,AttributeError,RecursionError):
             continue
     return profile if valid_recent_scout_outcomes(profile) else None
+
+
+INITIAL_DISCOVERY_PAGE = 24
+MAX_INITIAL_ARM_HINTS = 12
+MAX_INITIAL_ARM_HINT_BYTES = 700
+
+
+def initial_root_sample(task, page, limit):
+    """Prefer diverse unconflicted simple roots from one bounded catalog page.
+
+    This is sample ordering and exact-expression no-replay guidance, never
+    field exclusion, a novelty certificate, or permission to submit. All raw
+    returned cards remain in the owning broker; the final identity gate wins.
+    """
+    from wqb.cli import simulation_identity_hash, read_compact_identity_history, compact_identity_exclusions
+    from wqb.generator import build_settings
+    from wqb.live_research_resources import _check_field_scope
+    from wqb.research_group import _read as read_claims
+    from wqb.research_tasks import task_for_root
+    from collections import defaultdict
+    identity=task['identity']
+    scope=identity['scope']
+    rows=page.get('items',[])
+    if not isinstance(rows,list):
+        return [], []
+    if page.get('scope')!=scope:
+        return rows[:limit], []
+    try:
+        owner=task_for_root(Path(identity['config']['retrieval_owner']['runs_root']))
+        if not owner:
+            return rows[:limit], []
+        root=owner[0]
+        ledger=_safe(root/'research_groups/simulation_reservations.json')
+        claims=read_claims(ledger) if ledger.exists() else {}
+        conflict={key for key,value in claims.items() if isinstance(value,dict)
+                  and value.get('submission_status') in ('sent','unknown')}
+        conflict.update(compact_identity_exclusions(read_compact_identity_history(root)))
+        settings=build_settings({**identity['config'],**{key:scope[key] for key in
+            ('instrument_type','region','delay','universe')}})
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
+        return rows[:limit], []
+    def excluded(expression):
+        return simulation_identity_hash(expression,settings) in conflict
+    hints=[]
+    def note(expression):
+        if (expression not in hints and len(hints)<MAX_INITIAL_ARM_HINTS
+                and len(json.dumps([*hints,expression],ensure_ascii=False).encode('utf-8'))<=MAX_INITIAL_ARM_HINT_BYTES):
+            hints.append(expression)
+    recent=task.get('brief',{}).get('recent_scout_outcomes')
+    if valid_recent_scout_outcomes(recent):
+        for pair in recent['pairs']:
+            for key in ('baseline','child'):
+                if excluded(pair[key]):
+                    note(pair[key])
+    buckets=[defaultdict(list),defaultdict(list)]
+    seen=set()
+    for row in rows[:INITIAL_DISCOVERY_PAGE]:
+        try:
+            dataset=row['dataset']['id']; field=row['id']; kind=row.get('type')
+            if (not isinstance(dataset,str) or not isinstance(field,str)
+                    or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',field)
+                    or (dataset,field) in seen):
+                continue
+            _check_field_scope(row,scope)
+        except (KeyError,TypeError,AttributeError,ValueError):
+            continue
+        seen.add((dataset,field))
+        base=field if kind=='MATRIX' else ('vec_avg('+field+')' if kind=='VECTOR' else None)
+        already=bool(base and excluded(base))
+        if already:note(base)
+        if base and excluded('rank('+base+')'):
+            note('rank('+base+')')
+        # GROUP and unknown remain visible but are not priority scalar seeds.
+        buckets[int(already or base is None)][dataset].append(row)
+    sample=[]
+    for bucket in buckets:
+        # Round-robin dataset categories: a popular catalog page does not
+        # consume every hint. This never changes the underlying catalog.
+        while len(sample)<limit and any(bucket.values()):
+            for group in bucket.values():
+                if group and len(sample)<limit:
+                    sample.append(group.pop(0))
+        if len(sample)>=limit:break
+    return sample,hints

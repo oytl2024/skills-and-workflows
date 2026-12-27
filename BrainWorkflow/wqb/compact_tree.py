@@ -299,7 +299,13 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                                      else 'One optional scoped MCP lookup. Reserve the final call for worker validation.')
         # Two small preloads leave room for new economic factors and final validation.
         available = min(available, 2)
-    field_args = {'limit': 3 if review else FIELD_PAGE}
+    # Same initial WQ call, wider pool and bounded diverse displayed cards.
+    # Keep focused/preregistered and exact measured-parent lookups unchanged.
+    seed_sample = bool('scout_fork_limit' in brief and config.get('retrieval_owner')
+                       and not review and not incremental and not required_pairs and focus is None)
+    if seed_sample:
+        from wqb.historical_exploration import INITIAL_DISCOVERY_PAGE
+    field_args = {'limit': 3 if review else INITIAL_DISCOVERY_PAGE if seed_sample else FIELD_PAGE}
     if focus is not None and all(len(part) <= 240 for part in focus):
         # A focused pair may be absent from the default first page. Ask for the
         # dataset and search term in the same budgeted call; still match exactly.
@@ -359,6 +365,12 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             continue
         if op == 'get_datafields':
             field_scope = page.get('scope')
+            if seed_sample:
+                from wqb.historical_exploration import initial_root_sample
+                sample,hints=initial_root_sample(task,page,FIELD_PAGE)
+                page=dict(page,items=sample)
+                if hints:
+                    data['avoid_exact_initial_arms']=hints
             collect_fields(page,exact_required=(args['dataset_id'],args['search']) if required_pairs else None)
             continue
         elif op == 'get_operators':
@@ -489,5 +501,5 @@ def instructions_for(task: dict) -> str:
         'Repair {} or finite edit/grid/target_metric/target_direction; wrap template ["parent"], optional ["parameter"]; parameter/operator path, grid. '
         'If model_preview_validation_available, one brain_research.query operation=validate arguments_json={"scout_draft": YOUR_COMPLETE_FINAL_OBJECT}. Fix technical diagnostics in final fork; no second preview; MATRIX needs no reduction. Stop only if no defensible hypothesis, not correctable types: action=stop,hypothesis=reason,baseline="null",extension=null,repair_recipe="{}". Zero remaining lookups means no tool calls. '
         + ('Use ["parent"] baseline; code restores measured AST. Explain a distinct mechanism using measured changes; do not repeat a rejected local edit merely swapping field. Distinguish rejected contrast from parent origin. Missing metrics unknown; same-window exploratory, not proof of economic causation. ' if incremental else
-           'Both initial arms must be novel at identical settings. On duplicate or invalid economic extension, redesign the contrast, not cosmetics. ')
+           'Both initial arms must be novel at identical settings. Never use avoid_exact_initial_arms as either arm; their fields remain usable. On duplicate/invalid economic extension, redesign the contrast. ')
         + 'Task facts:\n')
