@@ -16,7 +16,7 @@ import time
 from uuid import uuid4
 
 from wqb.daily_simulation_budget import DAILY_SIMULATION_LIMIT, activate_daily_policy
-from wqb.llm_executor import adapter_names, registered
+from wqb.llm_executor import adapter_names, registered, SCOUT_REASONING_EFFORTS
 from wqb.exploration_eligibility import validate_operational_exploration
 from wqb.lockfile import json_lock_transition_guard
 from wqb.research_group import (_digest, _guard, _read, read_group, discover_group_lane,
@@ -38,7 +38,7 @@ POSITIVE_CONFIG = frozenset({'request_timeout_seconds', 'base_backoff_seconds', 
 ENUM_CONFIG = {'instrument_type': {'EQUITY'}, 'language': {'FASTEXPR'},
     'pasteurization': {'ON', 'OFF'}, 'nan_handling': {'ON', 'OFF'},
     'unit_handling': {'VERIFY'}, 'neutralization': {'NONE', 'MARKET', 'SECTOR', 'INDUSTRY', 'SUBINDUSTRY'},
-    'ai_executor': adapter_names(), 'source_submit_mode': {'multi', 'serial'}}
+    'ai_executor': adapter_names(), 'scout_reasoning_effort': SCOUT_REASONING_EFFORTS, 'source_submit_mode': {'multi', 'serial'}}
 TERMINAL = frozenset({'completed', 'completed_with_warnings', 'aborted'})
 # Retain real handles/fences if termination cannot yet be proved. The lane entry
 # stays alive in quarantine; it never acknowledges Stop by simply exiting.

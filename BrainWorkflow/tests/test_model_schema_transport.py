@@ -41,6 +41,19 @@ def wire_answer(schema, answer):
     return answer
 
 
+def fictional_scout_hypothesis(text):
+    """Test fixture only; real economic claims are supplied by the software LLM."""
+    return dict(omission='Fictional omitted condition.',mechanism=text,
+        state_a='Higher observed condition',state_b='Lower observed condition',
+        expected_return_a_vs_b='higher',alternative='Fictional alternative.',
+        falsifier='Reject if state A has no higher return.')
+
+
+def rendered_fictional_hypothesis(text):
+    from wqb.scout_hypothesis import render_economic_hypothesis
+    return render_economic_hypothesis(fictional_scout_hypothesis(text))
+
+
 def scout_wire_answer(canonical, answer):
     """Fake current provider proposes a local edit derived from fictional test fixtures only."""
     from wqb.compact_tree import scout_wire_schema
@@ -85,7 +98,7 @@ def scout_wire_answer(canonical, answer):
             return target
         edit=dict(path=path,template=json.dumps(template(b),ensure_ascii=False))
         if kind=='variable':edit['new_feature']=json.dumps(feature,ensure_ascii=False)
-        value=dict(action='fork',hypothesis=design['hypothesis'],
+        value=dict(action='fork',hypothesis=fictional_scout_hypothesis(design['hypothesis']),
                    baseline=json.dumps(base,ensure_ascii=False),extension=edit,repair_recipe=design['repair_recipe'])
     return wire_answer(scout_wire_schema(canonical),value)
 

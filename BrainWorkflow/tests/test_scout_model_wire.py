@@ -6,14 +6,14 @@ from wqb.compact_tree import scout_wire_schema, normalize_scout_wire
 from wqb.retrieval_research_planning import design_schema
 from wqb.full_semantic_model_worker import strict_worker_schema
 from wqb.semantic_compilation import _check_schema
-from tests.test_model_schema_transport import assert_closed_provider_objects, wire_answer
+from tests.test_model_schema_transport import assert_closed_provider_objects, wire_answer, fictional_scout_hypothesis
 
 
 class ScoutWireTests(unittest.TestCase):
     def setUp(self):
         self.canonical = design_schema(expression_tool=True)
         self.schema = scout_wire_schema(self.canonical)
-        self.fork = dict(action='fork',hypothesis='Hypothesis and falsifier.',
+        self.fork = dict(action='fork',hypothesis=fictional_scout_hypothesis('Hypothesis and falsifier.'),
             baseline=['rank',['$','d','f']], extension=dict(path=[],template=json.dumps(['add',['local'],['new']]),new_feature=json.dumps(['$','n','news'])),
             repair_recipe={})
 
@@ -22,7 +22,7 @@ class ScoutWireTests(unittest.TestCase):
         assert_closed_provider_objects(strict)
         self.assertLess(len(json.dumps(strict).encode()),len(json.dumps(strict_worker_schema(self.canonical)).encode())*.5)
         self.assertEqual(set(strict['properties']),{'action','hypothesis','baseline','extension','repair_recipe'})
-        self.assertLess(len(json.dumps(strict).encode()),1000)
+        self.assertLess(len(json.dumps(strict).encode()),1600)
 
     def test_retrieved_contract_matches_the_actual_provider_schema(self):
         from wqb.retrieval_research_planning import _task_contract
@@ -43,7 +43,8 @@ class ScoutWireTests(unittest.TestCase):
         self.assertEqual(result['designs'][0]['baseline']['args'][0],dict(kind='field',dataset_id='d',field_id='f'))
         self.assertEqual(result['selection'],[])
         self.assertEqual(result['history_selection'],[])
-        self.assertEqual(result['summary'],self.fork['hypothesis'])
+        from wqb.scout_hypothesis import render_economic_hypothesis
+        self.assertEqual(result['summary'],render_economic_hypothesis(self.fork['hypothesis']))
         self.assertEqual(result['data_characteristics'],[])
         for unexpected in ('tree','designs','selection','history_selection','design_version','summary','data_characteristics'):
             with self.subTest(unexpected=unexpected),self.assertRaises(ValueError):

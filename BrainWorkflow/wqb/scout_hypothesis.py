@@ -279,6 +279,33 @@ class ScoutEconomicExtensionRejected(ValueError):
     """Structurally valid expressions do not implement a distinct economic extension."""
 
 
+def economic_hypothesis_schema():
+    """A small scientific prediction, not an operator/category label."""
+    keys=('omission','mechanism','state_a','state_b','expected_return_a_vs_b','alternative','falsifier')
+    fields={k:dict(type='string') for k in keys}
+    fields['expected_return_a_vs_b']['enum']=['higher','lower']
+    return dict(type='object',properties=fields,required=list(keys),additionalProperties=False)
+
+
+def render_economic_hypothesis(value):
+    """Keep model-originated evidence and conditional direction, not proof of economics."""
+    from wqb.semantic_compilation import _check_schema
+    _check_schema(economic_hypothesis_schema(),value)
+    claims={key:part.strip() for key,part in value.items()}
+    if any(not part or len(part.encode('utf-8'))>600 for part in claims.values()):
+        raise ScoutEconomicExtensionRejected('economic hypothesis requires compact nonempty mechanism, states, alternative and falsifier')
+    if ' '.join(claims['state_a'].split()).casefold()==' '.join(claims['state_b'].split()).casefold():
+        raise ScoutEconomicExtensionRejected('economic prediction requires two distinct observable states')
+    if sum(len(part.encode('utf-8')) for part in claims.values())>2000:
+        raise ValueError('economic hypothesis exceeds compact text bound')
+    # Put the falsifiable contrast first: bounded feedback prefixes should
+    # retain the two observable states and relative return direction.
+    return (f"A vs B expected return: {claims['expected_return_a_vs_b']}. "
+            f"A: {claims['state_a']}. B: {claims['state_b']}. "
+            f"Mechanism: {claims['mechanism']}. Omission: {claims['omission']}. "
+            f"Alternative: {claims['alternative']}. Falsifier: {claims['falsifier']}.")
+
+
 def require_economic_extension(base, child):
     """Return structural evidence of a new variable, decision rule or interaction."""
     try:
@@ -411,6 +438,49 @@ def construct_economic_extension(base, path, template, feature=None):
     elif actual_kind=='new_economic_decision_logic' and not uses['local']:
         raise ScoutEconomicExtensionRejected('decision extension must retain its prior local signal')
     return result
+
+
+def repeats_rejected_single_variable_edit(base, rejected, proposed):
+    """Detect an identical local economic edit with only the novel field swapped.
+
+    Deliberately narrow: one added exact variable in each arm, same parent;
+    normalize direct arithmetic aliases and cosmetic ranking of that variable.
+    Do not globally prohibit an operator, multiple new variables, a dynamic gate,
+    or a genuinely different relation/transformation. No economic truth claim.
+    """
+    old=exact_fields(base)
+    first,second=(exact_fields(node)-old for node in (rejected,proposed))
+    if len(first)!=1 or len(second)!=1:
+        return False
+    if any(require_economic_extension(base,node)!='new_economic_variable'
+           for node in (rejected,proposed)):
+        return False
+
+    aliases={'+':'add','add':'add','-':'subtract','subtract':'subtract',
+             '*':'multiply','multiply':'multiply','/':'divide','divide':'divide'}
+    def shape(node,novel):
+        kind=node['kind']
+        if kind=='field' and (node['dataset_id'],node['field_id']) in novel:
+            return {'kind':'novel_feature'}
+        if (kind=='call' and node['operator'] in ('rank','zscore','normalize')
+                and node['args'] and exact_fields(node)==novel
+                and all(part.get('kind')=='literal' for part in
+                        list(node['args'][1:])+list(node['kwargs'].values()))):
+            return shape(node['args'][0],novel)
+        op=node.get('operator')
+        if op in aliases and (kind=='binary' or kind=='call' and len(node['args'])==2 and not node['kwargs']):
+            inputs=(node['left'],node['right']) if kind=='binary' else node['args']
+            shaped=[shape(part,novel) for part in inputs]
+            if aliases[op] in ('add','multiply'):
+                shaped.sort(key=expression_digest)
+            return dict(kind='arithmetic',operator=aliases[op],args=shaped)
+        result=deepcopy(node)
+        for keys,part in children(node):
+            slot=result
+            for key in keys[:-1]:slot=slot[key]
+            slot[keys[-1]]=shape(part,novel)
+        return result
+    return same(shape(rejected,first),shape(proposed,second))
 
 
 def require_pair_extension(experiment):

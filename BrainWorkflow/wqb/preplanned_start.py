@@ -618,6 +618,9 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
             from wqb.scout_token_budget import token_limit
             planning_budget = token_limit(config, policy['parallel_workflows'])
             identity['planning_token_budget'] = planning_budget
+            if 'scout_reasoning_effort' in config:
+                from wqb.llm_executor import scout_reasoning_effort
+                identity['scout_reasoning_effort']=scout_reasoning_effort(config)
             if 'ai_executor' in config:
                 from wqb.llm_executor import require_adapter
                 identity['ai_executor']=require_adapter(config).name

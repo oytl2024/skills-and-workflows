@@ -341,6 +341,9 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False):
     bound=claim['limits']['planning_seconds'] + (claim['limits']['execution_seconds'] if sealed else 0)
     if not 0<=elapsed<bound:
         raise TimeoutError('incremental Scout round deadline')
+    from wqb.llm_executor import scout_reasoning_effort
+    if identity is not None and scout_reasoning_effort(identity['config']) != scout_reasoning_effort(config):
+        raise ValueError('incremental Scout reasoning effort differs from the frozen Start')
     if identity is not None and (identity['scope'] != claim['scope'] or identity['objective']['scout_review'] != claim['feedback']
             or identity['config']['measurement_period'] != claim['period']
             or identity['config'].get('scout_fork_limit') != group['scout_fork_limit']
@@ -358,6 +361,41 @@ def require_structural_extension(node):
     return require_pair_extension(node['pair_receipt']['experiment'])
 
 
+def require_feedback_progress(run, index, node, history):
+    """Block a repeat of a measured rejected edit, not a globally banned operator.
+
+    Read the prior sealed pair already authenticated by _history. Do not change
+    historic feedback claims/records or classify a rejected treatment as a parent.
+    """
+    comparison=history['comparison']
+    if comparison['outcome']!='rejected':
+        return
+    parent_id=history['parent']['row']['expression_hash']
+    if comparison['baseline']['expression_hash']!=parent_id:
+        return
+    if index==2:
+        attachment,_=_load(run)
+        previous,=attachment['tree']['nodes']
+    else:
+        from wqb.scout_execution import _node
+        directory=_directory(run,index-1)
+        previous=_node(run,_read(_safe(directory,'package.json')),
+                       _read(_safe(directory,'claim.json')),directory=directory)
+    if (previous['expected']['baseline']['simulation_identity']!=parent_id
+            or previous['expected']['treatment']['simulation_identity']!=comparison['measured_child']['expression_hash']
+            or node['expected']['baseline']['simulation_identity']!=parent_id):
+        raise ValueError('Scout prior rejected comparison identity does not match the sealed plan')
+    from wqb.scout_hypothesis import (same,repeats_rejected_single_variable_edit,
+                                      ScoutEconomicExtensionRejected)
+    def features(value):
+        return {arm['arm_id']:arm['feature'] for arm in value['pair_receipt']['experiment']['arms']}
+    prev=features(previous);now=features(node)
+    if same(prev['baseline'],now['baseline']) and repeats_rejected_single_variable_edit(
+            now['baseline'],prev['treatment'],now['treatment']):
+        raise ScoutEconomicExtensionRejected(
+            'Scout repeats the measured rejected edit on the retained parent; change the economic relation, not just the new field')
+
+
 def validate_parent_plan(task, tree, resources):
     """Allow exactly the verified baseline to appear in an otherwise novel draft."""
     identity=task['identity'];owner=identity['config']['retrieval_review_owner']
@@ -368,6 +406,9 @@ def validate_parent_plan(task, tree, resources):
     node,=validated['tree']['nodes']
     _parent_matches(node,history['parent'])
     require_structural_extension(node)
+    if history['comparison']['outcome']=='rejected':
+        directory=Path(identity['task_directory'])
+        require_feedback_progress(directory.parent.parent,_read(_safe(directory,'claim.json'))['round'],node,history)
     child=node['expected']['treatment']['simulation_identity']
     if child in {r['expression_hash'] for r in history['rows']}:
         raise ValueError('incremental Scout treatment already measured')
@@ -381,6 +422,7 @@ def _execute(run,directory,claim,owner,package,config,history):
     node=_node(run,package,claim,directory=directory)
     _parent_matches(node,history['parent'])
     require_structural_extension(node)
+    require_feedback_progress(run,claim['round'],node,history)
     arm=node['expected']['treatment'];payload=simulation_payload(arm['settings'],arm['expression'])
     prior=os.environ.get(DEADLINE_ENV)
     if os.environ.get(CONTROL_ENV)!=str(run) or not prior:

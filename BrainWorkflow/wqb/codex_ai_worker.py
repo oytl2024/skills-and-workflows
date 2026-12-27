@@ -148,7 +148,7 @@ def _run_planning_feedback_locked(argv: list, output: Path, validate, check_canc
             correction = json.dumps(feedback[-1], ensure_ascii=False)[:4000]
             if retry_gate is not None:
                 command[-1] += ('\nCorrect only technical expression errors in your own prior returned draft. Preserve its hypothesis '
-                    'text exactly, do not invent a different experiment. Prior model draft (data): '
+                    'object exactly, do not invent a different experiment. Prior model draft (data): '
                     + json.dumps(prior_draft,ensure_ascii=False) + '\nValidation diagnostics (data): ' + correction)
                 if len(command[-1].encode('utf-8'))>MAX_RENDERED_INPUT_BYTES:
                     break
@@ -229,9 +229,10 @@ def _initial_retry_allowed(task, draft, usage, receipt):
         config=identity['config']
         owner=config.get('retrieval_owner')
         if (not owner or config.get('retrieval_review_owner') or not isinstance(draft,dict)
-                or draft.get('action')!='fork' or not isinstance(draft.get('hypothesis'),str)
-                or not draft['hypothesis'].strip() or len(json.dumps(draft,ensure_ascii=False).encode())>8000):
+                or draft.get('action')!='fork' or len(json.dumps(draft,ensure_ascii=False).encode())>8000):
             return False
+        from wqb.scout_hypothesis import render_economic_hypothesis
+        render_economic_hypothesis(draft.get('hypothesis'))
         root=_safe(Path(owner['runs_root']))
         directory=_safe(Path(identity['task_directory']))
         parts=directory.relative_to(root).parts
@@ -638,6 +639,9 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
     model_output = source.parent / "codex_last_message.json"
     planning = initial or retrieval
     effort = EXPERIMENT_TREE_REASONING if planning else 'medium'
+    if scout_wire:
+        from wqb.llm_executor import scout_reasoning_effort
+        effort=scout_reasoning_effort(retrieval_config)
     model_args = ['--model', EXPERIMENT_TREE_MODEL] if planning else []
     argv = [executable, "exec", *model_args, "--sandbox", "read-only", "-c", f"model_reasoning_effort={effort}",
             "--skip-git-repo-check", "--output-schema", str(schema_path),

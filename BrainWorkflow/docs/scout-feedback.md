@@ -135,8 +135,15 @@ cannot become a live research adapter.
 Scout models author their own hypothesis and one typed economic edit. The
 closed provider contract has five keys: `action`, `hypothesis`, `baseline`,
 `extension`, `repair_recipe`. For continuation the baseline can reference
-the exact measured parent. The extension gives one local child-index path, an AST template, and an
-optional new_feature. The compiler derives the economic category from the
+the exact measured parent. A fork hypothesis is a closed economic prediction:
+state the omitted mechanism (respond to measured feedback when available),
+economic channel, two distinct observable states, whether expected return in
+A is higher or lower than B, competing explanation and falsifier. The model's
+own claims are rendered into the canonical hypothesis, with the predicted
+contrast first so bounded future feedback keeps the most important content.
+A claim about better Sharpe alone is not this prediction, and the structured
+text does not prove economic correctness. The extension gives one local
+child-index path, an AST template, and an optional new_feature. The compiler derives the economic category from the
 constructed AST; the model need not label variable/decision/interaction. For
 a variable extension, the model must provide a separate exact scoped
 `new_feature`; the template must use both `["local"]` and `["new"]`.
@@ -147,8 +154,15 @@ the treatment deterministically from these chosen inputs, then independently
 checks field-set expansion or new decision/interaction logic, prior operands,
 and ordinary scoped compiler rules. No freely authored second formula is
 accepted. Obvious cancellation or self-signal rescaling does not establish a
-new economic variable. This is structural evidence, not economic or causal
-proof. For a stop, baseline is the JSON null string, extension is null, and
+new economic variable. When a measured single-variable edit is rejected and
+the exact same measured parent is retained, its same local economic form cannot
+be repeated merely by swapping the new field (including direct arithmetic
+aliases or cosmetic rank/normalization on the new field). This narrow gate
+uses the previous verified pair and applies before sealing and execution;
+it does not ban multiplication globally or reject different data-dependent
+gates, interactions or genuinely different transformations. It never changes
+historical measurements. These are structural and prediction-completeness
+checks, not economic or causal proof. For a stop, baseline is the JSON null string, extension is null, and
 Repair is empty.
 
 Only necessary current-fork cards/feedback are presented; the model can preview
@@ -172,6 +186,11 @@ same task cache. Worker preloads and compiler receipts retain the original
 payload; presentation does not change the platform request, field authority or
 resource binding. Explicit contradictory per-row scope is rejected on binding;
 missing per-row scope is not fabricated.
+
+The normal saved configuration may set `scout_reasoning_effort` to `low` or
+`medium` (default low). The choice is frozen in Start, verified by the initial
+and feedback model owner and recorded with the token receipt. No automatic
+increase or exemption from the planning-admission budget is permitted.
 
 An initial model may make one additional *technical-only* correction of its
 own returned invalid draft when its complete measured receipt, original

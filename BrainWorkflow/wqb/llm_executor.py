@@ -11,6 +11,7 @@ import sys
 
 
 PLANNING_TOKEN_FIELDS = ('input_tokens', 'cached_input_tokens', 'output_tokens')
+SCOUT_REASONING_EFFORTS = frozenset({'low','medium'})
 EXTERNAL_RESEARCH_INPUTS = frozenset({'planning_contrast','planning_hypothesis',
     'planning_required_fields','planning_field_focus'})
 
@@ -50,3 +51,10 @@ def require_adapter(config):
 def assert_autonomous_research(config):
     if EXTERNAL_RESEARCH_INPUTS.intersection(config):
         raise ValueError('Autonomous research requires the configured model to originate hypotheses, fields and expressions; external research inputs are not accepted')
+
+def scout_reasoning_effort(config):
+    """A frozen, bounded Scout setting; no implicit increase in reasoning cost."""
+    value=config.get('scout_reasoning_effort','low')
+    if not isinstance(value,str) or value not in SCOUT_REASONING_EFFORTS:
+        raise ValueError('scout_reasoning_effort must be low or medium')
+    return value

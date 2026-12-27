@@ -28,7 +28,7 @@ LIVE_RESPONSES_PATH = 'runtime/retrieval_research_planning/resources.json'
 CONTRACT_SECTIONS = ('overview', 'composition_contract', 'tool_contracts', 'output_schema')
 LOCK_SECONDS = 5.0
 LOCK_POLL_SECONDS = 0.05
-CONFIG_KEYS = ('ai_executor', 'planning_field_focus', 'planning_required_fields', 'planning_hypothesis', 'planning_contrast', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
+CONFIG_KEYS = ('ai_executor', 'scout_reasoning_effort', 'planning_field_focus', 'planning_required_fields', 'planning_hypothesis', 'planning_contrast', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'language',
     'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',
@@ -153,6 +153,10 @@ def authenticated_design_task(directory: Path) -> dict:
         from wqb.console_start import read_start_request, PREPARING_STATUSES, _source_intent
         runs = Path(owner['runs_root'])
         request = read_start_request(runs)
+        if 'scout_fork_limit' in identity['config']:
+            from wqb.llm_executor import scout_reasoning_effort
+            if scout_reasoning_effort(identity['config']) != scout_reasoning_effort(request.get('preplanned_config',{})):
+                raise ValueError('Scout reasoning effort differs from the frozen Start')
         if (request.get('request_id') != owner['request_id']
                 or request.get('status') not in PREPARING_STATUSES
                 or request.get('source_intent') != _source_intent(runs)):

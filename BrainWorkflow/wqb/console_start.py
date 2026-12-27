@@ -28,7 +28,7 @@ MAINTENANCE_INCENTIVES = {'knowledge_refresh', 'theme', 'competition'}
 PREPARING_STATUSES = {"preparing", "validating"}
 START_CONFIG_FIELDS = (
     'instrument_type', 'region', 'universe', 'delay', 'language', 'neutralization', 'decay',
-    'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor',
+    'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor', 'scout_reasoning_effort',
     'request_timeout_seconds', 'max_retries', 'base_backoff_seconds', 'max_alphas_per_round',
     'max_rounds', 'runtime_max_steps', 'runtime_no_progress_limit', 'max_runtime_seconds',
     'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'planning_token_budget', 'scout_launch', 'pause_after_seal',
@@ -115,6 +115,11 @@ def load_start_config(paths) -> dict:
     modern = version == 1 and retrieval == 1 and clean.get('expression_tool_version') == 1 and live_mode(config)
     if version == 1 and live_mode(config) and not modern:
         raise ValueError('live Scout requires retrieval and expression planning; no alternate tree workflow')
+    if 'scout_reasoning_effort' in clean:
+        from wqb.llm_executor import scout_reasoning_effort
+        if not modern:
+            raise ValueError('scout_reasoning_effort requires incremental live Scout')
+        scout_reasoning_effort(clean)
     if modern:
         if type(clean.get('independent_tasks_version')) is not int or clean['independent_tasks_version'] != 1:
             raise ValueError('incremental Scout requires independent tasks')

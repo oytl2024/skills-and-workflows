@@ -16,7 +16,8 @@ class ConstructiveScoutWireTests(unittest.TestCase):
         edit=dict(path=list(path),template=json.dumps(template))
         if kind=='variable':
             edit['new_feature']=json.dumps(feature)
-        return dict(action='fork',hypothesis='Test a neglected economic mechanism.',
+        from tests.test_model_schema_transport import fictional_scout_hypothesis
+        return dict(action='fork',hypothesis=fictional_scout_hypothesis('Test a neglected economic mechanism.'),
                     baseline=json.dumps(base),extension=edit,repair_recipe='{}')
 
     def resolve(self, wire, **kwargs):
@@ -35,6 +36,26 @@ class ConstructiveScoutWireTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.resolve(dict(action='fork',hypothesis='x',baseline=json.dumps(prior),
                 treatment=json.dumps(['multiply',prior,prior]),repair_recipe='{}'))
+
+    def test_fork_requires_two_observable_states_and_directional_economic_prediction(self):
+        prior=['$','d','a']; feature=['$','d','b']
+        wire=self.wire(prior,'variable',['multiply',['local'],['new']],feature=feature)
+        wire['hypothesis']={'omission':'The baseline ignores a regime change.',
+            'mechanism':'Higher informed-trading intensity changes the return forecast.',
+            'state_a':'High observed intensity','state_b':'Low observed intensity',
+            'expected_return_a_vs_b':'higher','alternative':'Liquidity rather than information.',
+            'falsifier':'No higher return in A under the matching evaluation.'}
+        row=self.resolve(wire)
+        self.assertIn('High observed intensity',row['hypothesis'])
+        self.assertIn('Low observed intensity',row['hypothesis'])
+        self.assertIn('higher',row['hypothesis'])
+        self.assertIn('Liquidity rather than information.',row['hypothesis'])
+        for invalid in ('A generic assertion that Sharpe improves.',
+                        dict(wire['hypothesis'],state_b='High observed intensity'),
+                        dict(wire['hypothesis'],expected_return_a_vs_b='unknown'),
+                        dict(wire['hypothesis'],falsifier='')):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                self.resolve(dict(wire,hypothesis=invalid))
 
     def test_classification_is_derived_from_new_feature_not_model_label(self):
         prior=['$','d','a']; feature=['$','n','b']

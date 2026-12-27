@@ -16,7 +16,7 @@ class ScoutExtensionTests(unittest.TestCase):
                     pair_receipt=dict(experiment=dict(arms=[dict(arm_id='baseline', feature=base,
                         binding=dict(bindings={})), dict(arm_id='treatment', feature=child,
                         binding=dict(bindings={}))])))
-        history = dict(parent=dict(row=parent, fields=[]), rows=[parent])
+        history = dict(parent=dict(row=parent, fields=[]), rows=[parent],comparison={'outcome':'accepted'})
         task = dict(identity=dict(task_directory=str(Path('.')), config=dict(retrieval_review_owner={})))
         with patch('wqb.scout_rounds.verify_round_owner', return_value=history), \
              patch('wqb.scout_rounds.validate_tree', return_value=dict(status='validated', tree=dict(nodes=[node]))):
