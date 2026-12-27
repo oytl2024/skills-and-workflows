@@ -165,7 +165,7 @@ def load_task_report(path):
     path = _safe(Path(path))
     with path.open('rb') as stream:
         header = stream.read(256_000).decode('utf-8', errors='replace')
-    match = re.match(r'<!-- research-task-report:v1 -->\s*# ([A-Za-z0-9_-]{1,128})\s*```json\n(.*?)\n```',header,re.S)
+    match = re.match(r'<!-- research-task-report:v1 -->\s*# ([A-Za-z0-9_-]{1,128})\s*```json\r?\n(.*?)\r?\n```',header,re.S)
     if not match:
         raise ValueError('missing or oversized task report header')
     metadata = json.loads(match.group(2))

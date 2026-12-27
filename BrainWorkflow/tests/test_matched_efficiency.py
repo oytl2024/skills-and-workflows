@@ -197,6 +197,11 @@ class MatchedEfficiencyTests(unittest.TestCase):
             self.assertEqual(observed['task_id'],task_id)
             self.assertNotIn('condition_sha256',observed)
             self.assertFalse(assess_cohort(m,[observed])['matched_synthetic_comparison'])
+            # Real reports are written with CRLF on Windows. The binary
+            # bounded metadata parser must not reject that valid output.
+            file.write_bytes(text.replace('\n','\r\n').encode('utf-8'))
+            self.assertEqual(load_task_report(file),observed)
+
             file.write_text(text.replace('# '+task_id,'# unrelated',1))
             with self.assertRaises(ValueError):
                 load_task_report(file)

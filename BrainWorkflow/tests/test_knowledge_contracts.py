@@ -20,6 +20,29 @@ from wqb.knowledge_contracts import (
 
 
 class KnowledgeContractTests(unittest.TestCase):
+    def test_immutable_archive_staging_does_not_repeat_long_digest_name(self):
+        from wqb.knowledge_contracts import _write_immutable_source
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/('a'*64+'.json.gz')
+            opened=[]
+            original=Path.open
+            def length_limit(path,*args,**kwargs):
+                if args and args[0]=='xb':
+                    opened.append(path)
+                    # Reproduce a path budget that admits the final immutable
+                    # object but not a duplicate digest plus temporary suffix.
+                    if len(str(path))>len(str(target)):
+                        raise FileNotFoundError('simulated Windows long staging path')
+                return original(path,*args,**kwargs)
+            with patch.object(Path,'open',length_limit):
+                _write_immutable_source(target,b'archive payload')
+            self.assertEqual(target.read_bytes(),b'archive payload')
+            self.assertEqual(len(opened),1)
+            self.assertEqual(opened[0].parent,target.parent)
+            self.assertFalse(opened[0].exists())
+            with self.assertRaises(ValueError):
+                _write_immutable_source(target,b'changed')
+
     @unittest.skipUnless(os.name == 'nt', 'Windows namespace aliases')
     def test_resolved_source_namespace_normalization_is_filesystem_only(self):
         """Input: mocked resolved Windows paths. Output: assertions. Normalize filesystem aliases, not device namespaces."""
@@ -669,11 +692,14 @@ class FieldSourceExtractionTests(unittest.TestCase):
                         self.stream.write(content[:10])
                         raise OSError('fixture partial artifact write')
 
+                stages=[]
                 def fail_write(path, *args, **kwargs):
                     """Input: Path/open arguments. Output: stream or injected failing writer."""
                     stream = original_open(path, *args, **kwargs)
-                    if args and args[0] == 'xb' and target in path.name:
-                        return BrokenWrite(stream)
+                    if args and args[0] == 'xb' and path.suffix=='.tmp':
+                        stages.append(path)
+                        if len(stages)==(1 if target=='semantic-subset-' else 2):
+                            return BrokenWrite(stream)
                     return stream
 
                 identities = [dict(dataset_id='fixture', field_id=name, scope=self.scope)

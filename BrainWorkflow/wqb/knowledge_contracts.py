@@ -617,7 +617,9 @@ def _write_immutable_source(path: Path, content: bytes) -> None:
         if not path.is_file() or path.stat().st_size != len(content) or path.read_bytes() != content:
             raise ValueError('existing source extraction artifact differs')
         return
-    staged = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
+    # A content-addressed destination already has a long digest name. Avoid
+    # duplicating it in the staging path (notably Windows archive paths).
+    staged = path.with_name('.' + uuid4().hex + '.tmp')
     try:
         with staged.open('xb') as stream:
             stream.write(content)
