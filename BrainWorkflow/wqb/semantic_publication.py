@@ -25,6 +25,8 @@ if os.name == 'nt':
 else:
     import fcntl
 
+from wqb.atomic_publication import (replace_staged, REPLACE_ATTEMPTS as ATOMIC_REPLACE_MAX_ATTEMPTS,
+                                    REPLACE_DELAY as ATOMIC_REPLACE_RETRY_SECONDS)
 from wqb.knowledge_paths import MACHINE_RESOURCE_FILES, LEGACY_MACHINE_RESOURCE_PATHS
 from wqb.resource_evidence import resource_contract_version
 
@@ -32,8 +34,6 @@ from wqb.resource_evidence import resource_contract_version
 SCHEMA_VERSION = 1
 LOCK_TIMEOUT_SECONDS = 2.0
 LOCK_POLL_SECONDS = 0.02
-ATOMIC_REPLACE_MAX_ATTEMPTS = 10
-ATOMIC_REPLACE_RETRY_SECONDS = 0.02
 RESOURCE_NAMES = ('operator_ledger', 'template_library')
 WIKI_TARGETS = {'wiki/20_data_semantics.md', 'wiki/30_template_and_operator_patterns.md'}
 SENSITIVE_FRAGMENTS = ('.env', 'credential', 'secret', 'token', 'password', 'private', 'key', '.ssh', '.aws', '.git', 'auth', 'session', 'cookie', 'config')
@@ -220,14 +220,7 @@ def _atomic_write(root: Path, relative: str, data: bytes) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = _safe_path(root, relative + '.tmp-' + uuid.uuid4().hex)
     _write_new(temporary, data)
-    for attempt in range(ATOMIC_REPLACE_MAX_ATTEMPTS):
-        try:
-            os.replace(temporary, target)
-            return
-        except PermissionError as error:
-            if getattr(error, 'winerror', None) not in {5, 32, 33} or attempt + 1 == ATOMIC_REPLACE_MAX_ATTEMPTS:
-                raise
-            time.sleep(ATOMIC_REPLACE_RETRY_SECONDS)
+    replace_staged(temporary, target)
 
 
 def _receipt(root: Path, release_id: str, manifest_sha256: str) -> dict:

@@ -773,7 +773,9 @@ class SemanticCompileConsoleTests(unittest.TestCase):
             """Input: temporary/target Paths. Output: None. Reproduce a transient Windows reader sharing violation."""
             attempts.append(target)
             if len(attempts) == 1:
-                raise PermissionError('Windows sharing violation')
+                error=PermissionError('Windows sharing violation')
+                error.winerror=5
+                raise error
             return original(source, target)
         with patch('wqb.console_jobs.os.replace', side_effect=replace):
             final = console_jobs._finalize_process_result(process, 0)

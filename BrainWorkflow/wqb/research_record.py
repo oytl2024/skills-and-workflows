@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from wqb.atomic_publication import replace_staged_path
+
 from wqb.knowledge_contracts import (
     SourceIndexRow,
     render_front_matter,
@@ -132,7 +134,7 @@ def append_research_record_jsonl(
         temporary = path.with_suffix(path.suffix + '.tmp')
         temporary.write_text(previous + ('' if not previous or previous.endswith('\n') else '\n')
                              + json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n', encoding='utf-8')
-        temporary.replace(path)
+        replace_staged_path(temporary, path)
     return path
 
 
@@ -488,7 +490,7 @@ def write_research_record(path: str | Path, record: ResearchRecord) -> Path:
         json.dumps(asdict(record), ensure_ascii=False, indent=2, sort_keys=True),
         encoding="utf-8",
     )
-    temp.replace(target)
+    replace_staged_path(temp, target)
     return target
 
 
@@ -580,7 +582,7 @@ def sync_research_record_to_raw(record: ResearchRecord, raw_root: str | Path, *,
     if not path.exists() or path.read_text(encoding='utf-8') != content:
         temporary = path.with_suffix(path.suffix + '.tmp')
         temporary.write_text(content, encoding='utf-8')
-        temporary.replace(path)
+        replace_staged_path(temporary, path)
     upsert_source_index_rows(
         knowledge_root,
         [

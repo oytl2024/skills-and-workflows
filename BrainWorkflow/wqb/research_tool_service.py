@@ -42,18 +42,10 @@ class BrokerTransportError(RuntimeError):
 
 
 def _publish_progress(path, row):
-    # Windows can briefly deny atomic replacement while the UI reads progress.
-    # Retry only this local write, not the authenticated resource query.
-    for attempt in range(3):
-        try:
-            _write(path, row)
-            return
-        except PermissionError:
-            if attempt < 2:
-                time.sleep(.025 * (attempt + 1))
-        except OSError:
-            break
-    raise BrokerProgressError('local research tool progress publication failed')
+    try:
+        _write(path, row)
+    except OSError as error:
+        raise BrokerProgressError('local research tool progress publication failed') from error
 
 
 def record_tool_diagnostic(directory: Path, operation: str, arguments: dict,

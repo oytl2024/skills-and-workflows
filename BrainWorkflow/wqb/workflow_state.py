@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from wqb.atomic_publication import replace_staged_path
+
 from wqb.workflow_contract import LEGAL_RUN_TRANSITIONS, RUN_STATUSES, STAGE_NAMES, STAGE_STATUSES
 
 
@@ -193,7 +195,7 @@ def _write_state_payload(target: Path, payload: str) -> None:
     """Input: target Path and JSON payload. Output: none. Atomically persist one durable state artifact."""
     temp = target.with_suffix(target.suffix + ".tmp")
     temp.write_text(payload, encoding="utf-8")
-    temp.replace(target)
+    replace_staged_path(temp, target)
 
 
 def load_run_state(path: str | Path) -> WorkflowRunState:

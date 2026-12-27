@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from wqb.atomic_publication import replace_staged
+
 from wqb.lockfile import json_lock_transition_guard
 
 
@@ -165,7 +167,7 @@ def _write_record(path: Path, record: dict) -> None:
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        replace_staged(temporary, path)
     finally:
         if temporary is not None and temporary.exists():
             temporary.unlink()

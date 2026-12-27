@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
+from wqb.atomic_publication import replace_staged
+
 from wqb.lockfile import json_lock_transition_guard
 from wqb.research_tasks import read_task, update_task, TERMINAL, _safe
 
@@ -538,7 +540,7 @@ def publish_report(root: Path, task_id: str, knowledge: Path) -> Path:
             temporary = _safe(directory / ('.' + uuid4().hex + '.tmp'))
             try:
                 temporary.write_text(body, encoding='utf-8')
-                os.replace(temporary, path)
+                replace_staged(temporary, path)
             finally:
                 temporary.unlink(missing_ok=True)
         update_task(root, task_id, report_path=str(path), report_error='',

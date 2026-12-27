@@ -13,17 +13,20 @@ class ResearchToolServiceTests(unittest.TestCase):
         import wqb.research_tool_service as service
         task=dict(status='running',input_sha256='a'*64,
                   identity=dict(config=dict(independent_tasks_version=1,scout_fork_limit=2),scope={}))
-        writer=service._write
+        import os
+        writer=os.replace
         failures=[]
-        def fail_once(path,row):
-            if path.name=='progress.json' and row.get('stage')=='planning' and not failures:
+        def fail_once(source,path):
+            if Path(path).name=='progress.json' and json.loads(Path(source).read_bytes()).get('stage')=='planning' and not failures:
                 failures.append(True)
-                raise PermissionError('simulated locked progress file')
-            return writer(path,row)
+                error=PermissionError('simulated locked progress file')
+                error.winerror=5
+                raise error
+            return writer(source,path)
         with TemporaryDirectory() as d, patch(
                 'wqb.retrieval_research_planning.read_design_task',return_value=task), patch(
                 'wqb.retrieval_research_planning._query_design_task_local',
-                return_value={'text':'bounded method'}) as evaluator, patch.object(service,'_write',side_effect=fail_once):
+                return_value={'text':'bounded method'}) as evaluator, patch('wqb.atomic_publication.os.replace',side_effect=fail_once):
             root=Path(d)
             with service.local_tool_service(root,task) as budget:
                 try:
@@ -41,15 +44,18 @@ class ResearchToolServiceTests(unittest.TestCase):
         import wqb.research_tool_service as service
         task=dict(status='running',input_sha256='b'*64,
                   identity=dict(config=dict(independent_tasks_version=1,scout_fork_limit=2),scope={}))
-        writer=service._write
-        def inaccessible(path,row):
-            if path.name=='progress.json' and row.get('stage')=='planning':
-                raise PermissionError('simulated persistent progress lock')
-            return writer(path,row)
+        import os
+        writer=os.replace
+        def inaccessible(source,path):
+            if Path(path).name=='progress.json' and json.loads(Path(source).read_bytes()).get('stage')=='planning':
+                error=PermissionError('simulated persistent progress lock')
+                error.winerror=5
+                raise error
+            return writer(source,path)
         with TemporaryDirectory() as d, patch(
                 'wqb.retrieval_research_planning.read_design_task',return_value=task), patch(
                 'wqb.retrieval_research_planning._query_design_task_local',
-                return_value={'text':'bounded method'}) as evaluator, patch.object(service,'_write',side_effect=inaccessible):
+                return_value={'text':'bounded method'}) as evaluator, patch('wqb.atomic_publication.os.replace',side_effect=inaccessible):
             root=Path(d)
             with service.local_tool_service(root,task) as budget:
                 try:

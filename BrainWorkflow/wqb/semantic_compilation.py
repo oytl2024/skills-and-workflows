@@ -24,6 +24,8 @@ import re
 import sys
 from uuid import uuid4
 
+from wqb.atomic_publication import replace_staged_path
+
 from wqb.ai_checkpoints import append_ai_checkpoint, load_ai_checkpoints, run_ai_checkpoint
 from wqb.knowledge_contracts import parse_markdown_front_matter
 from wqb.operator_semantics import (OperatorSemanticRecord, operator_semantic_record_from_dict,
@@ -69,7 +71,7 @@ def _write(path: Path, value: dict, *, compact: bool = False) -> None:
     temporary = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
     temporary.write_text(json.dumps(value, sort_keys=True, ensure_ascii=False,
                         indent=None if compact else 2, separators=(',', ':') if compact else None), encoding='utf-8')
-    temporary.replace(path)
+    replace_staged_path(temporary, path)
 
 
 def _read(path: Path) -> dict:

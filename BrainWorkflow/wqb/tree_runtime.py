@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from wqb.atomic_publication import replace_staged_path
+
 from wqb.lockfile import json_lock_transition_guard
 from wqb.measurement_window import recover_cached_window
 from wqb.research_seed_stage import normalize_measured_row
@@ -202,7 +204,7 @@ def _publish(run: Path, tree: dict, rows: list[dict], sources: list[tuple[Path, 
         raise ValueError('published tree measurements changed')
     temporary = target.with_suffix('.jsonl.tmp')
     temporary.write_bytes(data.encode('utf-8'))
-    temporary.replace(target)
+    replace_staged_path(temporary, target)
 
 
 def verify_tree_results(run: Path) -> dict:

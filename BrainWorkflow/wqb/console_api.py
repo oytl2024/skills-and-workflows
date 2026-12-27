@@ -24,6 +24,8 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
+from wqb.atomic_publication import replace_staged
+
 from wqb.lockfile import json_lock_transition_guard
 from wqb.research_group import read_group
 from wqb.strategy_progress import PROGRESS_FILES, load_strategy_progress
@@ -522,7 +524,7 @@ def _publish(root: Path, path: Path, receipt: dict):
             handle.flush()
             os.fsync(handle.fileno())
         _safe(root, path)
-        os.replace(temporary, path)
+        replace_staged(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from wqb.atomic_publication import replace_staged
+
 from wqb.data_ledger import data_ledger_record_from_dict, is_authoritative_data_record
 from wqb.lockfile import json_lock_transition_guard
 from wqb.runtime_control import runtime_authority_is_complete, RuntimePaused
@@ -47,7 +49,7 @@ def _write(path: Path, row: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
     temporary.write_text(json.dumps(row, ensure_ascii=False, indent=2), encoding='utf-8')
-    os.replace(temporary, path)
+    replace_staged(temporary, path)
 
 
 def mission_round_authorized(run: Path) -> bool:

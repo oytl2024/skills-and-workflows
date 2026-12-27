@@ -12,6 +12,7 @@ import time
 from typing import Any, Callable
 from uuid import uuid4
 
+from wqb.atomic_publication import replace_staged
 from wqb.console_progress import probe_data_capture_progress, process_is_alive
 from wqb.console_state import ConsolePaths
 from wqb.knowledge_paths import decision_artifacts_root
@@ -125,14 +126,7 @@ def _write_job(job: ConsoleJob) -> ConsoleJob:
     temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
     try:
         temporary.write_text(json.dumps(console_job_to_dict(job), ensure_ascii=False, indent=2), encoding="utf-8")
-        for attempt in range(JOB_REPLACE_ATTEMPTS):
-            try:
-                os.replace(temporary, path)
-                break
-            except PermissionError:
-                if attempt == JOB_REPLACE_ATTEMPTS-1:
-                    raise
-                time.sleep(JOB_REPLACE_RETRY_SECONDS)
+        replace_staged(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     return job

@@ -13,6 +13,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
+from wqb.atomic_publication import replace_staged_path
+
 from wqb.client import BASE_URL, WQBClient
 from wqb.data_field_capture import capture_platform_data_fields
 from wqb.data_ledger_compile import compile_data_ledger_from_raw
@@ -87,7 +89,7 @@ def _save(path: Path, value: dict) -> None:
         handle.flush()
         import os
         os.fsync(handle.fileno())
-    temporary.replace(path)
+    replace_staged_path(temporary, path)
 
 
 def _load(path: Path) -> dict:

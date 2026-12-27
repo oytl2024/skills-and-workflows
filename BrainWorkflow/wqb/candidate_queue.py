@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from wqb.atomic_publication import replace_staged_path
+
 from wqb.lockfile import (
     exclusive_json_lock,
     json_lock_snapshot_is_stale,
@@ -33,7 +35,7 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     with temp.open("w", encoding="utf-8") as handle:
         for row in rows:
             handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
-    temp.replace(path)
+    replace_staged_path(temp, path)
 
 
 def _read_jsonl(path: Path, repair_trailing: bool = False) -> list[dict[str, Any]]:

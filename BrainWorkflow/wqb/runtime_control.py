@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from wqb.atomic_publication import replace_staged
+
 from wqb.lockfile import json_lock_transition_guard
 
 
@@ -70,7 +72,7 @@ def _write(path: Path, row: dict[str, Any]) -> None:
     temporary = path.with_name(uuid4().hex + ".tmp")
     try:
         temporary.write_text(json.dumps(row, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(temporary, path)
+        replace_staged(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

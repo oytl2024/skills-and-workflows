@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from wqb.atomic_publication import replace_staged_path
+
 
 class RunRecorder:
     def __init__(self, run_dir: str | Path) -> None:
@@ -25,7 +27,7 @@ class RunRecorder:
         temporary = path.with_suffix('.jsonl.tmp')
         temporary.write_text(''.join(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n'
                                      for row in rows), encoding='utf-8', newline='')
-        temporary.replace(path)
+        replace_staged_path(temporary, path)
 
     def read_jsonl(self, filename: str) -> list[dict[str, Any]]:
         """Input: filename. Output: list of records. Read a run JSONL artifact."""

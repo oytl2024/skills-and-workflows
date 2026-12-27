@@ -421,7 +421,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -532,7 +532,21 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     and row.get('operation')=='skill'):
                 raise PermissionError('fictional persistent progress lock')
             return original_broker_write(path,row)
-        with (patch.object(research_tool_service,'_write',side_effect=write_with_failure),
+        import os
+        original_replace=os.replace
+        seal_attempts=[]
+        def replace_with_sharing(source,target):
+            if (seal_sharing and Path(target).name=='task.json' and
+                    Path(target).parent.name=='retrieval_research_planning' and
+                    json.loads(Path(source).read_bytes()).get('status')=='completed'):
+                seal_attempts.append(Path(source))
+                if len(seal_attempts)==1:
+                    error=PermissionError('fictional Windows reader on completed task')
+                    error.winerror=5
+                    raise error
+            return original_replace(source,target)
+        with (patch('wqb.runtime_control.os.replace',side_effect=replace_with_sharing),
+              patch.object(research_tool_service,'_write',side_effect=write_with_failure),
               patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
               patch('wqb.client.WQBClient',return_value=client),
               patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
@@ -567,6 +581,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
                         self.assertEqual(costs['no_dispatch_reasons'],{'local_tool_broker_failed':1})
                 return
             self.assertTrue(result['passed'],result)
+            if seal_sharing:
+                self.assertEqual(len(seal_attempts),2)
+                self.assertEqual(seal_attempts[0],seal_attempts[1])
             Path(job.stdout_path).write_text(json.dumps(result),encoding='utf8')
             completed=finish_job(job,'completed',exit_code=0)
             from wqb.research_task_console import refresh_task
@@ -649,6 +666,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=240,reason=None))
         from wqb.scout_field_contract import verified_preregistered_initials
         self.assertEqual(verified_preregistered_initials(scoped.runs_root),[])
+
+    def test_normal_start_seals_after_transient_windows_task_file_lock_without_model_replay(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,seal_sharing=True,reasoning_effort='medium')
+        self.assertEqual(len(models),1)
+        from wqb.scout_token_budget import inspect_budget
+        self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=240,reason=None))
 
     def test_normal_start_accepts_exact_field_objects_in_one_model_response(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,

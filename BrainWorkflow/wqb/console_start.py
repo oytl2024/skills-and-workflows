@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from wqb.atomic_publication import replace_staged
+
 from wqb.lockfile import json_lock_transition_guard
 from wqb.orchestrator import OrchestratorPaths, WorkflowOrchestrator
 from wqb.runtime_control import read_runtime_control, request_runtime_state
@@ -294,7 +296,7 @@ def _write_request(runs_root: Path, row: dict) -> dict:
     temporary = path.with_name(uuid4().hex + ".tmp")
     try:
         temporary.write_text(json.dumps(row, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(temporary, path)
+        replace_staged(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     return row
@@ -556,7 +558,7 @@ def _blocked_request(paths, row: dict, receipt: dict, error: str) -> dict:
     receipt["receipt_path"] = str(receipt_path)
     temporary = receipt_path.with_suffix(".tmp")
     temporary.write_text(json.dumps(receipt, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(temporary, receipt_path)
+    replace_staged(temporary, receipt_path)
     blocked = {**row, "status": "blocked", "passed": False,
         "issues": receipt["issues"], "error": error, "preflight_receipt_path": str(receipt_path)}
     if 'multiplier_preparation' in row:
