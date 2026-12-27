@@ -215,6 +215,11 @@ def _run_planning_feedback_locked(argv: list, output: Path, validate, check_canc
 
 def _initial_retry_allowed(task, draft, usage, receipt):
     """A returned initial hypothesis gets one budgeted technical correction, never replay unknown work."""
+    # Research conflicts cannot be repaired by a technical correction that
+    # is required to preserve the original hypothesis. Do not pay twice.
+    if any(d.get('code') in ('ScoutDuplicateArm','ScoutEconomicExtensionRejected')
+           for d in receipt.get('diagnostics',[]) if isinstance(d,dict)):
+        return False
     from wqb.console_start import read_start_request
     from wqb.research_tool_service import PROGRESS_PATH
     from wqb.scout_token_budget import inspect_budget

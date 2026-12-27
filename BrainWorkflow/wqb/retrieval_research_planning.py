@@ -345,6 +345,10 @@ def _check_parallel_selection(config: dict, selection: list[tuple[str, str]]) ->
         raise ValueError('parallel retrieval designs selected duplicate data: choose a different complete field set')
 
 
+class ScoutDuplicateArm(ValueError):
+    """An already reserved/measured arm conflicts with novel research, not AST syntax."""
+
+
 def _check_shared_roots(task: dict, tree: dict, *, reusable_baseline=None) -> None:
     """Read-only early feedback for new task roots. Submission still reserves atomically."""
     from wqb.research_tasks import task_for_root
@@ -374,12 +378,12 @@ def _check_shared_roots(task: dict, tree: dict, *, reusable_baseline=None) -> No
                     continue
                 conflicts.append(f'{arm}={status}')
         if conflicts:
-            raise ValueError(f"design {node['pair_ref']} matches shared submissions ({', '.join(conflicts)}) "
+            raise ScoutDuplicateArm(f"design {node['pair_ref']} matches shared submissions ({', '.join(conflicts)}) "
                              "with identical expressions and settings. Revise the root without replay.")
         unresolved = [arm for arm,digest in node['expected_simulation_identities'].items()
                       if digest in possible and not (arm=='baseline' and digest==reusable_baseline)]
         if unresolved:
-            raise ValueError(f"design {node['pair_ref']} possible account duplicate ({', '.join(unresolved)}); "
+            raise ScoutDuplicateArm(f"design {node['pair_ref']} possible account duplicate ({', '.join(unresolved)}); "
                              "additional historical settings unverified. Choose a novel root without replay.")
 
 
@@ -480,7 +484,7 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
         from wqb.scout_rounds import validate_parent_plan
         reusable_baseline = validate_parent_plan(task, tree, tree_resources)
         if (ids - {reusable_baseline}) & run_root_expression_hashes(Path(review['runs_root'])):
-            raise ValueError('incremental Scout treatment already measured or possible account duplicate')
+            raise ScoutDuplicateArm('incremental Scout treatment already measured or possible account duplicate')
     _check_shared_roots(task, tree, reusable_baseline=reusable_baseline)
     # Review-only usage guidance is not an executable gate or technical
     # receipt. Freeze it with new plans without changing prior resource hashes.

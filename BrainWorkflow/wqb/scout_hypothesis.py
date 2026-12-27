@@ -255,6 +255,10 @@ def _inserted_interaction(old,new,known):
     return False
 
 
+class ScoutEconomicExtensionRejected(ValueError):
+    """Structurally valid expressions do not implement a distinct economic extension."""
+
+
 def require_economic_extension(base, child):
     """Return structural evidence of a new variable, decision rule or interaction."""
     try:
@@ -272,7 +276,7 @@ def require_economic_extension(base, child):
                 return 'new_economic_interaction'
     except (AttributeError,KeyError,TypeError,RecursionError) as error:
         raise ValueError('Scout requires valid structural AST nodes before economic extension') from error
-    raise ValueError('Scout structural extension must preserve prior economic operands and add a new exact field, data-dependent decision gate or distinct cross-variable interaction; same-hypothesis function/operator/parameter tuning belongs to Repair')
+    raise ScoutEconomicExtensionRejected('Scout structural extension must preserve prior economic operands and add a new exact field, data-dependent decision gate or distinct cross-variable interaction; same-hypothesis function/operator/parameter tuning belongs to Repair')
 
 
 def require_pair_extension(experiment):

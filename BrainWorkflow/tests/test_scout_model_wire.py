@@ -149,3 +149,7 @@ class ScoutWireTests(unittest.TestCase):
             self.assertIn('Repair',prompt)
             if incremental:
                 self.assertIn('["parent"]',prompt)
+                self.assertNotIn('Both initial arms must be novel',prompt)
+            else:
+                self.assertIn('Both initial arms must be novel',prompt)
+                self.assertIn('redesign the contrast',prompt)

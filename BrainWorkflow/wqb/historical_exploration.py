@@ -124,8 +124,8 @@ def workspace_exploration_profile(root: Path, scope: dict) -> dict | None:
         return None
 
 
-RECENT_SCOUT_INTERPRETATION = ('Recent measured same-scope/window nonqualified Scout pairs; avoid repeating exact '
-    'contrasts, explore a distinct mechanism. Observations are not causal or independent validation.')
+RECENT_SCOUT_INTERPRETATION = ('Recent measured same-scope/window nonqualified Scout pairs; avoid either already measured exact arm '
+    'when proposing a new initial contrast. Explore a distinct mechanism. Observations are not causal or independent validation.')
 MAX_RECENT_PAIRS = 2
 MAX_RECENT_TASKS = 8
 MAX_RECENT_EXPRESSION_BYTES = 256

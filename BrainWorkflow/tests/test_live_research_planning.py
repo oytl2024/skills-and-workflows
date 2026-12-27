@@ -348,7 +348,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -426,6 +426,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
             if field_object_wire:
                 left={'$':'d','field':'signal'}; right={'$':'new','field':'novel'}
                 wire.update(baseline=json.dumps(left),treatment=json.dumps(['multiply',left,right]),repair_recipe='{}')
+            if research_conflict in ('sent','unknown') and not already_called:
+                from wqb.cli import simulation_identity_hash
+                from wqb.generator import build_settings
+                settings=build_settings(read_design_task(directory)['identity']['config'])
+                digest=simulation_identity_hash('rank(signal)',settings)
+                ledger=host.paths.runs_root/'research_groups/simulation_reservations.json'
+                ledger.parent.mkdir(parents=True,exist_ok=True)
+                ledger.write_text(json.dumps({digest:dict(submission_status=research_conflict)}))
+            if research_conflict=='economic':
+                wire['treatment']='rank(rank(signal))'
             if initial_retry and not already_called:
                 wire['baseline']='rank(invented_field)'
             if initial_retry and already_called:
@@ -527,6 +537,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(models[0],models[1])
         from wqb.scout_token_budget import inspect_budget
         self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=480,reason=None))
+
+    def test_research_conflicts_do_not_spend_a_second_model_call_as_technical_repair(self):
+        for conflict in ('sent','unknown','economic'):
+            with self.subTest(conflict=conflict):
+                self._incremental_console_prepare(launch=True,research_conflict=conflict,
+                    token_budget=16000,expect_preparation_block=True)
 
     def test_initial_technical_failure_does_not_bypass_token_budget(self):
         self._incremental_console_prepare(launch=True,initial_retry=True,token_budget=300,expect_preparation_block=True)
