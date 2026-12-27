@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,6 +23,59 @@ MAX_PLANNING_DRAFTS = 3
 EXPERIMENT_TREE_MODEL = 'gpt-6-luna'
 EXPERIMENT_TREE_REASONING = 'low'
 EXPERIMENT_TREE_DRAFTS = 1
+
+
+
+class ScoutToolScopeError(ValueError):
+    """The local CLI configuration was not verified before any model dispatch."""
+    code = 'codex_tool_isolation_failed'
+
+
+def scoped_research_mcp(executable, run, brain_overrides, *, brain_enabled, runner=None):
+    """Read-only CLI metadata, then process-local research-only tool flags.
+
+    Do not read or modify Codex settings, ignore rules, or disable security
+    controls. Never copy server transports/credentials into a model receipt.
+    """
+    from wqb.ai_checkpoints import _model_worker_environment
+    runner = runner or subprocess.run
+    flags = ['--disable', 'plugins', '--disable', 'apps', *brain_overrides]
+
+    def inventory(arguments):
+        try:
+            process = runner([executable, *arguments, 'mcp', 'list', '--json'], cwd=run,
+                env=_model_worker_environment(), capture_output=True, timeout=5,
+                **background_process_options(text=True))
+            if process.returncode != 0 or not isinstance(process.stdout, str) or len(process.stdout.encode()) > 262144:
+                raise ValueError('CLI metadata unavailable')
+            rows = json.loads(process.stdout)
+            if not isinstance(rows, list) or len(rows) > 128:
+                raise ValueError('invalid CLI metadata')
+            seen = {}
+            for row in rows:
+                if (not isinstance(row, dict) or not isinstance(row.get('name'), str)
+                        or not row['name'] or type(row.get('enabled')) is not bool
+                        or row['name'] in seen):
+                    raise ValueError('invalid or duplicate server metadata')
+                seen[row['name']] = (row['enabled'], row.get('required') is True)
+            if 'brain_research' not in seen or seen['brain_research'][0] is not brain_enabled:
+                raise ValueError('BRAIN broker configuration differs from task budget')
+            return seen
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError, RecursionError):
+            raise ScoutToolScopeError('research tool scope could not be verified from local Codex metadata') from None
+
+    before = inventory(flags)
+    unrelated = sorted(name for name, (enabled, _) in before.items() if enabled and name != 'brain_research')
+    for name in unrelated:
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', name) or before[name][1]:
+            raise ScoutToolScopeError('research tool scope contains an unsupported or required external server')
+        # No required=false, transport reconstruction or global config changes.
+        flags.extend(['-c', 'mcp_servers.' + name + '.enabled=false'])
+    after = inventory(flags) if unrelated else before
+    if {name for name, (enabled, _) in after.items() if enabled} != ({'brain_research'} if brain_enabled else set()):
+        raise ScoutToolScopeError('research tool scope still includes unrelated enabled servers')
+    return flags, dict(configured_servers=len(before), disabled_unrelated_servers=len(unrelated),
+                       brain_research_enabled=brain_enabled)
 
 
 def _planning_usage(stdout: str) -> dict[str, int] | None:
@@ -583,6 +637,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
     argv = [executable, "exec", *model_args, "--sandbox", "read-only", "-c", f"model_reasoning_effort={effort}",
             "--skip-git-repo-check", "--output-schema", str(schema_path),
             "--output-last-message", str(model_output), "-C", str(run), prompt]
+    research_tool_scope = None
     if retrieval:
         from wqb.research_mcp import codex_config
         overrides = []
@@ -592,8 +647,18 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
         # not advertise its BRAIN MCP server to the CLI model.
         if scout_wire and json.loads(compact_data).get('remaining_model_lookups')==0:
             settings=dict(settings,enabled=False,required=False)
+        if scout_wire:
+            settings.setdefault('enabled',True)
         for key, value in settings.items():
             overrides.extend(['-c', 'mcp_servers.brain_research.' + key + '=' + json.dumps(value)])
+        if scout_wire:
+            from wqb.model_preflight import record_preflight
+            try:
+                overrides,research_tool_scope=scoped_research_mcp(executable,run,overrides,
+                    brain_enabled=settings['enabled'])
+            except ScoutToolScopeError as error:
+                record_preflight(source, output_path, source_bytes, retrieval_task, error)
+                raise
         argv[2:2] = overrides
     usage_binding = dict(input_sha256=hashlib.sha256(source_bytes).hexdigest(),
                          checkpoint_type=payload['checkpoint_type'],requested_adapter='codex',
@@ -601,6 +666,8 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                          requested_reasoning=effort,
                          initial_prompt_utf8_bytes=len(prompt.encode('utf-8')),
                          output_schema_utf8_bytes=schema_path.stat().st_size)
+    if research_tool_scope is not None:
+        usage_binding['research_tool_scope']=research_tool_scope
     if source.read_bytes() != source_bytes:
         raise ValueError('checkpoint input changed before model dispatch')
     if retrieval:

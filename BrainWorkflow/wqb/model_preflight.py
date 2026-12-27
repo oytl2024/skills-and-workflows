@@ -13,7 +13,8 @@ REASONS = frozenset({'parent_binding_invalid', 'parent_binding_conflict',
     'parent_type_or_scope_changed', 'parent_observation_conflict',
     'parent_lookup_filter_limit', 'parent_resource_missing',
     'parent_lookup_budget', 'parent_lookup_failed','required_field_budget','required_field_missing',
-    'required_field_type_or_scope','required_field_conflict','required_field_lookup_failed','required_operator_context_missing'})
+    'required_field_type_or_scope','required_field_conflict','required_field_lookup_failed','required_operator_context_missing',
+    'codex_tool_isolation_failed'})
 
 
 class ParentResourcePreflight(ValueError):
@@ -42,7 +43,7 @@ def _owner(source):
     task = read_design_task(source.parents[5])
     config=task['identity']['config']
     late=(config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
-    initial=bool(config.get('scout_fork_limit') and config.get('retrieval_owner') and config.get('planning_required_fields'))
+    initial=bool(config.get('scout_fork_limit') and config.get('retrieval_owner'))
     if (not isinstance(payload, dict) or payload.get('checkpoint_type') != 'retrieval_research_plan'
             or payload.get('checkpoint_id') != source.parent.parent.name
             or payload.get('evidence_paths') != [TASK_PATH]
@@ -55,6 +56,9 @@ def _reason_matches(task,reason):
     if reason not in REASONS:
         return False
     config=task['identity']['config']
+    if reason == 'codex_tool_isolation_failed':
+        return bool(config.get('scout_fork_limit') and config.get('ai_executor') == 'codex'
+                    and (config.get('retrieval_owner') or (config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'))
     if reason.startswith('required_'):
         return bool(config.get('planning_required_fields') and not config.get('retrieval_review_owner'))
     return (config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'

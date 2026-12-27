@@ -83,6 +83,9 @@ class FakeCodexBoundary:
         """Input: actual Codex argv/options. Output: CompletedProcess. Emit FAKE model JSON."""
         if argv[0] == 'taskkill':
             return subprocess.CompletedProcess(argv, 0, '', '')
+        if argv[-3:] == ['mcp','list','--json']:
+            from tests.test_codex_research_context import fixture_cli_inventory
+            return fixture_cli_inventory(argv,**kwargs)
         payload, run = self.current
         schema = read_json(Path(argv[argv.index('--output-schema') + 1]))
         prompt = argv[-1]

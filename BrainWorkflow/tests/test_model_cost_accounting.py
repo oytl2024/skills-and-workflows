@@ -126,6 +126,20 @@ class ModelCostTests(unittest.TestCase):
         self.assertEqual(report['ambiguous_duplicate_attempt_directories'],2)
         self.assertEqual(report['measured_attempts'],0)
 
+    def test_report_counts_only_bound_valid_research_tool_scope_receipts(self):
+        valid=dict(configured_servers=3,disabled_unrelated_servers=2,brain_research_enabled=True)
+        for name,scope,bound in [('valid',valid,True),('invalid',dict(valid,disabled_unrelated_servers=4),True),('unbound',valid,False)]:
+            source=self.source(name,'retrieval_research_plan')
+            receipt=dict(schema_version=1,checkpoint_type='retrieval_research_plan',requested_adapter='codex',
+                input_sha256=hashlib.sha256(source.read_bytes()).hexdigest() if bound else 'f'*64,
+                attempts=[dict(attempt=1,status='measured',usage=dict(input_tokens=100,cached_input_tokens=20,output_tokens=10))],
+                research_tool_scope=scope)
+            (source.parent/'planning_token_usage.json').write_text(json.dumps(receipt))
+        evidence=self.report()['model_cost_evidence']
+        self.assertEqual(evidence['observed_research_tool_scope'],dict(receipts_with_scope=1,
+            configured_servers=3,disabled_unrelated_servers=2,brain_enabled_receipts=1))
+        self.assertEqual(evidence['measured_attempts'],2)
+
     def test_http_diagnostic_counts_are_not_complete_http_or_backtest_counts(self):
         from wqb.request_metrics import record_request
         self.assertIsNone(self.report()['http_cost_evidence']['recorded_http_attempts'])

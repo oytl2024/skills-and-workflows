@@ -1,5 +1,6 @@
 """Offline contract: live-tool responses replace the global knowledge inventory."""
 from pathlib import Path
+from functools import partial
 from tempfile import TemporaryDirectory
 import unittest
 import json
@@ -7,6 +8,7 @@ import io
 from unittest.mock import Mock, patch
 
 from tests.test_expression_tools import SCOPE
+from tests.test_codex_research_context import fixture_cli_inventory
 from tests.test_expression_planning import design
 from wqb.account_identity_inventory import advance_inventory
 
@@ -346,7 +348,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -385,6 +387,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
         from wqb import codex_ai_worker
         from wqb.retrieval_research_planning import read_design_task
         from tests.test_model_schema_transport import scout_wire_answer
+        def scoped_inventory(argv, **kwargs):
+            if tool_scope_failure:
+                raise OSError('fictional local CLI metadata unavailable')
+            return fixture_cli_inventory(argv,**kwargs)
         def model_transport(argv,*args):
             if '--output-last-message' not in argv:
                 # Exercise the worker's actual exit contract, including failures.
@@ -402,6 +408,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
             actual_schema=json.loads(Path(argv[argv.index('--output-schema')+1]).read_text())
             self.assertEqual(actual_schema,strict_worker_schema(scout_wire_schema(brief['output_schema'])))
             self.assertNotIn('tree',actual_schema['properties'])
+            self.assertIn('--disable',argv)
+            self.assertIn('plugins',argv)
+            self.assertIn('apps',argv)
+            self.assertIn('mcp_servers.unrelated_fixture.enabled=false',argv)
             from copy import deepcopy
             planned=deepcopy(answer)
             if lookup_budget==3:
@@ -432,6 +442,8 @@ class LiveResearchPlanningTests(unittest.TestCase):
         with (patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
               patch('wqb.client.WQBClient',return_value=client),
               patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
+              patch.object(codex_ai_worker,'scoped_research_mcp',side_effect=partial(
+                  codex_ai_worker.scoped_research_mcp, runner=scoped_inventory)),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
               patch('wqb.initial_model_worker.create_initial_model_runner',side_effect=AssertionError('legacy model')),
               patch('wqb.research_group_driver.start_group_workers',side_effect=AssertionError('preview worker launch')) as launcher,
@@ -444,8 +456,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             result=console_start.execute_start(scoped,form,request['request_id'])
             if expect_preparation_block:
                 self.assertFalse(result['passed'],result)
-                self.assertEqual(len(models),1)
+                self.assertEqual(len(models),0 if tool_scope_failure else 1)
                 launcher.assert_not_called()
+                if tool_scope_failure:
+                    from wqb.model_preflight import verified_preflight
+                    receipt,=scoped.runs_root.rglob('planning_token_usage.json')
+                    proof=verified_preflight(receipt.with_name('input.json'))
+                    self.assertIsNotNone(proof)
+                    self.assertEqual(proof['reason'],'codex_tool_isolation_failed')
                 return
             self.assertTrue(result['passed'],result)
             Path(job.stdout_path).write_text(json.dumps(result),encoding='utf8')
@@ -527,6 +545,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(len(models),1)
         from wqb.scout_token_budget import inspect_budget
         self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=240,reason=None))
+        receipt,=scoped.runs_root.rglob('planning_token_usage.json')
+        scope=json.loads(receipt.read_text())['research_tool_scope']
+        self.assertEqual(scope,dict(configured_servers=2,disabled_unrelated_servers=1,brain_research_enabled=True))
+
+    def test_unverified_tool_scope_never_dispatches_a_model(self):
+        self._incremental_console_prepare(launch=True,tool_scope_failure=True,expect_preparation_block=True)
 
     def test_zero_remaining_lookup_disables_only_per_process_brain_server(self):
         self._incremental_console_prepare(launch=True,lookup_budget=3)
@@ -958,6 +982,8 @@ class LiveResearchPlanningTests(unittest.TestCase):
         with (patch('wqb.client.WQBClient',side_effect=client),patch('wqb.cli.WQBClient',side_effect=client),
               patch.dict(os.environ,WQB_USERNAME='fictional',WQB_PASSWORD='fictional'),
               patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
+              patch.object(codex_ai_worker,'scoped_research_mcp',side_effect=partial(
+                  codex_ai_worker.scoped_research_mcp, runner=fixture_cli_inventory)),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
               patch('wqb.research_group_driver.SOURCE_MULTI_CHUNK_SLEEP_SECONDS',0),redirect_stdout(io.StringIO())):
             for run in runs:
