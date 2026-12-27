@@ -78,6 +78,33 @@ class ParentPreloadTests(unittest.TestCase):
         self.assertEqual(facts['remaining_model_lookups'],9)
         self.assertEqual(aliases,[['d','x']])
 
+    def test_feedback_uses_wider_catalog_but_only_three_diverse_novel_cards_and_eight_signatures(self):
+        import json
+        from wqb.compact_tree import planning_context
+        log=[]
+        rows=[self._rows(('d',f'same_{i}')) for i in range(10)]
+        rows += [self._rows(('alpha','feature1')),self._rows(('beta','feature2')),
+                 self._rows(('gamma','feature3')),self._rows(('d','parent'))]
+        signatures=[dict(name=f'a{i}',definition=f'a{i}(x)',category='Arithmetic',scope=['REGULAR'])
+                    for i in range(12)]
+        signatures += [dict(name='decision',definition='decision(x,y,z)',category='Logical',scope=['REGULAR']),
+                       dict(name='temporal',definition='temporal(x,d)',category='Time Series',scope=['REGULAR'])]
+        def query(op,args):
+            log.append((op,deepcopy(args)))
+            returned = [row for row in rows if (not args.get('dataset_id') or
+                row['dataset']['id']==args['dataset_id']) and (not args.get('search') or args['search'] in row['id'])]
+            return dict(scope=self.scope,items=(returned if op=='get_datafields' else signatures)[:args['limit']])
+        raw,aliases=planning_context(self._task([['d','parent','MATRIX']],cap=12),query)
+        facts=json.loads(raw)
+        self.assertEqual(len(log),2)
+        self.assertGreater(log[0][1]['limit'],3)
+        self.assertGreater(log[1][1]['limit'],8)
+        self.assertEqual(set(map(tuple,aliases)),{('d','parent'),('alpha','feature1'),('beta','feature2'),('gamma','feature3')})
+        self.assertLessEqual(len(facts['signatures']),8)
+        self.assertIn('decision(x,y,z)',facts['signatures'])
+        self.assertIn('temporal(x,d)',facts['signatures'])
+        self.assertEqual(facts['remaining_model_lookups'],9)
+
     def test_minimum_cap_targets_known_parent_and_keeps_exploration_slot(self):
         from wqb.compact_tree import planning_context
         log=[]

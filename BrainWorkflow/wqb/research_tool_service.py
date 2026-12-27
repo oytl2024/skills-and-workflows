@@ -122,6 +122,41 @@ def compact_scout_field_page(result: dict) -> dict:
     return view if len(_bytes(view))<len(_bytes(result)) else result
 
 
+def compact_worker_preload(operation: str, result: dict) -> dict:
+    """Only internal brief construction needs these cards, never compiler authority.
+
+    The broker has already persisted the full resource response. Preserve exact
+    scope, signatures and row hashes so descriptor conflicts remain detectable.
+    Do not replace model-facing full/compact resource views.
+    """
+    from wqb.compact_tree import DESCRIPTION_CHARS
+    rows = result.get('items')
+    if operation not in ('get_datafields', 'get_operators') or not isinstance(rows, list):
+        return result
+    projected = []
+    for row in rows:
+        if not isinstance(row, dict):
+            projected.append(row)
+            continue
+        if operation == 'get_datafields':
+            dataset = row.get('dataset')
+            if not isinstance(dataset, dict) or not isinstance(dataset.get('id'), str):
+                projected.append(row)
+                continue
+            card = {key:row[key] for key in ('id','type','region','delay','universe',
+                                             'instrumentType','instrument_type') if key in row}
+            card['dataset'] = dict(id=dataset['id'])
+            card['description'] = str(row.get('description') or '')[:DESCRIPTION_CHARS]
+            card['observation_sha256'] = hashlib.sha256(json.dumps(row, ensure_ascii=False,
+                allow_nan=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+        else:
+            card = {key:row[key] for key in ('name','operator','definition','scope','category') if key in row}
+        projected.append(card)
+    # Always use the same field representation, even for small pages, so two
+    # identical observations can never look different due to page size.
+    return dict(result, items=projected)
+
+
 def tool_limits(config: dict) -> dict:
     """Input: nonsecret task config. Output: exact positive local-tool budgets, independent of simulations."""
     limits = dict(max_queries=config.get('retrieval_max_queries', DEFAULT_MAX_QUERIES),
@@ -284,6 +319,8 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
                                 raise ValueError('full must be a boolean field-view option')
                         data=_query_design_task_local(directory,op,forwarded,
                             **({'live_reader':live_reader} if live_reader is not None else {}))
+                        if live_reader is not None and budget.scout_preview_only and origin=='worker_preload':
+                            return compact_worker_preload(op,data)
                         return compact_scout_field_page(data) if model_field_view and not full else data
                     result = budget.execute(operation, request['arguments'], evaluate, origin=origin)
                     response = dict(result=result)

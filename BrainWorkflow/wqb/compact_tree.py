@@ -199,6 +199,66 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     return expand_answer(result,[])
 
 
+def _review_field_sample(page, parents, scope, limit=3):
+    """Bound new feature cards, favor different datasets, keep full parent checks separate."""
+    from collections import defaultdict
+    from wqb.live_research_resources import _check_field_scope
+    if page.get('scope') != scope:
+        return []
+    parent_datasets = {dataset for dataset, _ in parents}
+    buckets = [defaultdict(list) for _ in range(4)]
+    seen = set(parents)
+    for row in page.get('items', []):
+        try:
+            pair = row['dataset']['id'], row['id']
+            if not all(isinstance(x, str) and x for x in pair) or pair in seen:
+                continue
+            _check_field_scope(row, scope)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        seen.add(pair)
+        priority = 2*int(row.get('type') not in ('MATRIX','VECTOR')) + int(pair[0] in parent_datasets)
+        buckets[priority][pair[0]].append(row)
+    sample = []
+    for bucket in buckets:
+        while len(sample)<limit and any(bucket.values()):
+            for rows in bucket.values():
+                if rows and len(sample)<limit:
+                    sample.append(rows.pop(0))
+        if len(sample)>=limit:
+            break
+    return sample
+
+
+def _review_operator_sample(page, limit=8):
+    """Use catalog categories where present, not a fixed whitelist or invented operator roles."""
+    from collections import defaultdict
+    buckets = defaultdict(list)
+    seen = set()
+    for row in page.get('items', []):
+        if not isinstance(row, dict) or explicit_non_regular(row.get('scope')):
+            continue
+        signature = row.get('definition') or row.get('name')
+        if not isinstance(signature, str) or not signature or len(signature)>180 or signature in seen:
+            continue
+        seen.add(signature)
+        category = row.get('category')
+        if isinstance(category,dict):
+            category = category.get('id') or category.get('name')
+        buckets[category if isinstance(category,str) and category else ''].append(row)
+    if len(buckets)==1:
+        rows = next(iter(buckets.values()))
+        if len(rows)>limit:
+            return [rows[i*(len(rows)-1)//(limit-1)] for i in range(limit)]
+        return rows
+    sample=[]
+    while len(sample)<limit and any(buckets.values()):
+        for rows in buckets.values():
+            if rows and len(sample)<limit:
+                sample.append(rows.pop(0))
+    return sample
+
+
 def planning_context(task: dict, query) -> tuple[str, list]:
     """Input: authenticated task and budgeted broker. Output: compact facts and exact aliases for this call."""
     brief = task['brief']
@@ -305,7 +365,13 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                        and not review and not incremental and not required_pairs and focus is None)
     if seed_sample:
         from wqb.historical_exploration import INITIAL_DISCOVERY_PAGE
-    field_args = {'limit': 3 if review else INITIAL_DISCOVERY_PAGE if seed_sample else FIELD_PAGE}
+    # Compact internal preload receipts leave space for one wider discovery
+    # page on normal feedback rounds, without displaying more than three new
+    # field cards or eight signatures. Tight budgets retain exact parent-first
+    # retrieval rather than spend scarce capacity on a sample.
+    wide_review = (review and incremental and brief['tool_limits']['max_queries'] >= 6
+                   and brief['tool_limits'].get('max_returned_bytes',32768) >= 16384)
+    field_args = {'limit': 24 if wide_review else 3 if review else INITIAL_DISCOVERY_PAGE if seed_sample else FIELD_PAGE}
     if focus is not None and all(len(part) <= 240 for part in focus):
         # A focused pair may be absent from the default first page. Ask for the
         # dataset and search term in the same budgeted call; still match exactly.
@@ -325,7 +391,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         preloads=[('get_datafields',dict(dataset_id=d,search=f,limit=FIELD_PAGE)) for d,f in required_pairs]
         preloads.append(('get_operators',dict(limit=50)))
     else:
-        preloads=[('get_datafields', field_args), ('get_operators', {'limit': 8 if review else OPERATOR_PAGE}),
+        preloads=[('get_datafields', field_args), ('get_operators', {'limit': 8 if review and not wide_review else OPERATOR_PAGE}),
                  ('skill', {'path': 'skills/brain-research/references/research-method.md', 'length': SKILL_CHARS})][:available]
     def collect_signatures(operator_result):
         for row in operator_result.get('items', []):
@@ -371,12 +437,17 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 page=dict(page,items=sample)
                 if hints:
                     data['avoid_exact_initial_arms']=hints
-            collect_fields(page,exact_required=(args['dataset_id'],args['search']) if required_pairs else None)
+            if wide_review:
+                # Check every returned parent row, even if beyond the display sample.
+                collect_fields(page,parent_only=True)
+                collect_fields(dict(page,items=_review_field_sample(page,parents,brief['scope'])))
+            else:
+                collect_fields(page,exact_required=(args['dataset_id'],args['search']) if required_pairs else None)
             continue
         elif op == 'get_operators':
             operator_page = page
         if op=='get_operators':
-            collect_signatures(page)
+            collect_signatures(dict(page,items=_review_operator_sample(page)) if wide_review else page)
             # For a preregistered contrast, spare preloads can fetch the rest
             # of the cached catalog without any model-visible tool round trips.
             if required_pairs:

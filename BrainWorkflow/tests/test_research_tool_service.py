@@ -82,6 +82,34 @@ class ResearchToolServiceTests(unittest.TestCase):
             self.assertNotIn('RAW', saved)
             self.assertLess(len(saved.encode('utf-8')), 64000)
 
+    def test_worker_preload_retains_observation_conflicts_and_reserves_tool_bytes(self):
+        from wqb.research_tool_service import compact_worker_preload, _bytes
+        from copy import deepcopy
+        fields=[dict(id=f'f{i}',dataset=dict(id='d',name='dataset'),
+            type='MATRIX',description='d'*600,extra='metadata'*100,region='FICTION') for i in range(24)]
+        fields[-1]=dict(fields[0],extra='different hidden metadata')
+        ops=[dict(name=f'op{i}',definition=f'op{i}(x)',scope=['REGULAR'],
+            category='Arithmetic',description='operator facts '*80) for i in range(35)]
+        raw=[('get_datafields',dict(items=fields,scope={'region':'FICTION'})),
+             ('get_operators',dict(items=ops,scope={'region':'FICTION'}))]
+        copies=deepcopy(raw)
+        budget=ToolBudget(dict(max_queries=12,max_validations=4,max_returned_bytes=32768),scout_preview_only=True)
+        for op,page in raw:
+            compact=compact_worker_preload(op,page)
+            budget.execute(op,{},lambda *_:compact,origin='worker_preload')
+            self.assertLess(len(_bytes(compact)),len(_bytes(page))//2)
+        self.assertEqual(raw,copies)
+        self.assertLess(budget.returned_bytes,16000)
+        self.assertGreater(sum(len(_bytes(page)) for _,page in raw),32768)
+        f=compact_worker_preload(*raw[0])['items']
+        self.assertEqual(f[0]['description'],fields[0]['description'][:140])
+        self.assertNotEqual(f[0]['observation_sha256'],f[-1]['observation_sha256'])
+        self.assertEqual(f[0]['observation_sha256'],
+            compact_worker_preload('get_datafields',dict(items=[fields[0]]))['items'][0]['observation_sha256'])
+        receipt=budget.execute('validate',{'scout_draft':{}},lambda *_:dict(valid=True),origin='mcp')
+        self.assertTrue(receipt['valid'])
+        self.assertEqual(budget.queries,3)
+
     def test_cumulative_queries_and_validations_are_enforced(self):
         budget = ToolBudget(dict(max_queries=3, max_validations=1, max_returned_bytes=1000))
         evaluate = lambda *_: {'valid': True}

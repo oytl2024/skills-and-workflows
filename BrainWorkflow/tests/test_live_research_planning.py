@@ -25,6 +25,10 @@ def _fictional_field_page(path, parent_case=None, lanes=1, *, continuation=False
               dict(id='noise2',dataset=dict(id='noise'),type='MATRIX')]+rows+[
               dict(id='signal_alt',dataset=dict(id='d'),type='MATRIX'),
               dict(id='novel',dataset=dict(id='new'),type='MATRIX')]
+        if continuation and parent_case=='hidden':
+            # Keep the measured parent outside the widened feedback page.
+            rows[3:3]=[dict(id=f'other_noise_{i}',dataset=dict(id='noise'),type='MATRIX')
+                        for i in range(21)]
         if continuation and parent_case=='missing':
             rows=[row for row in rows if (row['dataset']['id'],row['id'])!=('d','signal')]
         if continuation and parent_case=='changed':
@@ -92,7 +96,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             client=Mock()
             def get(path):
                 if path.startswith('/data-fields?'):return dict(results=deepcopy(rows),count=len(rows))
-                if path=='/operators':return [dict(name='rank',definition='rank(x)'),dict(name='trade_when',definition='trade_when(x,y,z)')]
+                if path=='/operators':return [dict(name='rank',definition='rank(x)',description='long '*300,scope=['REGULAR']),dict(name='trade_when',definition='trade_when(x,y,z)',description='long '*300,scope=['REGULAR'])]
                 self.fail(path)
             client.get_json.side_effect=get
             answer=dict(summary='One fictional contrast.',designs=[_economic_design()],selection=[],
@@ -120,10 +124,22 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertNotIn('vendor_note',compact['items'][0])
                 self.assertLess(len(json.dumps(compact).encode()),len(json.dumps(full).encode()))
                 raw=query_design_task(directory,'get_datafields',dict(limit=6),origin='worker_preload')
-                self.assertEqual(raw['items'],saved)
+                self.assertEqual([x['id'] for x in raw['items']],[x['id'] for x in saved])
+                self.assertEqual([x['type'] for x in raw['items']],[x['type'] for x in saved])
+                self.assertEqual([x['dataset']['id'] for x in raw['items']],[x['dataset']['id'] for x in saved])
+                self.assertEqual([x['description'] for x in raw['items']],[x['description'][:140] for x in saved])
+                self.assertEqual(raw['items'][-1]['region'],'OTHER')
+                self.assertTrue(all(len(x['observation_sha256'])==64 for x in raw['items']))
+                self.assertNotIn('vendor_note',raw['items'][0])
+                self.assertLess(len(json.dumps(raw).encode()),len(json.dumps(compact).encode()))
                 resource=json.loads((directory/LIVE_RESPONSES_PATH).read_text())['responses'][0]
                 self.assertEqual(resource['payload']['results'],saved)
-                query_design_task(directory,'get_operators',{})
+                operators=query_design_task(directory,'get_operators',{},origin='worker_preload')
+                self.assertEqual([row['definition'] for row in operators['items']],['rank(x)','trade_when(x,y,z)'])
+                self.assertEqual(operators['items'][0]['scope'],['REGULAR'])
+                self.assertNotIn('description',operators['items'][0])
+                snapshot=json.loads((directory/LIVE_RESPONSES_PATH).read_text())['responses']
+                self.assertEqual(snapshot[-1]['payload'][0]['description'],'long '*300)
                 return answer
             with patch('wqb.client.WQBClient',return_value=client):
                 result=prepare_retrieval_design(directory,root/'knowledge',SCOPE,dict(option_id='test'),
@@ -1438,7 +1454,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             from urllib.parse import parse_qs
             filters=[parse_qs(urlsplit(url).query) for url in field_paths]
             self.assertEqual(len(filters),3)
-            self.assertEqual(filters[0]['limit'],['3'])
+            self.assertEqual(filters[0]['limit'],['24'])
             self.assertEqual(filters[1]['dataset.id'],['d'])
             self.assertEqual(filters[1]['search'],['signal'])
             self.assertEqual(filters[2]['dataset.id'],['new'])
