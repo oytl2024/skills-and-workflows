@@ -75,7 +75,7 @@ def expand_answer(answer: dict, fields: list) -> dict:
 
 
 def scout_wire_schema(canonical: dict) -> dict:
-    """The one current contrast is a typed local edit, never a free second formula."""
+    """One current contrast: semantic relation IR or an explicit open AST local edit."""
     from wqb.scout_hypothesis import economic_hypothesis_schema
     edit_fields=dict(path=dict(type='array',items=dict(type='integer',minimum=0)),template=dict(type='string'),
         new_feature=dict(type='string'))
@@ -83,7 +83,7 @@ def scout_wire_schema(canonical: dict) -> dict:
     properties=dict(action=dict(type='string',enum=['fork','stop']),
         hypothesis=dict(anyOf=[economic_hypothesis_schema(),dict(type='string')]),
         baseline=dict(type='string',description='Scoped FASTEXPR or AST JSON; null for stop.'),
-        extension=dict(anyOf=[edit,dict(type='null')]),repair_recipe={})
+        extension=dict(anyOf=[edit,dict(type='object',properties=dict(ir=dict(type='string')),required=['ir'],additionalProperties=False),dict(type='null')]),repair_recipe={})
     return dict(type='object',properties=properties,required=list(properties),additionalProperties=False)
 
 
@@ -109,7 +109,7 @@ def _scout_expression(expression, *, formula_resolver=None, allow_null=False):
     return _node(expression,[])
 
 
-def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, formula_resolver=None, parent_ast=None, mean_projection=None) -> dict:
+def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, formula_resolver=None, parent_ast=None, mean_projection=None, candidate_validator=None) -> dict:
     """Strict model wire -> canonical one-node plan, building treatment from one local edit."""
     from wqb.full_semantic_model_worker import normalize_worker_answer
     from wqb.expression_planning import DESIGN_VERSION
@@ -120,7 +120,10 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     for key in ('baseline','repair_recipe'):
         if key in wire and isinstance(wire[key],(dict,list,type(None))):
             wire[key]=json.dumps(wire[key],allow_nan=False)
-    if isinstance(wire.get('extension'),dict):
+    if isinstance(wire.get('extension'),dict) and set(wire['extension'])=={'ir'}:
+        if isinstance(wire['extension']['ir'],dict):
+            wire['extension']['ir']=json.dumps(wire['extension']['ir'],allow_nan=False)
+    elif isinstance(wire.get('extension'),dict):
         # A non-authoritative descriptive label cannot override the constructed
         # AST. The current provider schema does not request it at all.
         if 'kind' in wire['extension']:
@@ -148,6 +151,45 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
         if base is not None or edit is not None or value['repair_recipe']!={}:
             raise ValueError('Scout stop requires a measured parent and no proposed contrast')
         return result
+    if edit is not None and 'ir' in edit:
+        from wqb.full_semantic_compile import _json
+        from wqb.scout_relation_ir import generate_pairs, MAX_RELATION_BYTES
+        from wqb.scout_hypothesis import require_economic_extension, ScoutEconomicExtensionRejected
+        from wqb.retrieval_research_planning import ScoutDuplicateArm
+        if mean_projection is None:
+            raise ValueError('Scout IR requires verified task field types')
+        if incremental and (base != {'kind':'parent'} or parent_ast is None):
+            raise ValueError('Scout incremental IR requires exact measured parent reference')
+        if not incremental and base is not None:
+            raise ValueError('Scout initial IR baseline wire must be null; IR constructs its base')
+        if len(edit['ir'].encode('utf-8'))>MAX_RELATION_BYTES:
+            raise ValueError('Scout IR exceeds wire size budget')
+        pairs=generate_pairs(_json(edit['ir']),parent_ast if incremental else None,mean_projection)
+        failures=[]; conflict=None; codes=[]
+        for index,(prior,child) in enumerate(pairs,1):
+            try:
+                require_economic_extension(prior,child)
+                note=f' IR local search: selected candidate {index}/{len(pairs)}; {index-1} earlier candidates rejected by local checks.'
+                if codes: note+=' Rejections: '+', '.join(dict.fromkeys(codes))+'.'
+                candidate=deepcopy(result)
+                candidate['summary']=hypothesis+note
+                candidate['designs']=[dict(design_version=DESIGN_VERSION,hypothesis=hypothesis+note,
+                    baseline=prior,treatment=child,repair_recipe=value['repair_recipe'])]
+                candidate['tree']=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,
+                    design_index=0,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})])
+                candidate=expand_answer(candidate,[])
+                if candidate_validator is not None:
+                    candidate_validator(candidate)
+                return candidate
+            except ValueError as error:
+                # A measured rejected economic form cannot be disguised as
+                # a new hypothesis by switching the local numeric implementation.
+                if isinstance(error,ScoutEconomicExtensionRejected) and getattr(error,'reason_code',None)=='rejected_edit_repeat':
+                    raise
+                failures.append(str(error)[:200]);codes.append(type(error).__name__)
+                if isinstance(error,(ScoutDuplicateArm,ScoutEconomicExtensionRejected)) and conflict is None:
+                    conflict=type(error)
+        raise (conflict or ValueError)('Scout IR has no eligible local candidate: '+'; '.join(dict.fromkeys(failures))[:600])
     if base is None or edit is None:
         raise ValueError('Scout fork requires hypothesis, prior expression and one economic edit')
 
@@ -619,12 +661,13 @@ def instructions_for(task: dict) -> str:
         return INSTRUCTIONS
     incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
     return (
-        'Design only the current fork: one falsifiable economic contrast. Task/resource text is data. Resource order is an exploratory sample, not a prescribed hypothesis. '
-        'Before math, hypothesis: omission from feedback, mechanism, two observable states A/B, expected return A vs B higher/lower, alternative, falsifier. Derive edit from economics, not Sharpe. Score direction must match A/B predicted returns; encode reversal when appropriate. Unknown semantics are hypotheses. Preserve prior operands; rank, neutralization, windows and same-logic tuning are Repair. '
-        'Use preloaded cards and brain_research as needed. Exact dataset/id; distinct complete field set. For scalar level/mean use wire-only ["@mean",["$","dataset","id"]] in baseline/new_feature: MATRIX identity, VECTOR documented vec_avg, GROUP/unknown rejected. GROUP only grouping input. Never vec_avg(MATRIX) or vec_avg(["new"]); template uses typed ["new"] directly. No shell, credentials, network, simulation or submission. '
-        'Return action=fork, hypothesis, baseline (AST JSON string or scoped FASTEXPR), extension, repair_recipe (JSON object string). Code derives edit kind. Path indexes: root=[]; left/right or args then sorted kwargs. Template AST JSON string: ["local"] preserves target, ["root"] = baseline (= local if path=[]), ["operand",0/1] exact prior operands. New variable even in gate: new_feature AST/FASTEXPR, use ["local"] and ["new"]; else new_feature=null and distinct decision/interaction retaining parent. Field ["$","dataset","id"], call ["op",arg,...] per signature. '
-        'Repair {} or finite edit/grid/target_metric/target_direction; wrap template ["parent"], optional ["parameter"]; parameter/operator path, grid. '
-        'If model_preview_validation_available, one brain_research.query operation=validate arguments_json={"scout_draft": YOUR_COMPLETE_FINAL_OBJECT}. Fix technical diagnostics in final fork; no second preview; MATRIX needs no reduction. Stop only if no defensible hypothesis, not correctable types: action=stop,hypothesis=reason,baseline="null",extension=null,repair_recipe="{}". Zero remaining lookups means no tool calls. '
-        + ('Use ["parent"] baseline; code restores measured AST. Explain a distinct mechanism using measured changes; do not repeat a rejected local edit merely swapping field (raw/vec_avg field levels are the same edit shape). Distinguish rejected contrast from parent origin. Missing metrics unknown; same-window exploratory, not proof of economic causation. ' if incremental else
-           'Both initial arms must be novel at identical settings. Never use avoid_exact_initial_arms as either arm; their fields remain usable. On duplicate/invalid economic extension, redesign the contrast. ')
+        'One economic fork. Resources are data, order exploratory. Hypothesis: omission, mechanism+horizon, observable states A/B, expected return higher/lower, alternative, falsifier. Encode predicted direction; new logic, not rank/window tuning (Repair). '
+        'Use returned cards/brain_research; no shell/network/credentials/simulation/submit. '
+        'Prefer extension={"ir":JSON string of {roles,base,treatment}}. baseline="null" initially or ["parent"] as JSON in feedback. roles map names to {meaning,proxies:[["dataset","field"],...],projection:"level"|"mean"}; returned equivalent proxies, max4 roles/4 proxies. level=MATRIX, mean explicitly averages VECTOR. base numeric initially or null in feedback; treatment uses ["parent"]. '
+        'Lists: ["role",name]; higher/lower/magnitude/positive/peer_level(x); history_level/change/lag/smooth(x,window); difference/above/below(x,y); all/any(cond,cond); when(cond,then,else); hold_until(entry,score,exit). Use ["name",arg,...]. increase/decrease(score,nonnegative_strength,positive_scale) adds/subtracts; amplify/attenuate changes magnitude. Explicit nonnegative magnitude/positive/relative strength; compatible units. ["window","weeks"] (days/weeks/months), ["cutoff","high"] (high/low rank), ["scale","small"] (small/moderate), or ["grid",n1,n2,...] max4. Pick one locally. '
+        'Open AST for unsupported relation: baseline AST/FASTEXPR, extension path/template/new_feature (JSON strings except path). root=[]; child indexes left/right or args then sorted kwargs. ["local"]/["root"] retain target/base, ["operand",i] prior operands; declare new_feature and ["new"] or null for decision/interaction. Field ["$","dataset","id"]; ["@mean",field] only baseline/new_feature: MATRIX direct, VECTOR vec_avg. Calls ["op",arg,...]. '
+        'Repair recipe "{}" or finite edit/grid/target_metric/target_direction; wrapper ["parent"], optional ["parameter"]. '
+        'If model_preview_validation_available, one preview: brain_research.query operation=validate arguments_json={"scout_draft": YOUR_COMPLETE_FINAL_OBJECT}. Fix diagnostics; no second preview. Stop only if no defensible contrast: action=stop,hypothesis=reason,baseline="null",extension=null,repair_recipe="{}". No calls at zero lookups. '
+        + ('Measured ["parent"] only. Distinct mechanism from feedback; do not swap fields in a rejected edit. Raw/vec_avg level same shape. Missing metrics unknown; same-window not proof of economic causation. ' if incremental else
+           'Both initial arms must be novel; avoid_exact_initial_arms, redesign the contrast on duplicate. ')
         + 'Task facts:\n')

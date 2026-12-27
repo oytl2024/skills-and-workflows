@@ -464,8 +464,10 @@ def require_feedback_progress(run, index, node, history):
     prev=features(previous);now=features(node)
     if same(prev['baseline'],now['baseline']) and repeats_rejected_single_variable_edit(
             now['baseline'],prev['treatment'],now['treatment']):
-        raise ScoutEconomicExtensionRejected(
+        error=ScoutEconomicExtensionRejected(
             'Scout repeats the measured rejected edit on the retained parent; change the economic relation, not just the new field')
+        error.reason_code='rejected_edit_repeat'
+        raise error
 
 
 def validate_parent_plan(task, tree, resources):

@@ -437,7 +437,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -527,6 +527,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 from tests.test_expression_tools import call,field,literal
                 planned['designs'][0]=_economic_design('other','e')
             wire=scout_wire_answer(brief['output_schema'],planned)
+            if ir_wire:
+                role=['role','a']
+                ir=dict(roles=dict(a=dict(meaning='Fictional observed signal',proxies=[['d','signal'],['noise','noise1']] if root_hint else [['d','signal']],projection='level')),
+                    base=['peer_level',role],treatment=['hold_until',['above',role,['grid',0,1]],['parent'],['below',role,-1]])
+                wire.update(baseline='null',extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
+                preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
+                self.assertTrue(preview['valid'],preview)
             if field_object_wire:
                 left={'$':'d','field':'signal'}; right={'$':'new','field':'novel'}
                 wire.update(baseline=json.dumps(left),extension=dict(path=[],template=json.dumps(['multiply',['local'],['new']]),new_feature=json.dumps(right)),repair_recipe='{}')
@@ -705,6 +712,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,parent_case='hidden',root_hint=True)
         self.assertEqual(len(models),1)
 
+    def test_ir_locally_skips_existing_initial_identity_without_second_model_call(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(
+            launch=True,parent_case='hidden',root_hint=True,ir_wire=True)
+        self.assertEqual(len(models),1)
+        from wqb.research_tree import _load
+        run=scoped.runs_root/group['lanes'][0]['run_id']
+        tree,_=_load(run)
+        node,=tree['tree']['nodes']
+        self.assertEqual(node['expected']['baseline']['expression'],'rank(noise1)')
+        self.assertIn('trade_when(noise1 > 0',node['expected']['treatment']['expression'])
+
     def test_normal_start_accepts_exact_field_objects_in_one_model_response(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,
             parent_case='field_object_fixture',field_object_wire=True)
@@ -745,14 +763,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Scout launch|pause_after_seal|independent tasks'):
                 load_start_config(host.paths)
 
-    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, reasoning_effort=None, field_object_wire=False):
+    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, reasoning_effort=None, field_object_wire=False, ir_wire=False):
         from types import SimpleNamespace
         from wqb import console_start, research_group_driver as driver
         from wqb.research_group import read_group, resume_group
         from wqb.research_task_console import start_task
         from wqb.research_tasks import read_task
         from wqb.orchestrator import OrchestratorPaths
-        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=token_budget,reasoning_effort=reasoning_effort,field_object_wire=field_object_wire)
+        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=token_budget,reasoning_effort=reasoning_effort,field_object_wire=field_object_wire,ir_wire=ir_wire)
         path=Path(group['group_dir'])
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
         frozen=console_start.read_start_request(scoped.runs_root)
@@ -888,7 +906,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
             self.assertEqual(json.loads((old_job/'job.json').read_text()),exited)
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False,preview_stop=False,slow_feedback=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False,preview_stop=False,slow_feedback=False,ir_wire=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -908,7 +926,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         if repeat_form:
             self.assertEqual((lanes,cap,depth),(1,3,2))
             parent_case='hidden'
-        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=200 if token_case=="overshoot" else 300 if token_case=="late" else 500 if token_case=="shared" else None,reasoning_effort=reasoning_effort,field_object_wire=repeat_form)
+        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=200 if token_case=="overshoot" else 300 if token_case=="late" else 500 if token_case=="shared" else None,reasoning_effort=reasoning_effort,field_object_wire=repeat_form,ir_wire=ir_wire)
         runs=[scoped.runs_root/lane['run_id'] for lane in group['lanes']]
         if token_case == 'missing':
             receipt,=scoped.runs_root.glob('start_preflight/preplanned/*/retrieval/lane-0/stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json')
@@ -1166,6 +1184,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             if invalid_feedback:
                 proposed['designs'][0]['treatment']=call('ts_mean',base,literal(5))
             wire=scout_wire_answer(schema,proposed)
+            if ir_wire:
+                role=['role','a']
+                ir=dict(roles=dict(a=dict(meaning='Fictional observed signal',proxies=[[dataset,name]],projection='level')),
+                    base=None,treatment=['when',['below',role,['grid',0,-1]],['parent'],0])
+                wire.update(baseline=json.dumps(['parent']),extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
+                from wqb.retrieval_research_planning import query_design_task
+                preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
+                self.assertTrue(preview['valid'],preview)
             if invalid_feedback:
                 wire['baseline']=json.dumps(parent)
                 wire['extension']=dict(path=[],template=json.dumps(['ts_mean',['local'],5]))
@@ -1431,6 +1457,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(len(delayed_child),1)
             self.assertEqual(transport.calls.count(('GET',delayed_child[0])),2)
         self.assertEqual(len(transport.posted),cap, [p.read_text() for p in scoped.runs_root.rglob('planning_feedback.json')] if raw_feedback else '')
+        if ir_wire:
+            baseline,treatment,_,_=expected[runs[0]]
+            self.assertEqual(baseline['expression'],'rank(signal)')
+            self.assertEqual(treatment['expression'],'trade_when(signal > 0, rank(signal), signal < -1)')
+            self.assertEqual(transport.posted[-1],cli.simulation_identity_hash(
+                'if_else(signal < 0, trade_when(signal > 0, rank(signal), signal < -1), 0)',baseline['settings']))
         self.assertEqual(len(set(transport.posted)),cap)
         self.assertEqual(len(model_calls),cap-2*lanes)
         self.assertEqual(read_daily_budget(run)['task_used'],cap)
@@ -1512,6 +1544,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(filters[1]['search'],['signal'])
             self.assertEqual(filters[2]['dataset.id'],['new'])
             print('Fictional parent lookup paths:',json.dumps(filters))
+
+    def test_normal_ir_initial_and_feedback_choose_only_one_legal_relation_each(self):
+        self._incremental_normal_driver(cap=3,depth=2,ir_wire=True)
 
     def test_normal_feedback_child_waits_through_platform_retry_after_over_two_minutes(self):
         self._incremental_normal_driver(cap=3,depth=2,slow_feedback=True)

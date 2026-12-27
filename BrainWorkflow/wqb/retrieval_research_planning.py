@@ -837,7 +837,8 @@ def normalize_task_scout_wire(task,proposed):
             dict(dataset_id=dataset,field_id=field) for dataset,field,_ in parent['fields']]))
     return normalize_scout_wire(task['brief']['output_schema'],proposed,incremental=incremental,
         parent_ast=parent_ast,formula_resolver=lambda text:resolve_scout_formula(task,text),
-        mean_projection=lambda field:resolve_scout_mean_projection(task,field))
+        mean_projection=lambda field:resolve_scout_mean_projection(task,field),
+        candidate_validator=lambda answer:_resolve_answer(task,answer,draft=True))
 
 
 def _task_contract(task: dict, arguments: dict) -> dict:

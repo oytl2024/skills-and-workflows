@@ -1,0 +1,59 @@
+# Scout economic relation IR
+
+The normal Scout model can propose an economic relation rather than a BRAIN
+formula. It still supplies its own falsifiable hypothesis, conditions,
+direction, horizon (in mechanism), alternative explanation, and falsifier.
+The program never supplies an economic hypothesis for the model.
+
+The model returns the existing `action/hypothesis/baseline/extension/repair_recipe`
+object. Use `extension={"ir":"<JSON object>"}`. The IR object has `roles`,
+`base`, and `treatment`. Baseline wire is JSON null initially; feedback uses
+the exact `["parent"]` reference and IR base is null.
+
+For illustration only (fictional field IDs, not a recommended alpha):
+
+```json
+{
+  "roles": {
+    "a": {"meaning":"signed prediction input","proxies":[["d","a"]],"projection":"level"},
+    "b": {"meaning":"relative disagreement proxy","proxies":[["n","b"]],"projection":"level"}
+  },
+  "base":["higher",["role","a"]],
+  "treatment":["when",
+    ["all",["above",["role","a"],0],["above",["peer_level",["role","b"]],["cutoff","high"]]],
+    ["increase",["parent"],["peer_level",["role","b"]],["scale","small"]],
+    ["parent"]]
+}
+```
+
+Each role names only economically equivalent exact proxies from task-returned
+facts; local code verifies identity/scope and scalar projection (MATRIX level,
+explicit VECTOR mean only with documented REGULAR `vec_avg`). It does not infer
+semantics from field spelling. Relations can combine:
+- economic direction: higher/lower; magnitude/positive; difference;
+- relative levels: peer_level/history_level; time change/lag/smooth;
+- above/below, all/any; when(cond, then, else), hold_until(entry, score, exit);
+- increase/decrease(score, nonnegative_strength, positive_scale) versus
+  amplify/attenuate (adjust signed signal magnitude without changing its sign).
+
+Qualitative choices are locally expanded: windows days/weeks/months, high/low
+relative rank cutoffs, small/moderate positive scales. Numeric bounded grids
+are also accepted. Relative rank-based strength can use a linear or increasing
+squared response; raw signed strength is not accepted as an unsigned increment.
+The initial score and additive increment must have compatible units; actual
+economic meaning, data timing, and whether any formula predicts returns remain
+proposed, not verified. Unknown relation families may be expressed explicitly
+through the existing fully validated AST local-edit contract in the same flow.
+
+Local candidate generation is bounded to 12 distinct pairs, with one consistent
+binding per role across a pair, deterministic proxy/grid order, no arbitrary
+code, no external lookup, and structural AST resource limits. Candidates are
+checked using the original scoped compiler, economic extension gate, exact
+parent/settings/period, and shared historical identity protections. A measured rejected economic form stops the IR search instead of being
+disguised by choosing another numeric implementation. The first eligible
+candidate is sealed; the rest are not queued. All-conflict outcomes
+retain duplicate/economic rejection codes, so an extra paid technical correction
+does not evade these gates. The normal model preview and final worker use the same
+construction, and the selected hypothesis includes the number/order of candidates
+and local rejection categories. Selection is for legal implementation, not
+performance: real research feedback remains the sole WQ-server result.
