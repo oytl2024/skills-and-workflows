@@ -36,11 +36,12 @@ Roles are addressed by index, not user-defined identifier strings. Each
 role declares exact equivalent task-returned proxies. Projection level
 requires MATRIX; mean permits explicit VECTOR averaging using REGULAR
 `vec_avg`; raw exposes the exact observed field for explicit open operators
-and the same scoped type checker. No inferred field identity or sign.
+and the same scoped type checker. No inferred field identity or sign. Relation signatures declare number, condition, window, cutoff and scale inputs; the graph checks referenced node types before binding. Unknown open operator output is independently checked with returned scoped signatures. Provider schema separates predicates and numeric relations; numeric-reference validity still requires the local check.
 Relations can combine:
-- economic direction: higher/lower; magnitude/positive; difference;
+- economic direction: higher/lower; magnitude/positive_part; difference;
 - relative levels: peer_level/history_level; time change/lag/smooth;
-- above/below, all/any; when(cond, then, else), hold_until(entry, score, exit);
+- predicate nodes: above/below, is_positive (x > 0), is_negative (x < 0), all/any;
+- numeric relation nodes: when(cond, then, else), hold_until(entry, score, exit); positive_part is a number max(x,0), never a predicate.
 - increase/decrease(score, nonnegative_strength, positive_scale) versus
   amplify/attenuate (adjust signed signal magnitude without changing its sign).
 

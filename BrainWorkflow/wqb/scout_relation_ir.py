@@ -24,11 +24,34 @@ PARAMETER_CHOICES = {
 
 
 # One authoritative signature table used by both the wire schema and compiler.
-UNARY_RELATIONS={'higher':None,'lower':None,'magnitude':'abs','positive':'max','peer_level':'rank'}
+UNARY_RELATIONS={'higher':None,'lower':None,'magnitude':'abs','positive_part':'max','peer_level':'rank'}
 TEMPORAL_RELATIONS={'change':'ts_delta','lag':'ts_delay','smooth':'ts_mean','history_level':'ts_rank'}
-RELATION_ARITY={**{k:1 for k in UNARY_RELATIONS},**{k:2 for k in TEMPORAL_RELATIONS},
-    'difference':2,'above':2,'below':2,'all':2,'any':2,'when':3,'hold_until':3,
-    'increase':3,'decrease':3,'amplify':3,'attenuate':3}
+# Shape/type contract is shared by provider schema, graph preflight and the
+# compiler. Value-domain evidence (e.g. nonnegative or relative) is checked on
+# the actual bound AST, never asserted solely by this shape.
+RELATION_SIGNATURES={
+    **{k:(('number',),'number') for k in UNARY_RELATIONS},
+    **{k:(('number','window'),'number') for k in TEMPORAL_RELATIONS},
+    'difference':(('number','number'),'number'),
+    'above':(('number','cutoff_or_number'),'condition'),
+    'below':(('number','cutoff_or_number'),'condition'),
+    'is_positive':(('number',),'condition'),
+    'is_negative':(('number',),'condition'),
+    'all':(('condition','condition'),'condition'),
+    'any':(('condition','condition'),'condition'),
+    'when':(('condition','number','number'),'number'),
+    'hold_until':(('condition','number','condition'),'number'),
+    **{k:(('number','number','scale'),'number') for k in ('increase','decrease','amplify','attenuate')}
+}
+RELATION_ARITY={k:len(args) for k,(args,_) in RELATION_SIGNATURES.items()}
+PREDICATE_RELATIONS=tuple(k for k,(_,out) in RELATION_SIGNATURES.items() if out=='condition')
+NUMERIC_RELATIONS=tuple(k for k,(_,out) in RELATION_SIGNATURES.items() if out=='number')
+OPEN_PREDICATES={'greater','less','greater_equal','less_equal','equal','not_equal','is_nan','and','or','not','>','<','>=','<=','==','!='}
+
+def relation_reference():
+    labels={'number':'n','condition':'c','window':'window','scale':'scale','cutoff_or_number':'cutoff|n'}
+    return '; '.join(f"{k}({','.join(labels[x] for x in args)})->{labels[out]}" for k,(args,out) in RELATION_SIGNATURES.items())
+
 
 class _SkipCandidate(ValueError):
     """An implementation choice collapses the intended relation."""
@@ -80,8 +103,15 @@ def _parent_score(value):
     if not isinstance(value,list) or not value:return False
     op=value[0]
     if op in ('parent','parent_part'):return True
-    if op=='open':return any(_parent_score(x) for x in [*value[2],*value[3].values()])
-    if op in ('above','below','all','any','role','grid','window','cutoff','scale'):return False
+    if op=='open':
+        name,pos,kw=value[1:]
+        if name in OPEN_PREDICATES:return False
+        if name=='if_else':
+            return any(_parent_score(pos[i] if len(pos)>i else kw.get(key)) for i,key in ((1,'x'),(2,'y')))
+        if name=='trade_when':
+            return _parent_score(pos[1] if len(pos)>1 else kw.get('y'))
+        return any(_parent_score(x) for x in [*pos,*kw.values()])
+    if op in (*PREDICATE_RELATIONS,'role','grid','window','cutoff','scale'):return False
     parts=value[2:] if op=='when' else value[2:3] if op=='hold_until' else value[1:]
     return any(_parent_score(child) for child in parts)
 
@@ -174,7 +204,7 @@ def _compile(value, bindings, parent):
             children_list=children(part)
             if i>=len(children_list):raise ValueError('IR parent part path is outside exact parent')
             part=children_list[i][1]
-        return [(part,'scalar')]
+        return [(part,'condition' if part.get('operator') in OPEN_PREDICATES or part.get('kind')=='literal' and type(part.get('value')) is bool else 'scalar')]
     if op=='open':
         from wqb.expression_tools import BINARY, COMPARISONS, UNARY
         name,pos,kw=args
@@ -190,7 +220,7 @@ def _compile(value, bindings, parent):
             else:
                 node=dict(kind='call',operator=name,args=nodes[:len(pos)],kwargs=dict(zip(keys,nodes[len(pos):])))
             _check_ast(node)
-            out.append((node,'condition' if name in COMPARISONS or name in ('greater','less','greater_equal','less_equal','equal','not_equal','is_nan','and','or','not') else 'scalar'))
+            out.append((node,'condition' if name in OPEN_PREDICATES else 'scalar'))
         return out
     if op=='grid':
         return [(_literal(x),'nonnegative' if x>=0 else 'scalar') for x in _numeric_grid(value)]
@@ -230,13 +260,17 @@ def _compile(value, bindings, parent):
                 node,kind=nodes[0],kinds[0]
             elif op=='lower':
                 node,kind=dict(kind='unary',operator='-',input=nodes[0]),'scalar'
-            elif op=='positive':
+            elif op=='positive_part':
                 node,kind=_call('max',nodes[0],_literal(0)),'nonnegative'
             else:
                 node,kind=_call(unary[op],nodes[0]),'relative' if op=='peer_level' else 'nonnegative'
         elif op in temporal:
             numbers(0,1)
             node,kind=_call(temporal[op],*nodes), 'relative' if op=='history_level' else 'scalar'
+        elif op in ('is_positive','is_negative'):
+            numbers(0)
+            if nodes[0]['kind']=='literal':continue
+            node,kind=_binary('>' if op=='is_positive' else '<',nodes[0],_literal(0)),'condition'
         elif op in ('difference','above','below'):
             numbers(0,1)
             if op!='difference' and (nodes[0]==nodes[1] or all(n['kind']=='literal' for n in nodes)):
@@ -257,7 +291,7 @@ def _compile(value, bindings, parent):
         else:
             numbers(0,1,2)
             if kinds[1] not in ('nonnegative','relative'):
-                raise _SkipCandidate('IR directional effect requires nonnegative strength: use a documented nonnegative range or explicit magnitude/positive/relative level')
+                raise _SkipCandidate('IR directional effect requires nonnegative strength: use a documented nonnegative range or explicit magnitude/positive_part/relative level')
             # A relative strength is dimensionless and ordered/nonnegative.
             # Linear and squared response are different implementations of
             # the same increasing response (both zero at 0, positive above).

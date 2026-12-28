@@ -3,7 +3,8 @@
 No external lookups or invented field/parameter values. Only scoped compiler
 validation can authorize the eventual simulation expression.
 """
-from wqb.scout_relation_ir import RELATION_ARITY, PARAMETER_CHOICES, MAX_RELATION_BYTES, MAX_ROLES, MAX_PROXIES
+from wqb.scout_relation_ir import (RELATION_ARITY, RELATION_SIGNATURES, PREDICATE_RELATIONS, NUMERIC_RELATIONS,
+    OPEN_PREDICATES, PARAMETER_CHOICES, MAX_RELATION_BYTES, MAX_ROLES, MAX_PROXIES)
 import json
 
 MAX_NODES=48
@@ -27,9 +28,10 @@ def graph_schema(incremental=None):
     nodes=[obj(kind=enum('role'),index=REF),
            obj(kind=enum('literal'),value=LITERAL),
            obj(kind=enum('grid'),values=arr(NUM)),
-           obj(kind=enum('parameter'),category=enum(*PARAMETER_CHOICES),
-               choice=enum(*(v for group in PARAMETER_CHOICES.values() for v in group))),
-           obj(kind=enum('relation'),op=enum(*RELATION_ARITY),args=arr(REF)),
+           *[obj(kind=enum('parameter'),category=enum(category),choice=enum(*choices))
+             for category,choices in PARAMETER_CHOICES.items()],
+           obj(kind=enum('relation'),op=enum(*NUMERIC_RELATIONS),args=arr(REF)),
+           obj(kind=enum('predicate'),op=enum(*PREDICATE_RELATIONS),args=arr(REF)),
            obj(kind=enum('operator'),name=STR,args=arr(REF),kwargs=arr(obj(name=STR,ref=REF))),
            obj(kind=enum('parent_part'),path=arr(REF))]
     if incremental is not False:nodes.append(obj(kind=enum('parent')))
@@ -63,13 +65,13 @@ def lower_graph(graph,*,incremental,selected=None):
         raise ValueError('Scout graph role/node bound')
     for role in roles:
         if not 1<=len(role['proxies'])<=MAX_PROXIES:raise ValueError('Scout graph proxy bound')
-    deps=[]; role_refs=[]; parent_refs=[]
+    deps=[]; role_refs=[]; parent_refs=[]; types=[]
     for i,node in enumerate(nodes):
         kind=node['kind']
         children=[]
         if kind=='role':
             if not 0<=node['index']<len(roles):raise ValueError('Scout graph role index out of range')
-        elif kind=='relation':
+        elif kind in ('relation','predicate'):
             children=node['args']
             if len(children)!=RELATION_ARITY[node['op']]:raise ValueError('Scout graph relation arity mismatch')
         elif kind=='operator':
@@ -79,13 +81,37 @@ def lower_graph(graph,*,incremental,selected=None):
         elif kind=='parameter':
             if node['choice'] not in PARAMETER_CHOICES[node['category']]:raise ValueError('Scout graph invalid qualitative parameter')
         if any(ref>=i for ref in children):raise ValueError('Scout graph reference must point to an earlier node')
+        # References carry static shape types before proxy/domain binding. Open
+        # output with unknown signature stays unknown for the scoped compiler;
+        # known predicates, literals and typed parameters never masquerade as numbers.
+        if kind=='relation' or kind=='predicate':
+            signature,out=RELATION_SIGNATURES[node['op']]
+            for ref,expected in zip(children,signature):
+                actual=types[ref]
+                valid={'number':{'number','unknown'},'condition':{'condition','unknown'},
+                       'window':{'number','window'},'scale':{'number','scale'},
+                       'cutoff_or_number':{'number','cutoff','unknown'}}[expected]
+                if actual not in valid:
+                    origin=nodes[ref].get('op',nodes[ref]['kind'])
+                    raise ValueError(f'Scout graph nodes[{i}] {node["op"]} requires {expected}; nodes[{ref}] {origin} produces {actual}')
+            node_type=out
+        elif kind=='parameter':node_type=node['category']
+        elif kind=='role':node_type='unknown' if roles[node['index']]['projection']=='raw' else 'number'
+        elif kind=='literal':node_type='condition' if type(node['value']) is bool else 'string' if isinstance(node['value'],str) else 'number'
+        elif kind=='grid':node_type='number'
+        elif kind=='parent':node_type='number'
+        elif kind=='operator':node_type='condition' if node['name'] in OPEN_PREDICATES else 'unknown'
+        else:node_type='unknown'
+        types.append(node_type)
         deps.append(children)
         role_refs.append(({node['index']} if kind=='role' else set()).union(*(role_refs[j] for j in children)))
         parent_refs.append(kind in ('parent','parent_part') or any(parent_refs[j] for j in children))
     base,treatment=graph['base'],graph['treatment']
     if treatment>=len(nodes) or (base is not None and base>=len(nodes)):
         raise ValueError('Scout graph root index out of range')
-    if base is not None and (not role_refs[base] or parent_refs[base]):
+    if types[treatment] not in ('number','unknown'):
+        raise ValueError('Scout treatment must be a numeric prediction')
+    if base is not None and (types[base] not in ('number','unknown') or not role_refs[base] or parent_refs[base]):
         raise ValueError('Scout initial base must depend on an observed role, not a constant or parent')
     used=set()
     def visit(i):
@@ -110,7 +136,7 @@ def lower_graph(graph,*,incremental,selected=None):
         if k=='parameter':return [n['category'],n['choice'],selected[i]] if selected is not None and i in selected else [n['category'],n['choice']]
         if k=='parent':return ['parent']
         if k=='parent_part':return ['parent_part',n['path']]
-        if k=='relation':
+        if k in ('relation','predicate'):
             value=[n['op'],*(lower(j,in_base=in_base) for j in n['args'])]
             if selected is not None and i in selected:value.append(selected[i])
             return value

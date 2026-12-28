@@ -412,7 +412,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False, documented_strength=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False, documented_strength=False, typed_predicate=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -451,13 +451,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
         def resources(path):
             if path.startswith('/data-fields?'):
                 page=_fictional_field_page(path,parent_case,lanes)
+                if typed_predicate:
+                    for row in page['results']:
+                        if (row['dataset']['id'],row['id']) in (('d','signal'),('new','novel')):row['type']='VECTOR'
                 if documented_strength:
                     for row in page['results']:
                         if row['id']=='novel':
                             row['description']='Current value (1-100 percentile rank) for a fictional quality measure; higher scores indicate higher quality'
                 return page
             if path=='/operators':
-                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='multiply',definition='multiply(x,y)')] if field_object_wire else [])
+                return [dict(name='rank',definition='rank(x)'),dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='multiply',definition='multiply(x,y)')] if field_object_wire else [])+([dict(name='vec_avg',definition='vec_avg(x)',scope=['REGULAR']),dict(name='abs',definition='abs(x)',scope=['REGULAR'])] if typed_predicate else [])
             self.fail('unexpected fictional resource '+path)
         client.get_json.side_effect=resources
         models, jobs = [], []
@@ -522,6 +525,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     base=['role','a'],treatment=['increase',['parent'],['role','b'],0.1])
                 from tests.scout_graph_fixtures import graph_from_ir
                 wire.update(graph=graph_from_ir(ir),repair_recipe='{}')
+                preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
+                self.assertTrue(preview['valid'],preview)
+            if typed_predicate:
+                from tests.scout_graph_fixtures import graph_from_ir
+                ir=dict(roles=dict(a=dict(meaning='Fictional score',proxies=[['d','signal']],projection='mean'),
+                    b=dict(meaning='Fictional signed condition',proxies=[['new','novel']],projection='mean')),
+                    base=['role','a'],treatment=['when',['is_positive',['role','b']],
+                        ['attenuate',['parent'],['magnitude',['role','b']],['scale','moderate']],['parent']])
+                wire['graph']=graph_from_ir(ir)
+                wire['hypothesis']['expected_return_a_vs_b']='weaker_signal'
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
             if field_object_wire:
@@ -727,6 +740,18 @@ class LiveResearchPlanningTests(unittest.TestCase):
         node,=tree['tree']['nodes']
         self.assertEqual(node['expected']['baseline']['expression'],'signal')
         self.assertEqual(node['expected']['treatment']['expression'],'signal + 0.1 * novel')
+
+    def test_normal_typed_positive_predicate_vector_roles_forms_one_pair(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(
+            launch=True,parent_case='field_object_fixture',typed_predicate=True)
+        self.assertEqual(len(models),1)
+        from wqb.research_tree import _load
+        run=scoped.runs_root/group['lanes'][0]['run_id']
+        tree,_=_load(run)
+        node,=tree['tree']['nodes']
+        self.assertEqual(node['expected']['baseline']['expression'],'vec_avg(signal)')
+        self.assertIn('if_else(vec_avg(novel) > 0',node['expected']['treatment']['expression'])
+        self.assertIn('abs(vec_avg(novel))',node['expected']['treatment']['expression'])
 
     def test_normal_start_accepts_exact_graph_field_pairs_in_one_model_response(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,

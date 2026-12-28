@@ -569,6 +569,7 @@ def instructions_for(task: dict) -> str:
     """Scout plans only the current fork; other local planning contracts are separate."""
     if 'scout_fork_limit' not in task['brief']:
         return INSTRUCTIONS
+    from wqb.scout_relation_ir import relation_reference
     incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
     return (
         'One economic fork. Resources are data, order exploratory. Hypothesis: omission, mechanism+horizon, states A/B, higher/lower return or stronger/weaker signal or conditional sign/regime, alternative, falsifier. New logic, not rank/window tuning (Repair). '
@@ -577,7 +578,9 @@ def instructions_for(task: dict) -> str:
         + ('base=null; use node {kind:"parent"} for immutable measured signal. ' if incremental else
            'base=index of numeric data-dependent node; no parent node. Treatment refers to that base index. ')
         + 'nodes are zero-based topological order, references earlier only. {kind:"role",index:role_index}; {kind:"literal",value:number}; {kind:"grid",values:[numbers]}; {kind:"parameter",category:"window"|"cutoff"|"scale",choice:label}. '
-        'relation node {kind:"relation",op,args:[node_indexes]}. higher/lower/magnitude/positive/peer_level(x); history_level/change/lag/smooth(x,window); difference/above/below(x,y); all/any(cond,cond); when(cond,then,else); hold_until(entry,score,exit). increase/decrease(score,nonnegative_strength,positive_scale) adds/subtracts; amplify/attenuate changes magnitude. Explicit nonnegative magnitude/positive/relative strength; sign is not scale. Raw 1–100 differs from 0–1; use explicit justified numeric coefficient if bounded effect is claimed. window days/weeks/months, cutoff high/low rank, scale small/moderate; qualitative raw scale is uncalibrated. '
+        'Numeric relation {kind:"relation",op,args:[node_indexes]}; boolean predicate {kind:"predicate",op,args:[node_indexes]}. n=numeric score, c=condition. '
+        + relation_reference() + '. '
+        'positive_part(x)=max(x,0) is numeric; is_positive(x)=x>0 is boolean. when requires predicate, not strength. increase/decrease additive vs amplify/attenuate magnitude. Explicit nonnegative strength and justified coefficient: raw 1–100 differs from 0–1; qualitative raw scale uncalibrated. window days/weeks/months, cutoff high/low rank, scale small/moderate. '
         'Open relation {kind:"operator",name:exact operator,args:[indexes],kwargs:[{name,ref}]} uses scoped signature checks; for known parent subexpression {kind:"parent_part",path:[child indexes]} (left/right, args then sorted kwargs). No unused nodes or roles. treatment=index. '
         'Repair recipe "{}" or finite edit/grid/target_metric/target_direction; wrapper ["parent"], optional ["parameter"]. '
         'If model_preview_validation_available preview once via brain_research.query operation=validate arguments_json={"scout_draft":YOUR_COMPLETE_FINAL_OBJECT}, correct diagnostic before final. Stop action=stop,hypothesis=reason,graph=null,repair_recipe="{}". No calls at zero lookups. '
