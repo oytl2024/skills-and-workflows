@@ -16,7 +16,7 @@ def graph_from_ir(ir):
         if op=='role':return add(dict(kind='role',index=names.index(args[0])))
         if op=='parent':return base if base is not None else add(dict(kind='parent'))
         if op=='grid':return add(dict(kind='grid',values=args))
-        if op in ('window','cutoff','scale'):return add(dict(kind='parameter',category=op,choice=args[0]))
+        if op in ('window','scale'):return add(dict(kind='parameter',category=op,choice=args[0]))
         from wqb.scout_relation_ir import PREDICATE_RELATIONS
         return add(dict(kind='predicate' if op in PREDICATE_RELATIONS else 'relation',op=op,args=[visit(x) for x in args]))
     base=None

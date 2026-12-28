@@ -18,38 +18,43 @@ MAX_RELATION_DEPTH = 10
 MAX_RELATION_BYTES = 12000
 PARAMETER_CHOICES = {
     'window': {'days': (3,5), 'weeks': (10,20), 'months': (60,120)},
-    'cutoff': {'high': (0.75,0.85), 'low': (0.15,0.25)},
     'scale': {'small': (0.1,0.25), 'moderate': (0.5,1)}
 }
 
 
 # One authoritative signature table used by both the wire schema and compiler.
-UNARY_RELATIONS={'higher':None,'lower':None,'magnitude':'abs','positive_part':'max','peer_level':'rank'}
+UNARY_RELATIONS={'reverse_score':None,'magnitude':'abs','positive_part':'max','peer_level':'rank'}
+RELATIVE_PREDICATES={'peer_high':('peer_level','>',(.75,.85)),
+    'peer_low':('peer_level','<',(.15,.25)),
+    'history_high':('history_level','>',(.75,.85)),
+    'history_low':('history_level','<',(.15,.25))}
 TEMPORAL_RELATIONS={'change':'ts_delta','lag':'ts_delay','smooth':'ts_mean','history_level':'ts_rank'}
 # Shape/type contract is shared by provider schema, graph preflight and the
 # compiler. Value-domain evidence (e.g. nonnegative or relative) is checked on
 # the actual bound AST, never asserted solely by this shape.
 RELATION_SIGNATURES={
-    **{k:(('number',),'number') for k in UNARY_RELATIONS},
-    **{k:(('number','window'),'number') for k in TEMPORAL_RELATIONS},
+    **{k:(('number',),'strength' if k in ('magnitude','positive_part') else 'relative' if k=='peer_level' else 'number') for k in UNARY_RELATIONS},
+    **{k:(('number','window'),'relative' if k=='history_level' else 'number') for k in TEMPORAL_RELATIONS},
     'difference':(('number','number'),'number'),
-    'above':(('number','cutoff_or_number'),'condition'),
-    'below':(('number','cutoff_or_number'),'condition'),
+    'above':(('number','number'),'condition'),
+    'below':(('number','number'),'condition'),
+    **{k:(('number','window') if k.startswith('history_') else ('number',),'condition') for k in RELATIVE_PREDICATES},
     'is_positive':(('number',),'condition'),
     'is_negative':(('number',),'condition'),
     'all':(('condition','condition'),'condition'),
     'any':(('condition','condition'),'condition'),
     'when':(('condition','number','number'),'number'),
     'hold_until':(('condition','number','condition'),'number'),
-    **{k:(('number','number','scale'),'number') for k in ('increase','decrease','amplify','attenuate')}
+    **{k:(('number','strength','scale'),'number') for k in ('increase','decrease','amplify','attenuate')}
 }
 RELATION_ARITY={k:len(args) for k,(args,_) in RELATION_SIGNATURES.items()}
 PREDICATE_RELATIONS=tuple(k for k,(_,out) in RELATION_SIGNATURES.items() if out=='condition')
-NUMERIC_RELATIONS=tuple(k for k,(_,out) in RELATION_SIGNATURES.items() if out=='number')
+NUMERIC_RELATIONS=tuple(k for k,(_,out) in RELATION_SIGNATURES.items() if out!='condition')
+OPEN_DOMAINS={'rank':'relative','ts_rank':'relative','abs':'nonnegative'}
 OPEN_PREDICATES={'greater','less','greater_equal','less_equal','equal','not_equal','is_nan','and','or','not','>','<','>=','<=','==','!='}
 
 def relation_reference():
-    labels={'number':'n','condition':'c','window':'window','scale':'scale','cutoff_or_number':'cutoff|n'}
+    labels={'number':'n','condition':'c','window':'window','scale':'scale','strength':'s','relative':'r'}
     return '; '.join(f"{k}({','.join(labels[x] for x in args)})->{labels[out]}" for k,(args,out) in RELATION_SIGNATURES.items())
 
 
@@ -111,7 +116,7 @@ def _parent_score(value):
         if name=='trade_when':
             return _parent_score(pos[1] if len(pos)>1 else kw.get('y'))
         return any(_parent_score(x) for x in [*pos,*kw.values()])
-    if op in (*PREDICATE_RELATIONS,'role','grid','window','cutoff','scale'):return False
+    if op in (*PREDICATE_RELATIONS,'role','grid','window','scale'):return False
     parts=value[2:] if op=='when' else value[2:3] if op=='hold_until' else value[1:]
     return any(_parent_score(child) for child in parts)
 
@@ -220,10 +225,22 @@ def _compile(value, bindings, parent):
             else:
                 node=dict(kind='call',operator=name,args=nodes[:len(pos)],kwargs=dict(zip(keys,nodes[len(pos):])))
             _check_ast(node)
-            out.append((node,'condition' if name in OPEN_PREDICATES else 'scalar'))
+            out.append((node,'condition' if name in OPEN_PREDICATES else OPEN_DOMAINS.get(name,'scalar')))
         return out
     if op=='grid':
         return [(_literal(x),'nonnegative' if x>=0 else 'scalar') for x in _numeric_grid(value)]
+    if op in RELATIVE_PREDICATES:
+        measure,comparison,cutoffs=RELATIVE_PREDICATES[op]
+        arity=RELATION_ARITY[op]
+        if len(args)==arity+1:
+            chosen=args[-1];args=args[:-1]
+            if chosen not in cutoffs:raise ValueError('IR invalid chosen relative threshold')
+            cutoffs=(chosen,)
+        elif len(args)!=arity:
+            raise ValueError('IR relative predicate arity mismatch')
+        scores=_compile([measure,*args],bindings,parent)
+        return [(_binary(comparison,node,_literal(q)),'condition')
+                for node,_ in scores for q in cutoffs][:MAX_CANDIDATES]
     unary=UNARY_RELATIONS
     temporal=TEMPORAL_RELATIONS
     effect_variant=None
@@ -238,11 +255,6 @@ def _compile(value, bindings, parent):
     elif op in ('increase','decrease','amplify','attenuate'):
         parts=[_compile(args[0],bindings,parent),_compile(args[1],bindings,parent),
                [(_literal(v),'nonnegative') for v in _parameters(args[2],'scale')]]
-    elif op in ('above','below') and isinstance(args[1],list) and args[1] and args[1][0]=='cutoff':
-        parts=[_compile(args[0],bindings,parent),
-               [(_literal(q),'nonnegative') for q in _parameters(args[1],'cutoff')]]
-        if any(kind!='relative' for _,kind in parts[0]):
-            raise ValueError('IR qualitative cutoff requires a relative rank level')
     else:
         parts=[_compile(a,bindings,parent) for a in args]
     result=[]
@@ -256,9 +268,7 @@ def _compile(value, bindings, parent):
                 raise ValueError('IR condition must be an explicit comparison')
         if op in unary:
             numbers(0)
-            if op=='higher':
-                node,kind=nodes[0],kinds[0]
-            elif op=='lower':
+            if op=='reverse_score':
                 node,kind=dict(kind='unary',operator='-',input=nodes[0]),'scalar'
             elif op=='positive_part':
                 node,kind=_call('max',nodes[0],_literal(0)),'nonnegative'
@@ -343,6 +353,8 @@ def local_semantic_note(ir):
         notes.append('finite modulation preserves input sign; magnitude change is not proof of return direction; qualitative coefficient is uncalibrated for raw strength')
     if ops & {'increase','decrease'}:
         notes.append('additive score contribution, not a change in parent sensitivity; scale/units not verified; qualitative coefficient is uncalibrated for raw strength')
+    if ops & set(RELATIVE_PREDICATES):
+        notes.append('relative states use the model-selected peer or historical rank reference and bounded local thresholds, not raw field units')
     if 'magnitude' in ops:
         notes.append('absolute strength includes negative values; field sign interpretation unverified')
     return ' IR local semantics: '+'; '.join(notes)+'.' if notes else ''

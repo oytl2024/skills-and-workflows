@@ -14,7 +14,7 @@ def binary(op,a,b):
 
 def sample():
     return dict(roles=dict(a=role(('d','a')),b=role(('d','b'),('n','b2'))),
-        base=['higher',['role','a']],
+        base=['role','a'],
         treatment=['when',['all',['above',['role','a'],0],['above',['peer_level',['role','b']],['grid',0.7,0.8]]],
                    ['increase',['parent'],['peer_level',['role','b']],['grid',0.25,0.5]],['parent']])
 
@@ -43,7 +43,7 @@ class ScoutRelationIRTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'nonnegative'):
             generate_pairs(ir,a,lambda n:n)
         ir['treatment']=['when',['above',['role','b'],['cutoff','high']],['parent'],0]
-        with self.assertRaisesRegex(ValueError,'relative'):
+        with self.assertRaises(ValueError):
             generate_pairs(ir,a,lambda n:n,role_projection=lambda n:(n,'nonnegative'))
 
     def test_initial_constant_base_is_rejected_with_actionable_correction(self):
@@ -157,7 +157,7 @@ class ScoutRelationIRTests(unittest.TestCase):
 
     def test_local_qualitative_parameters_expand_without_model_coefficients(self):
         ir=dict(roles=dict(b=role(('n','b'))),base=None,
-                treatment=['when',['above',['history_level',['role','b'],['window','weeks']],['cutoff','high']],
+                treatment=['when',['history_high',['role','b'],['window','weeks']],
                     ['increase',['parent'],['magnitude',['role','b']],['scale','small']],['parent']])
         a=field('a','d')
         rows=self.compile(ir,a)
@@ -167,7 +167,7 @@ class ScoutRelationIRTests(unittest.TestCase):
         self.assertEqual((node['args'][0]['left']['args'][1]['value'],
                           node['args'][0]['right']['value'],node['args'][1]['right']['left']['value']),expected)
         ir['treatment'][1]=['above',['role','b'],['cutoff','high']]
-        with self.assertRaisesRegex(ValueError,'relative'):
+        with self.assertRaises(ValueError):
             self.compile(ir,a)
 
     def test_trivial_conditions_and_parent_used_only_as_condition_are_rejected(self):

@@ -4,7 +4,7 @@ No external lookups or invented field/parameter values. Only scoped compiler
 validation can authorize the eventual simulation expression.
 """
 from wqb.scout_relation_ir import (RELATION_ARITY, RELATION_SIGNATURES, PREDICATE_RELATIONS, NUMERIC_RELATIONS,
-    OPEN_PREDICATES, PARAMETER_CHOICES, MAX_RELATION_BYTES, MAX_ROLES, MAX_PROXIES)
+    OPEN_PREDICATES, OPEN_DOMAINS, RELATIVE_PREDICATES, PARAMETER_CHOICES, MAX_RELATION_BYTES, MAX_ROLES, MAX_PROXIES)
 import json
 
 MAX_NODES=48
@@ -88,19 +88,19 @@ def lower_graph(graph,*,incremental,selected=None):
             signature,out=RELATION_SIGNATURES[node['op']]
             for ref,expected in zip(children,signature):
                 actual=types[ref]
-                valid={'number':{'number','unknown'},'condition':{'condition','unknown'},
-                       'window':{'number','window'},'scale':{'number','scale'},
-                       'cutoff_or_number':{'number','cutoff','unknown'}}[expected]
+                valid={'number':{'number','constant','strength','relative','unknown'},
+                       'strength':{'number','constant','strength','relative','unknown'},
+                       'condition':{'condition','unknown'},'window':{'constant','window'},'scale':{'constant','scale'}}[expected]
                 if actual not in valid:
                     origin=nodes[ref].get('op',nodes[ref]['kind'])
                     raise ValueError(f'Scout graph nodes[{i}] {node["op"]} requires {expected}; nodes[{ref}] {origin} produces {actual}')
             node_type=out
         elif kind=='parameter':node_type=node['category']
         elif kind=='role':node_type='unknown' if roles[node['index']]['projection']=='raw' else 'number'
-        elif kind=='literal':node_type='condition' if type(node['value']) is bool else 'string' if isinstance(node['value'],str) else 'number'
-        elif kind=='grid':node_type='number'
+        elif kind=='literal':node_type='condition' if type(node['value']) is bool else 'string' if isinstance(node['value'],str) else 'constant'
+        elif kind=='grid':node_type='constant'
         elif kind=='parent':node_type='number'
-        elif kind=='operator':node_type='condition' if node['name'] in OPEN_PREDICATES else 'unknown'
+        elif kind=='operator':node_type='condition' if node['name'] in OPEN_PREDICATES else {'nonnegative':'strength','relative':'relative'}.get(OPEN_DOMAINS.get(node['name']),'unknown')
         else:node_type='unknown'
         types.append(node_type)
         deps.append(children)
@@ -109,9 +109,9 @@ def lower_graph(graph,*,incremental,selected=None):
     base,treatment=graph['base'],graph['treatment']
     if treatment>=len(nodes) or (base is not None and base>=len(nodes)):
         raise ValueError('Scout graph root index out of range')
-    if types[treatment] not in ('number','unknown'):
+    if types[treatment] not in ('number','strength','relative','unknown'):
         raise ValueError('Scout treatment must be a numeric prediction')
-    if base is not None and (types[base] not in ('number','unknown') or not role_refs[base] or parent_refs[base]):
+    if base is not None and (types[base] not in ('number','strength','relative','unknown') or not role_refs[base] or parent_refs[base]):
         raise ValueError('Scout initial base must depend on an observed role, not a constant or parent')
     used=set()
     def visit(i):
@@ -163,6 +163,8 @@ def generate_graph_pairs(graph,parent,projection,*,incremental,role_projection=N
         elif n['kind']=='parameter':axes[i]=PARAMETER_CHOICES[n['category']][n['choice']]
         elif n['kind']=='relation' and n['op'] in ('increase','decrease','amplify','attenuate'):
             axes[i]=('linear','quadratic')
+        elif n['kind']=='predicate' and n['op'] in RELATIVE_PREDICATES:
+            axes[i]=RELATIVE_PREDICATES[n['op']][2]
     values=list(axes.values())
     start=(0,)*len(values)
     heap=[(0,start)]; seen={start}

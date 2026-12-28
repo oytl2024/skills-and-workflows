@@ -36,17 +36,16 @@ Roles are addressed by index, not user-defined identifier strings. Each
 role declares exact equivalent task-returned proxies. Projection level
 requires MATRIX; mean permits explicit VECTOR averaging using REGULAR
 `vec_avg`; raw exposes the exact observed field for explicit open operators
-and the same scoped type checker. No inferred field identity or sign. Relation signatures declare number, condition, window, cutoff and scale inputs; the graph checks referenced node types before binding. Unknown open operator output is independently checked with returned scoped signatures. Provider schema separates predicates and numeric relations; numeric-reference validity still requires the local check.
+and the same scoped type checker. No inferred field identity or sign. Relation signatures declare numeric score, nonnegative strength, relative rank, condition, window and scale inputs; the graph checks referenced node types before binding. Unknown open operator output is independently checked with returned scoped signatures. Provider schema separates predicates and numeric relations; numeric-reference validity still requires the local check.
 Relations can combine:
-- economic direction: higher/lower; magnitude/positive_part; difference;
+- economic direction: reverse_score (negates), magnitude/positive_part, difference; a role node itself is the direct score;
 - relative levels: peer_level/history_level; time change/lag/smooth;
-- predicate nodes: above/below, is_positive (x > 0), is_negative (x < 0), all/any;
+- predicate nodes: above/below (explicit numeric comparison), is_positive (x > 0), is_negative (x < 0), peer_high/peer_low (peer rank and bounded threshold), history_high/history_low (historical rank with explicit window), all/any;
 - numeric relation nodes: when(cond, then, else), hold_until(entry, score, exit); positive_part is a number max(x,0), never a predicate.
 - increase/decrease(score, nonnegative_strength, positive_scale) versus
   amplify/attenuate (adjust signed signal magnitude without changing its sign).
 
-Qualitative choices are locally expanded: windows days/weeks/months, high/low
-relative rank cutoffs, small/moderate positive scales. Numeric bounded grids
+Qualitative choices are locally expanded: windows days/weeks/months and small/moderate positive scales; relative predicates choose their own bounded cutoff grids (high 0.75/0.85, low 0.15/0.25). The model chooses the peer or historical reference axis rather than supplying a redundant threshold parameter. Numeric bounded grids
 are also accepted. Relative rank-based strength can use a linear or increasing
 squared response; raw signed strength is not accepted as an unsigned increment. An exact scoped MATRIX field with a documented current-value percentile range (e.g. 1–100) can be used directly as nonnegative strength, without pretending it is normalized to 0–1. The bound is derived from verified returned field descriptions, not names or model claims. Unknown or transformed domains remain unknown; an ineligible proxy can be skipped in bounded local search. No implicit rank, absolute value, unit rescaling, or extra server call is introduced.
 The same qualitative coefficient on a raw 1–100 value and a normalized 0–1 rank has very different magnitude; an uncalibrated raw coefficient is flagged, never silently normalized. The initial score and additive increment must have compatible units; actual

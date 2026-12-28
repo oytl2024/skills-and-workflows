@@ -453,7 +453,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 page=_fictional_field_page(path,parent_case,lanes)
                 if typed_predicate:
                     for row in page['results']:
-                        if (row['dataset']['id'],row['id']) in (('d','signal'),('new','novel')):row['type']='VECTOR'
+                        if (row['dataset']['id'],row['id'])==('new','novel') or typed_predicate!='relative' and (row['dataset']['id'],row['id'])==('d','signal'):row['type']='VECTOR'
                 if documented_strength:
                     for row in page['results']:
                         if row['id']=='novel':
@@ -533,8 +533,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     b=dict(meaning='Fictional signed condition',proxies=[['new','novel']],projection='mean')),
                     base=['role','a'],treatment=['when',['is_positive',['role','b']],
                         ['attenuate',['parent'],['magnitude',['role','b']],['scale','moderate']],['parent']])
+                if typed_predicate=='relative':
+                    ir['roles']['a']['projection']='level'
+                    ir['base']=['peer_level',['role','a']]
+                    ir['treatment']=['when',['peer_high',['role','b']],['parent'],0]
                 wire['graph']=graph_from_ir(ir)
-                wire['hypothesis']['expected_return_a_vs_b']='weaker_signal'
+                wire['hypothesis']['expected_return_a_vs_b']='conditional' if typed_predicate=='relative' else 'weaker_signal'
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
             if field_object_wire:
@@ -752,6 +756,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(node['expected']['baseline']['expression'],'vec_avg(signal)')
         self.assertIn('if_else(vec_avg(novel) > 0',node['expected']['treatment']['expression'])
         self.assertIn('abs(vec_avg(novel))',node['expected']['treatment']['expression'])
+
+    def test_normal_relative_predicate_handles_matrix_base_and_vector_proxy(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(
+            launch=True,parent_case='field_object_fixture',typed_predicate='relative')
+        self.assertEqual(len(models),1)
+        from wqb.research_tree import _load
+        run=scoped.runs_root/group['lanes'][0]['run_id']
+        tree,_=_load(run)
+        node,=tree['tree']['nodes']
+        self.assertEqual(node['expected']['baseline']['expression'],'rank(signal)')
+        self.assertEqual(node['expected']['treatment']['expression'],'if_else(rank(vec_avg(novel)) > 0.75, rank(signal), 0)')
 
     def test_normal_start_accepts_exact_graph_field_pairs_in_one_model_response(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,

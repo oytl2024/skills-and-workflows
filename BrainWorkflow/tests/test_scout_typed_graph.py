@@ -61,7 +61,7 @@ class TypedGraphTests(unittest.TestCase):
         from wqb.scout_relation_ir import local_semantic_note
         from tests.test_expression_tools import field
         data=graph()
-        data['nodes'][2]=dict(kind='relation',op='higher',args=[1])
+        data['nodes']=[data['nodes'][0],data['nodes'][1],data['nodes'][3],dict(kind='relation',op='increase',args=[0,1,2])];data['treatment']=3
         raw=generate_graph_pairs(data,None,lambda node:node,incremental=False,
                                  role_projection=lambda node:(node,'nonnegative'))
         self.assertTrue(raw)
@@ -106,7 +106,7 @@ class TypedGraphTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'nodes.*scale'):lower_graph(data,incremental=False)
         data=graph()
         data['nodes'][2]=dict(kind='predicate',op='is_positive',args=[1])
-        with self.assertRaisesRegex(ValueError,'nodes.*number'):lower_graph(data,incremental=False)
+        with self.assertRaisesRegex(ValueError,'nodes.*strength'):lower_graph(data,incremental=False)
 
     def test_relation_registry_exposes_each_operation_in_exactly_one_result_category(self):
         from wqb.scout_relation_ir import RELATION_SIGNATURES, relation_reference
@@ -131,4 +131,62 @@ class TypedGraphTests(unittest.TestCase):
             dict(kind='operator',name='if_else',args=[3,1,2],kwargs=[])
         ],base=0,treatment=4)
         with self.assertRaisesRegex(ValueError,'retain parent in its score'):
+            generate_graph_pairs(data,None,lambda n:n,incremental=False)
+
+    def test_relative_predicates_choose_reference_axis_and_bounded_threshold(self):
+        from wqb.scout_relation_graph import generate_graph_pairs
+        from tests.scout_graph_fixtures import graph_from_ir
+        from tests.test_expression_tools import field,call,literal
+        a,b=field('a','d'),field('b','d')
+        def rr(name):return dict(meaning='Fictional field',proxies=[['d',name]],projection='level')
+        for name,cmp,thresholds,expected in (
+            ('peer_high','>',{.75,.85},call('rank',b)),
+            ('peer_low','<',{.15,.25},call('rank',b)),
+            ('history_high','>',{.75,.85},call('ts_rank',b,literal(5))),
+            ('history_low','<',{.15,.25},call('ts_rank',b,literal(5)))):
+            args=[['role','b']]+([5] if name.startswith('history') else [])
+            ir=dict(roles=dict(a=rr('a'),b=rr('b')),base=['role','a'],
+                    treatment=['when',[name,*args],['parent'],0])
+            graph=graph_from_ir(ir)
+            rows=generate_graph_pairs(graph,None,lambda n:n,incremental=False)
+            observed=set()
+            for base,child in rows:
+                self.assertEqual(base,a)
+                cond,score,otherwise=child['args']
+                self.assertEqual((cond['operator'],cond['left'],score,otherwise),(cmp,expected,a,literal(0)))
+                observed.add(cond['right']['value'])
+            self.assertEqual(observed,thresholds)
+
+    def test_ambiguous_identity_and_standalone_qualitative_cutoff_not_exposed(self):
+        schema=graph_schema(False)
+        branches=schema['properties']['nodes']['items']['anyOf']
+        self.assertNotIn('higher',str(branches))
+        self.assertNotIn('cutoff',str(branches))
+
+    def test_registry_all_primitives_have_bounded_compilable_compositions(self):
+        from wqb.scout_relation_ir import RELATION_SIGNATURES
+        from wqb.scout_relation_graph import generate_graph_pairs
+        from tests.scout_graph_fixtures import graph_from_ir
+        roles={x:dict(meaning='Fictional score',proxies=[['d',x]],projection='level') for x in ('a','b')}
+        b=['role','b']
+        for op,(signature,result) in RELATION_SIGNATURES.items():
+            counts={}
+            args=[]
+            for kind in signature:
+                i=counts.get(kind,0);counts[kind]=i+1
+                args.append({'number':b if i==0 else 1,'condition':['is_positive' if i==0 else 'is_negative',b],
+                             'window':5,'scale':0.1,'strength':['magnitude',b]}[kind])
+            relation=[op,*args]
+            treatment=['when',relation,['parent'],0] if result=='condition' else ['increase',['parent'],['magnitude',relation],0.1]
+            ir=dict(roles=roles,base=['role','a'],treatment=treatment)
+            with self.subTest(op=op):
+                self.assertTrue(generate_graph_pairs(graph_from_ir(ir),None,lambda n:n,incremental=False))
+
+    def test_dynamic_field_cannot_be_a_window_or_scale_and_open_rank_is_strength(self):
+        from wqb.scout_relation_graph import generate_graph_pairs
+        data=graph()
+        data['nodes'][2]=dict(kind='operator',name='rank',args=[1],kwargs=[])
+        self.assertTrue(generate_graph_pairs(data,None,lambda n:n,incremental=False))
+        data['nodes'][3]=dict(kind='relation',op='magnitude',args=[1])
+        with self.assertRaisesRegex(ValueError,'requires scale'):
             generate_graph_pairs(data,None,lambda n:n,incremental=False)
