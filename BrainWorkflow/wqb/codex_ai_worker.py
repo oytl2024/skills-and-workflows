@@ -221,7 +221,7 @@ def _initial_retry_allowed(task, draft, usage, receipt):
            for d in receipt.get('diagnostics',[]) if isinstance(d,dict)):
         return False
     from wqb.console_start import read_start_request
-    from wqb.research_tool_service import PROGRESS_PATH
+    from wqb.research_tool_service import PROGRESS_PATH, SCOUT_FINAL_VERDICT_RESERVE_BYTES
     from wqb.scout_token_budget import inspect_budget
     from wqb.research_tasks import _safe
     try:
@@ -251,9 +251,10 @@ def _initial_retry_allowed(task, draft, usage, receipt):
         progress=json.loads(_safe(directory/PROGRESS_PATH).read_text(encoding='utf-8'))
         if progress.get('input_sha256')!=task['input_sha256']:
             return False
-        return all(type(progress.get(a)) is int and type(progress.get(b)) is int and
-                   0<=progress[a]<progress[b] for a,b in
-                   [('queries','max_queries'),('validations','max_validations'),('returned_bytes','max_returned_bytes')])
+        return (all(type(progress.get(a)) is int and type(progress.get(b)) is int and
+                    0<=progress[a]<progress[b] for a,b in
+                    [('queries','max_queries'),('validations','max_validations'),('returned_bytes','max_returned_bytes')])
+                and progress['returned_bytes']+SCOUT_FINAL_VERDICT_RESERVE_BYTES<=progress['max_returned_bytes'])
     except (OSError,ValueError,TypeError,KeyError,RuntimeError):
         return False
 

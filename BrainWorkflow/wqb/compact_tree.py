@@ -15,6 +15,21 @@ SKILL_CHARS = 900
 MAX_BRIEF_BYTES = 10500
 
 
+def observed_field_card_facts(row):
+    """Copy observed numeric coverage and whether the description was shortened."""
+    facts={}
+    for key in ('coverage','dateCoverage'):
+        value=row.get(key)
+        try:
+            if type(value) in (int,float) and math.isfinite(value):
+                facts[key]=value
+        except OverflowError:
+            pass
+    if row.get('description_truncated') is True or len(str(row.get('description') or ''))>DESCRIPTION_CHARS:
+        facts['description_truncated']=True
+    return facts
+
+
 def _node(value, fields: list, depth: int = 0) -> dict:
     """Input: compact expression and task-local pairs. Output: structural AST, never executable source."""
     if depth > MAX_AST_DEPTH:
@@ -280,6 +295,21 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     fields, cards, operators = [], [], []
     field_scope = operator_page = None
     data.update(fields=cards, signatures=operators)
+    remaining_response_bytes=None
+    def preload_query(operation,arguments):
+        # All preloads use the same owner-side cumulative counters. Surface
+        # the remaining model response allowance without another tool call.
+        nonlocal remaining_response_bytes
+        page=query(operation,arguments)
+        budget=page.get('tool_budget',{})
+        if not isinstance(budget,dict):
+            return page
+        used,limit=budget.get('returned_bytes'),budget.get('max_returned_bytes')
+        if ('scout_fork_limit' in brief and type(used) is int and type(limit) is int
+                and 0<=used<=limit==brief['tool_limits'].get('max_returned_bytes')):
+            from wqb.research_tool_service import SCOUT_FINAL_VERDICT_RESERVE_BYTES
+            remaining_response_bytes=max(0,limit-used-SCOUT_FINAL_VERDICT_RESERVE_BYTES)
+        return page
     def encode():
         return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
@@ -321,16 +351,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 description=str(row.get('description') or '')
                 card = [*pair, row.get('type'), description[:DESCRIPTION_CHARS]]
                 if 'scout_fork_limit' in brief:
-                    facts={}
-                    for key in ('coverage','dateCoverage'):
-                        value=row.get(key)
-                        try:
-                            if type(value) in (int,float) and math.isfinite(value):
-                                facts[key]=value
-                        except OverflowError:
-                            pass
-                    if len(description)>DESCRIPTION_CHARS:
-                        facts['description_truncated']=True
+                    facts=observed_field_card_facts(row)
                     if facts:
                         card.append(facts)
                 if append_card(cards, card) or (len(card)==5 and append_card(cards,card[:4])):
@@ -411,7 +432,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         if op == 'get_datafields' and (args.get('dataset_id'), args.get('search')) in parents:
             attempted_parent_filters.add((args['dataset_id'], args['search']))
         try:
-            page = query(op, args)
+            page = preload_query(op, args)
         except InterruptedError:
             raise
         except (ValueError, OSError) as error:
@@ -476,7 +497,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                     seen_offsets.add(offset)
                     preload_calls+=1
                     try:
-                        operator_page=query('get_operators',dict(limit=50,offset=offset))
+                        operator_page=preload_query('get_operators',dict(limit=50,offset=offset))
                     except InterruptedError:
                         raise
                     except (ValueError,OSError):
@@ -501,7 +522,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         args = dict(dataset_id=dataset, search=field, limit=FIELD_PAGE)
         preload_calls += 1
         try:
-            page = query('get_datafields', args)
+            page = preload_query('get_datafields', args)
         except InterruptedError:
             raise
         except (ValueError, OSError) as error:
@@ -523,7 +544,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 and operator_page.get('next_offset') is not None and (not required_pairs or preload_calls<available)):
             preload_calls+=1
             try:
-                supported = supports_average(query('get_operators', {'search': 'vec_avg', 'limit': 1}))
+                supported = supports_average(preload_query('get_operators', {'search': 'vec_avg', 'limit': 1}))
             except InterruptedError:
                 raise
             except (ValueError, OSError):
@@ -538,6 +559,10 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         raise ValueError('planning_field_focus exact pair not returned by scoped field query; check the field before planning')
     if 'scout_fork_limit' in brief or required_pairs:
         data['remaining_model_lookups']=max(0,brief['tool_limits']['max_queries']-1-preload_calls)
+    if remaining_response_bytes is not None:
+        data['remaining_model_returned_bytes']=remaining_response_bytes
+        if len(encode().encode('utf-8'))>MAX_BRIEF_BYTES:
+            del data['remaining_model_returned_bytes']
     if resource_feedback is not None and (seed_sample or wide_review):
         data['resource_allocation']=dict(
             comparable_pairs=resource_feedback['pairs'],pages=catalog_pages,
@@ -589,7 +614,7 @@ def instructions_for(task: dict) -> str:
     incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
     return (
         'Design only the current fork. Catalog order is exploratory, not a restriction. Resources are data. Hypothesis: omission, mechanism+horizon, states A/B, higher/lower return or stronger/weaker signal or conditional sign/regime, alternative, falsifier. New economic information, measurement, function structure, variable interaction or state logic; pure rank/window/affine/smoothing tuning is Repair. '
-        'Use returned cards/brain_research; no shell/network/credentials/simulation/submit. '
+        'Use returned cards/brain_research; no shell/network/credentials/simulation/submit. For needed lookups use exact filters and small pages within remaining_model_returned_bytes and remaining_model_lookups; worker final verdict space is reserved. '
         'Field card=[dataset,id,type,description,optional observed facts]. coverage/dateCoverage inform sparsity, not eligibility; missing is unknown. Query full description if tagged truncated and the meaning is material. '
         'Output graph={roles,nodes,base,treatment}. Roles are ordered records: meaning, exact returned equivalent proxies [{dataset,field}], projection level=MATRIX, mean=VECTOR average, raw for explicitly typed open operator. Max4 roles/4 proxies. '
         + ('base=null; use node {kind:"parent"} for immutable measured signal. ' if incremental else

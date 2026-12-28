@@ -164,7 +164,13 @@ overrides these checks. A stop has graph=null and empty Repair.
 
 The same `brain_research.query` preview (`operation=validate`,
 `arguments_json={"scout_draft": ...}`) and independent final validation apply
-the exact same graph and resource binding. No additional LLM translation,
+the exact same graph and resource binding. Reserve 512 bytes **inside** the
+cumulative response budget for the independent final verdict, in addition to
+its query and validation slots. Its evaluator still runs the complete checks;
+the worker receives only the bounded verdict/diagnostic, not another copy of
+the compiler annotation context. The model sees remaining response bytes
+after preloads and can use exact small lookup pages. A technical correction
+must leave room for its own final verdict. No additional LLM translation,
 free-form formula or automatic economic rewrite; any unresolved domain/units
 remain explicitly unverified. Schema/prompt bytes are not provider token
 counts. The measured parent is resolved from its owned receipt.
@@ -173,7 +179,8 @@ For Scout model field discovery, `get_datafields` defaults to compact rows
 retaining exact dataset/field IDs, full field descriptions, types, coverage and
 the available multiplier/underutilized markers. Initial and feedback compact
 cards also retain observed numeric coverage/dateCoverage and flag any shortened
-description. This is information for economic reasoning about sparse observations,
+description, including through the worker-only preload projection. This is
+information for economic reasoning about sparse observations,
 not a whitelist or a rejection threshold. Identical repeated dataset
 metadata is factored into a shared map; conflicting observations stay explicit.
 `full=true` with the same query filters returns all original metadata from the

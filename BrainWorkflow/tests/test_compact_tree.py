@@ -122,6 +122,24 @@ class ParentPreloadTests(unittest.TestCase):
         self.assertIn(['new','event'],aliases)  # sparse observations can have valid economic uses
         self.assertEqual([op for op,_ in log],['get_datafields','get_operators'])
 
+    def test_model_sees_exact_remaining_response_budget_and_preload_field_facts(self):
+        import json
+        from wqb.compact_tree import planning_context
+        from wqb.research_tool_service import ToolBudget, compact_worker_preload
+        task=self._task([['d','parent','MATRIX']],cap=6)
+        task['brief']['tool_limits']['max_returned_bytes']=32768
+        budget=ToolBudget(dict(max_queries=6,max_validations=4,max_returned_bytes=32768),scout_preview_only=True)
+        fields=[dict(self._rows(('d','parent')),coverage=.84,dateCoverage=.95,description='P'*200)]
+        def query(op,args):
+            result=dict(scope=self.scope,items=fields if op=='get_datafields' else
+                        [dict(name='rank',definition='rank(x)',scope=['REGULAR'])])
+            return budget.execute(op,args,lambda *_:compact_worker_preload(op,result),origin='worker_preload')
+        raw,aliases=planning_context(task,query)
+        facts=json.loads(raw)
+        self.assertEqual(facts['fields'][0][4],dict(coverage=.84,dateCoverage=.95,description_truncated=True))
+        self.assertEqual(facts['remaining_model_returned_bytes'],32768-512-budget.returned_bytes)
+        self.assertEqual(aliases,[['d','parent']])
+
     def test_minimum_cap_targets_known_parent_and_keeps_exploration_slot(self):
         from wqb.compact_tree import planning_context
         log=[]

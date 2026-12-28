@@ -24,6 +24,8 @@ MAX_DIAGNOSTIC_RECORDS = 32
 MAX_DIAGNOSTIC_BYTES = 64_000
 MAX_ARGUMENT_BYTES = 64_000
 MAX_RESPONSE_BYTES = 64_000
+# Reserve part of the existing cumulative response budget, not extra capacity.
+SCOUT_FINAL_VERDICT_RESERVE_BYTES = 512
 DEFAULT_MAX_QUERIES = 64
 DEFAULT_MAX_VALIDATIONS = 24
 DEFAULT_MAX_RETURNED_BYTES = 1_048_576
@@ -156,7 +158,7 @@ def compact_worker_preload(operation: str, result: dict) -> dict:
     scope, signatures and row hashes so descriptor conflicts remain detectable.
     Do not replace model-facing full/compact resource views.
     """
-    from wqb.compact_tree import DESCRIPTION_CHARS
+    from wqb.compact_tree import DESCRIPTION_CHARS, observed_field_card_facts
     rows = result.get('items')
     if operation not in ('get_datafields', 'get_operators') or not isinstance(rows, list):
         return result
@@ -174,6 +176,7 @@ def compact_worker_preload(operation: str, result: dict) -> dict:
                                              'instrumentType','instrument_type') if key in row}
             card['dataset'] = dict(id=dataset['id'])
             card['description'] = str(row.get('description') or '')[:DESCRIPTION_CHARS]
+            card.update(observed_field_card_facts(row))
             card['observation_sha256'] = hashlib.sha256(json.dumps(row, ensure_ascii=False,
                 allow_nan=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
         else:
@@ -192,6 +195,31 @@ def tool_limits(config: dict) -> dict:
     if any(type(value) is not int or value <= 0 for value in limits.values()):
         raise ValueError('retrieval tool budgets require positive integers')
     return limits
+
+
+def compact_final_scout_verdict(result):
+    """The worker needs the verdict, not another copy of compiler context.
+
+    The evaluator has already run the complete independent validation. Keep
+    an actual diagnostic (prefer research conflicts, which prohibit retry),
+    but bound the receipt so it fits the reserved response space.
+    """
+    if result.get('valid') is True:
+        return dict(valid=True,diagnostics=[])
+    diagnostics=result.get('diagnostics')
+    rows=[item for item in diagnostics if isinstance(item,dict)] if isinstance(diagnostics,list) else []
+    conflicts={'ScoutDuplicateArm','ScoutEconomicExtensionRejected'}
+    selected=next((item for item in rows if isinstance(item.get('code'),str) and item['code'] in conflicts),rows[0] if rows else {})
+    code=selected.get('code')
+    if not isinstance(code,str) or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]{0,79}',code):
+        code='validation_rejected'
+    message=str(selected.get('message','Independent final validation did not pass.'))
+    message=message.encode('utf-8')[:160].decode('utf-8',errors='ignore')
+    result=dict(valid=False,diagnostics=[dict(code=code,message=message)])
+    while len(_bytes(result))>224 and message:
+        message=message[:len(message)//2]
+        result['diagnostics'][0]['message']=message
+    return result
 
 
 class ToolBudget:
@@ -240,6 +268,9 @@ class ToolBudget:
             result = evaluator(operation, arguments)
         finally:
             self.elapsed_seconds = round(self.elapsed_seconds + time.monotonic() - started, 6)
+        final_scout = self.scout_preview_only and origin=='worker_final_validation' and operation=='validate'
+        if final_scout:
+            result=compact_final_scout_verdict(result)
         items = result.get('items', [])
         rows = len(items)
         source_bytes = sum(len(item.get('excerpt', '').encode('utf-8')) for item in items if isinstance(item,dict))
@@ -253,7 +284,10 @@ class ToolBudget:
             total = measured
         if len(_bytes(reply)) > MAX_RESPONSE_BYTES:
             raise ValueError('local tool response exceeds byte bound; request fewer fields')
-        if total > self.limits['max_returned_bytes']:
+        limit=self.limits['max_returned_bytes']
+        if self.scout_preview_only and not final_scout:
+            limit=max(0,limit-SCOUT_FINAL_VERDICT_RESERVE_BYTES)
+        if total > limit:
             raise ValueError('retrieval_response_budget_exhausted')
         returned=self.returned_bytes_by_origin.setdefault(origin,{})
         returned[operation]=returned.get(operation,0)+total-self.returned_bytes

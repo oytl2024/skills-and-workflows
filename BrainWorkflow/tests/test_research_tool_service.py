@@ -193,6 +193,88 @@ class ResearchToolServiceTests(unittest.TestCase):
         self.assertTrue(receipt['valid'])
         self.assertEqual(budget.queries,3)
 
+    def test_scoped_final_verdict_fits_after_realistic_near_exhausted_preloads(self):
+        # Reproduction: the EUR feedback preview was valid with 702 bytes
+        # remaining; only the redundant full final response failed.
+        from wqb.research_tool_service import _bytes
+        budget=ToolBudget(dict(max_queries=12,max_validations=4,max_returned_bytes=32768),
+                          scout_preview_only=True)
+        budget.returned_bytes=32066
+        budget.queries=6
+        budget.validations=1
+        called=[]
+        def full_validation(op,args):
+            called.append((op,args))
+            return dict(valid=True,validated_kind='tree',diagnostics=[],
+                        annotation_context={'facts':'x'*16000},
+                        scout_expansion=dict(kind='new_economic_measurement'))
+        reply=budget.execute('validate',dict(answer={}),full_validation,origin='worker_final_validation')
+        self.assertEqual(called,[('validate',dict(answer={}))])
+        self.assertTrue(reply['valid'])
+        self.assertNotIn('annotation_context',reply)
+        self.assertEqual(budget.returned_bytes,32066+len(_bytes(reply)))
+        self.assertLessEqual(budget.returned_bytes,32768)
+        self.assertEqual(budget.validations,2)
+
+    def test_model_lookup_cannot_spend_reserved_final_verdict_bytes(self):
+        from wqb.research_tool_service import _bytes
+        budget=ToolBudget(dict(max_queries=12,max_validations=4,max_returned_bytes=32768),
+                          scout_preview_only=True)
+        budget.returned_bytes=32000
+        with self.assertRaisesRegex(ValueError,'response_budget_exhausted'):
+            budget.execute('get_datafields',{},lambda *_:dict(text='x'*400),origin='mcp')
+        self.assertEqual(budget.returned_bytes,32000)
+        reply=budget.execute('validate',dict(answer={}),lambda *_:dict(valid=False,
+            diagnostics=[dict(code='ScoutEconomicExtensionRejected',message='说明'*2000)]),
+            origin='worker_final_validation')
+        self.assertFalse(reply['valid'])
+        self.assertEqual(reply['diagnostics'][0]['code'],'ScoutEconomicExtensionRejected')
+        self.assertLessEqual(budget.returned_bytes,32768)
+        self.assertEqual(budget.returned_bytes,32000+len(_bytes(reply)))
+
+    def test_broker_near_byte_limit_still_independently_checks_final_draft(self):
+        from unittest.mock import patch
+        import wqb.research_tool_service as service
+        task=dict(status='running',input_sha256='a'*64,
+            identity=dict(config=dict(independent_tasks_version=1,scout_fork_limit=5,
+                retrieval_max_queries=12,retrieval_max_validations=4,retrieval_max_returned_bytes=32768),scope={}))
+        calls=[]
+        def evaluate(directory,op,args):
+            calls.append((op,args))
+            if op=='skill':
+                return dict(text='x'*31300)
+            if 'scout_draft' in args:
+                return dict(valid=True,diagnostics=[])
+            return dict(valid=True,annotation_context={'large':'x'*10000},diagnostics=[])
+        with TemporaryDirectory() as d, patch(
+            'wqb.retrieval_research_planning.read_design_task',return_value=task), patch(
+            'wqb.retrieval_research_planning._query_design_task_local',side_effect=evaluate):
+            root=Path(d)
+            with service.local_tool_service(root,task) as budget:
+                page=service.request_tool(root,'skill',{},origin='worker_preload')
+                preview=service.request_tool(root,'validate',{'scout_draft':{}},origin='mcp')
+                self.assertTrue(preview['valid'])
+                final=service.request_tool(root,'validate',{'answer':{}},origin='worker_final_validation')
+                self.assertTrue(final['valid'])
+                self.assertNotIn('annotation_context',final)
+                self.assertEqual(calls,[('skill',{}),('validate',{'scout_draft':{}}),('validate',{'answer':{}})])
+                self.assertEqual(budget.returned_bytes,sum(len(service._bytes(x)) for x in (page,preview,final)))
+                self.assertLessEqual(budget.returned_bytes,32768)
+                progress=json.loads((root/service.PROGRESS_PATH).read_text())
+                self.assertEqual(progress['scout_preview']['status'],'valid')
+                self.assertEqual(progress['charged_queries_by_origin']['worker_final_validation'],{'validate':1})
+
+    def test_worker_preload_retains_coverage_and_truncation_for_compact_card(self):
+        from wqb.research_tool_service import compact_worker_preload
+        row=dict(id='sparse',dataset=dict(id='d'),type='VECTOR',coverage=.1963,dateCoverage=.9507,
+                 description='D'*200)
+        projected=compact_worker_preload('get_datafields',dict(items=[row]))['items'][0]
+        self.assertEqual(projected['coverage'],.1963)
+        self.assertEqual(projected['dateCoverage'],.9507)
+        self.assertTrue(projected['description_truncated'])
+        self.assertEqual(projected['description'],'D'*140)
+        self.assertEqual(row['description'],'D'*200)
+
     def test_cumulative_queries_and_validations_are_enforced(self):
         budget = ToolBudget(dict(max_queries=3, max_validations=1, max_returned_bytes=1000))
         evaluate = lambda *_: {'valid': True}
