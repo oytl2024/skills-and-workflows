@@ -1484,7 +1484,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         if bounded_case and cost_case:
             self.assertEqual(len(transport.posted),3)
             self.assertEqual(len(set(transport.posted)),3)
-            self.assertEqual(len(model_calls),1 if invalid_feedback else 0)
+            self.assertEqual(len(model_calls),0)
             self.assertEqual(read_daily_budget(run)['task_used'],3)
             ended=refresh_task(host.paths,task['task_id'])
             self.assertEqual(ended['status'],'completed_no_candidate',ended)
@@ -1496,8 +1496,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(archived['repair']['task_budget_stop']['task_used'],3)
             self.assertEqual(archived['repair']['task_budget_stop']['task_remaining'],0)
             if invalid_feedback:
-                self.assertIn('draft_rejected',report)
-                self.assertIn('rejection_sha256',archived['adaptive_scout'])
+                self.assertIn('repair_ready',report)
+                self.assertEqual(archived['adaptive_scout']['stop_reason'],'repair_ready')
+                self.assertNotIn('rejection_sha256',archived['adaptive_scout'])
             return
         if bounded_case:
             self.assertEqual(len(transport.posted),2)
@@ -1682,7 +1683,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_realistic_duplicate_theme_and_threshold_warning_pair_retires_without_check_retry(self):
         self._incremental_normal_driver(cap=2,depth=1,bounded_case=True,theme_case=True)
 
-    def test_rejected_feedback_keeps_strong_incumbent_and_one_remaining_repair(self):
+    def test_normal_strong_cost_signal_routes_to_repair_before_another_model_call(self):
         self._incremental_normal_driver(cap=3,depth=2,bounded_case=True,cost_case=True,invalid_feedback=True)
 
     def test_measured_high_turnover_signal_reaches_bounded_repair_via_normal_worker(self):

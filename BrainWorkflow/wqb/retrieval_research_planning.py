@@ -497,12 +497,19 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     if generic and live_mode(identity['config']):
         from wqb.operator_usage_advisories import design_advisories
         notes = design_advisories(answer['designs'], resources['operator_rows'], identity['scope'])
+    design_notes=[]
+    if generic and 'scout_fork_limit' in task['brief']:
+        from wqb.research_diagnostics import design_measurement_advisories
+        design_notes=design_measurement_advisories(answer['designs'],resources['field_rows'])
     if draft:
         return dict(valid=True, validated_kind='tree', expressions=[], annotation_context=base_annotation,
                     diagnostics=[], authority='offline_only', **(dict(usage_advisories=notes) if notes else {}),
+                    **(dict(research_advisories=design_notes[:2]) if design_notes else {}),
                     **(dict(scout_expansion=expansion) if expansion else {}))
     if notes and task.get('status') != 'completed':
         selected_context['operator_usage_advisories'] = notes
+    if design_notes and task.get('status')!='completed':
+        selected_context['research_design_advisories']=design_notes
     if expansion is not None:
         selected_context['scout_expansion'] = expansion
     return dict(resources=resources, answer=actual_answer, repair_search_policy=repair,
@@ -902,7 +909,7 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
             # diagnostics and semantic cautions, not a duplicate catalog dump.
             # Worker-final validation still uses the full canonical receipt.
             return {key:receipt[key] for key in ('valid','validated_kind','diagnostics',
-                'authority','usage_advisories','scout_expansion') if key in receipt}
+                'authority','usage_advisories','research_advisories','scout_expansion') if key in receipt}
         if set(arguments) - {'selection', 'design', 'answer', 'history_selection'} or (
                 'design' in arguments and 'answer' in arguments):
             raise ValueError('unknown or conflicting draft validation arguments')

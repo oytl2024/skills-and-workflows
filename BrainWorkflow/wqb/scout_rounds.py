@@ -678,6 +678,16 @@ def _finish_path(run):
     return _safe(run,'scout_rounds/finish.json')
 
 
+def _repair_ready(run,row):
+    """Pure early handoff to frozen, measured Seed eligibility."""
+    from wqb.benchmark_rules import load_run_benchmark_rules
+    from wqb.research_diagnostics import repair_ready_for_seed
+    try:
+        return repair_ready_for_seed(row,run.name,load_run_benchmark_rules(run))
+    except (OSError,ValueError,TypeError,KeyError):
+        return False
+
+
 def _finished_view(run, *, readonly=False):
     """A finished Scout cannot reopen on a new daily budget or restart."""
     receipt=_read(_finish_path(run))
@@ -689,7 +699,7 @@ def _finished_view(run, *, readonly=False):
             or receipt['request_id']!=start['request_id'] or receipt['config_sha256']!=_digest(config)
             or receipt['group_revision']!=start['group_dispatch']['request_revision']
             or type(index) is not int or not 2<=index<=group['scout_fork_limit']+1
-            or reason not in ('depth_limit','budget','qualified','resource_budget','context_bound','model_stop','token_budget','token_usage_unknown','draft_rejected')):
+            or reason not in ('depth_limit','budget','qualified','repair_ready','resource_budget','context_bound','model_stop','token_budget','token_usage_unknown','draft_rejected')):
         raise ValueError('incremental Scout finish receipt changed')
     history=_history(run,index,readonly=readonly)
     if receipt['history_sha256']!=_digest(history) or receipt['incumbent_sha256']!=_digest(history['parent']):
@@ -707,6 +717,8 @@ def _finished_view(run, *, readonly=False):
         raise ValueError('incremental Scout depth finish changed')
     if reason=='qualified' and not history['parent']['row']['hard_pass']:
         raise ValueError('incremental Scout qualification changed')
+    if reason=='repair_ready' and not _repair_ready(run,history['parent']['row']):
+        raise ValueError('incremental Scout measured Repair handoff changed')
     if reason in ('token_budget','token_usage_unknown'):
         from wqb.scout_token_budget import token_limit
         cost=receipt.get('budget_evidence')
@@ -803,7 +815,10 @@ def advance_incremental(run):
     # Further refinement is unnecessary once the incumbent is already qualified.
     if history['parent']['row']['hard_pass']:
         return _finish(run,history,index,'qualified')
-    parent=history['parent']['row'];prior=os.environ.get(DEADLINE_ENV)
+    parent=history['parent']['row']
+    if _repair_ready(run,parent):
+        return _finish(run,history,index,'repair_ready')
+    prior=os.environ.get(DEADLINE_ENV)
     if os.environ.get(CONTROL_ENV)!=str(run) or not prior or float(prior)-time.monotonic()<240:
         return dict(status='unresolved',round=index,reason='runtime deadline')
     limits=dict(model_calls=1,resource_queries=min(12,config.get('retrieval_max_queries',12)),

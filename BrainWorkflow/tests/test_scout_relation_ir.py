@@ -53,6 +53,25 @@ class ScoutRelationIRTests(unittest.TestCase):
             self.compile(ir)
         self.assertEqual(ir['base'],0)
 
+    def test_qualitative_modulation_calibrates_raw_magnitude_and_preserves_zero(self):
+        a,b=field('a','d'),field('b','n')
+        raw=call('abs',a)
+        bounded=call('if_else',binary('>',raw,literal(0)),call('rank',raw),literal(0))
+        ir=dict(roles=dict(a=role(('d','a')),b=role(('n','b'))),base=['role','a'],
+                treatment=['when',['peer_high',['role','b']],['amplify',['parent'],['magnitude',['parent']],['scale','moderate']],['parent']])
+        rows=self.compile(ir)
+        self.assertEqual(rows[0],(a,call('if_else',binary('>',call('rank',b),literal(.75)),
+                            binary('*',a,binary('+',literal(1),binary('*',literal(.5),bounded))),a)))
+        from wqb.scout_relation_ir import local_semantic_note
+        self.assertIn('bounded relative strength',local_semantic_note(ir))
+        # A caller specifying an actual numeric coefficient requests the raw
+        # nonlinear response, and that open semantic space must remain available.
+        raw_ir=deepcopy(ir);raw_ir['treatment'][2][3]=.5
+        self.assertEqual(self.compile(raw_ir)[0][1]['args'][1],
+            binary('*',a,binary('+',literal(1),binary('*',literal(.5),raw))))
+        additive=deepcopy(ir);additive['treatment'][2][0]='increase'
+        self.assertEqual(self.compile(additive)[0][1]['args'][1],binary('+',a,binary('*',literal(.5),raw)))
+
     def test_role_labels_are_opaque_and_do_not_become_platform_identifiers(self):
         base_label='long_descriptive_business_measurement'
         new_label='状态：经营质量 / context'
@@ -63,8 +82,10 @@ class ScoutRelationIRTests(unittest.TestCase):
             return call('vec_avg',node) if node==a else node
         rows=self.compile(ir,projection=project)
         prior=call('vec_avg',a)
+        raw=call('abs',b)
+        weight=call('if_else',binary('>',raw,literal(0)),call('rank',raw),literal(0))
         self.assertEqual(rows[0],(prior,binary('/',prior,binary('+',literal(1),
-            binary('*',literal(0.1),call('abs',b))))))
+            binary('*',literal(0.1),weight)))))
         self.assertEqual(len(rows),2)
         self.assertNotIn(base_label,json.dumps(rows))
         self.assertNotIn(new_label,json.dumps(rows,ensure_ascii=False))
@@ -249,8 +270,10 @@ class ScoutIRWireTests(unittest.TestCase):
             self.assertIn('absolute strength includes negative values',row['hypothesis'])
             self.assertIn('not proof of return direction',row['hypothesis'])
             self.assertEqual(row['baseline'],parent)
+            raw=call('abs',field('b','n'))
+            weight=call('if_else',binary('>',raw,literal(0)),call('rank',raw),literal(0))
             self.assertEqual(row['treatment'],binary('/',parent,binary('+',literal(1),
-                binary('*',literal(0.1),call('abs',field('b','n'))))))
+                binary('*',literal(0.1),weight))))
 
     def test_rejected_economic_relation_cannot_be_retried_via_other_local_implementations(self):
         from wqb.scout_hypothesis import ScoutEconomicExtensionRejected

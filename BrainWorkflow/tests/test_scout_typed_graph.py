@@ -28,6 +28,24 @@ class TypedGraphTests(unittest.TestCase):
             data=graph();data['nodes'][-1]['args']=args
             with self.assertRaises(ValueError):lower_graph(data,incremental=False)
 
+    def test_typed_qualitative_modulation_bounds_raw_weight_but_retains_relative_and_explicit_coefficients(self):
+        from wqb.scout_relation_graph import generate_graph_pairs
+        from tests.test_expression_tools import field,call,literal
+        base=field('a','d');b=field('b','d');raw=call('abs',b)
+        def binary(op,left,right):return dict(kind='binary',operator=op,left=left,right=right)
+        g=graph();g['nodes'][2]=dict(kind='relation',op='magnitude',args=[1]);g['nodes'][4]['op']='amplify'
+        rows=generate_graph_pairs(g,None,lambda n:n,incremental=False)
+        expected=call('if_else',binary('>',raw,literal(0)),call('rank',raw),literal(0))
+        for control,child in rows:
+            self.assertEqual(control,base)
+            self.assertEqual(child['right']['right']['right'],expected)
+        g['nodes'][2]=dict(kind='relation',op='peer_level',args=[1])
+        rows=generate_graph_pairs(g,None,lambda n:n,incremental=False)
+        self.assertEqual(rows[0][1]['right']['right']['right'],call('rank',b))
+        g['nodes'][2]=dict(kind='relation',op='magnitude',args=[1]);g['nodes'][3]=dict(kind='literal',value=.001)
+        rows=generate_graph_pairs(g,None,lambda n:n,incremental=False)
+        self.assertEqual(rows[0][1]['right']['right']['right'],raw)
+
     def test_feedback_cannot_create_second_base(self):
         data=graph()
         with self.assertRaises(ValueError):lower_graph(data,incremental=True)

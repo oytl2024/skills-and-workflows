@@ -9,7 +9,8 @@ from wqb.scout_hypothesis import children
 from itertools import islice, product
 import json
 import math
-import re
+from wqb.feature_engineering import (FEATURE_SIGNATURES, FEATURE_TEMPORAL, compile_feature,
+    documented_strength_kind, bounded_relative_strength, literal as _literal, call as _call, binary as _binary)
 
 MAX_CANDIDATES = 12
 MAX_ROLES = 4
@@ -23,18 +24,16 @@ PARAMETER_CHOICES = {
 
 
 # One authoritative signature table used by both the wire schema and compiler.
-UNARY_RELATIONS={'reverse_score':None,'magnitude':'abs','positive_part':'max','peer_level':'rank'}
 RELATIVE_PREDICATES={'peer_high':('peer_level','>',(.75,.85)),
     'peer_low':('peer_level','<',(.15,.25)),
     'history_high':('history_level','>',(.75,.85)),
     'history_low':('history_level','<',(.15,.25))}
-TEMPORAL_RELATIONS={'change':'ts_delta','lag':'ts_delay','smooth':'ts_mean','history_level':'ts_rank'}
 # Shape/type contract is shared by provider schema, graph preflight and the
 # compiler. Value-domain evidence (e.g. nonnegative or relative) is checked on
 # the actual bound AST, never asserted solely by this shape.
 RELATION_SIGNATURES={
-    **{k:(('number',),'strength' if k in ('magnitude','positive_part') else 'relative' if k=='peer_level' else 'number') for k in UNARY_RELATIONS},
-    **{k:(('number','window'),'relative' if k=='history_level' else 'number') for k in TEMPORAL_RELATIONS},
+    **FEATURE_SIGNATURES,
+    'reverse_score':(('number',),'number'),
     'difference':(('number','number'),'number'),
     'above':(('number','number'),'condition'),
     'below':(('number','number'),'condition'),
@@ -45,6 +44,8 @@ RELATION_SIGNATURES={
     'any':(('condition','condition'),'condition'),
     'when':(('condition','number','number'),'number'),
     'hold_until':(('condition','number','condition'),'number'),
+    'state_amplify':(('number','condition','scale'),'number'),
+    'state_attenuate':(('number','condition','scale'),'number'),
     **{k:(('number','strength','scale'),'number') for k in ('increase','decrease','amplify','attenuate')}
 }
 RELATION_ARITY={k:len(args) for k,(args,_) in RELATION_SIGNATURES.items()}
@@ -60,24 +61,6 @@ def relation_reference():
 
 class _SkipCandidate(ValueError):
     """An implementation choice collapses the intended relation."""
-
-
-def documented_strength_kind(description):
-    """Recognize explicit field-level percentile ranges, not names/claims.
-
-    An unscaled percentile is nonnegative but not necessarily a 0-1 relative
-    level. Missing, broad or contradictory descriptions remain unknown.
-    This is only a sign fact; units, missing-value handling and economics
-    are outside this inference.
-    """
-    if not isinstance(description,str):
-        return 'scalar'
-    match=re.match(r'^Current value \(([0-9]{1,3})\s*[-–—]\s*([0-9]{1,3}) percentile rank\) for ',description,re.IGNORECASE)
-    if match and 0<=int(match[1])<int(match[2])<=100:
-        if not re.search(r'\b(?:negative|sentinel|missing|unavailable|invalid)\b|(?<![\w])[-−]\s*[0-9]',
-                         description[match.end():],re.IGNORECASE):
-            return 'nonnegative'
-    return 'scalar'
 
 
 def _parameters(value, category):
@@ -107,18 +90,6 @@ def _check_ast(node):
 def _keys(value, expected, description):
     if not isinstance(value, dict) or set(value) != set(expected):
         raise ValueError('IR requires ' + description)
-
-
-def _literal(value):
-    return dict(kind='literal', value=value)
-
-
-def _call(name, *args):
-    return dict(kind='call', operator=name, args=list(args), kwargs={})
-
-
-def _binary(operator, left, right):
-    return dict(kind='binary', operator=operator, left=left, right=right)
 
 
 def _numeric_grid(value, *, positive=False, window=False):
@@ -224,18 +195,16 @@ def _compile(value, bindings, parent):
         scores=_compile([measure,*args],bindings,parent)
         return [(_binary(comparison,node,_literal(q)),'condition')
                 for node,_ in scores for q in cutoffs][:MAX_CANDIDATES]
-    unary=UNARY_RELATIONS
-    temporal=TEMPORAL_RELATIONS
     effect_variant=None
     if op in ('increase','decrease','amplify','attenuate') and len(args)==4:
         *args,effect_variant=args
         if effect_variant not in ('linear','quadratic'):raise ValueError('IR invalid selected directional variant')
     if op not in RELATION_ARITY or len(args)!=RELATION_ARITY[op]:
         raise ValueError('unsupported IR relation/arity; use explicit validated AST for novel relations')
-    if op in temporal:
+    if op in FEATURE_TEMPORAL:
         parts=[_compile(args[0],bindings,parent),
                [(_literal(w),'nonnegative') for w in _parameters(args[1],'window')]]
-    elif op in ('increase','decrease','amplify','attenuate'):
+    elif op in ('increase','decrease','amplify','attenuate','state_amplify','state_attenuate'):
         parts=[_compile(args[0],bindings,parent),_compile(args[1],bindings,parent),
                [(_literal(v),'nonnegative') for v in _parameters(args[2],'scale')]]
     else:
@@ -249,17 +218,10 @@ def _compile(value, bindings, parent):
         def condition(index):
             if kinds[index]!='condition':
                 raise ValueError('IR condition must be an explicit comparison')
-        if op in unary:
-            numbers(0)
-            if op=='reverse_score':
-                node,kind=dict(kind='unary',operator='-',input=nodes[0]),'scalar'
-            elif op=='positive_part':
-                node,kind=_call('max',nodes[0],_literal(0)),'nonnegative'
-            else:
-                node,kind=_call(unary[op],nodes[0]),'relative' if op=='peer_level' else 'nonnegative'
-        elif op in temporal:
-            numbers(0,1)
-            node,kind=_call(temporal[op],*nodes), 'relative' if op=='history_level' else 'scalar'
+        if op in FEATURE_SIGNATURES:
+            node,kind=compile_feature(op,nodes,kinds)
+        elif op=='reverse_score':
+            numbers(0);node,kind=dict(kind='unary',operator='-',input=nodes[0]),'scalar'
         elif op in ('is_positive','is_negative'):
             numbers(0)
             if nodes[0]['kind']=='literal':continue
@@ -278,6 +240,11 @@ def _compile(value, bindings, parent):
             if nodes[1]==nodes[2]:
                 continue
             node,kind=_call('if_else',*nodes),'nonnegative' if all(k in ('relative','nonnegative') for k in kinds[1:]) else 'scalar'
+        elif op in ('state_amplify','state_attenuate'):
+            numbers(0);condition(1)
+            factor=_literal(1+nodes[2]['value'])
+            changed=_binary('*' if op=='state_amplify' else '/',nodes[0],factor)
+            node,kind=_call('if_else',nodes[1],changed,nodes[0]),'scalar'
         elif op=='hold_until':
             condition(0);numbers(1);condition(2)
             node,kind=_call('trade_when',*nodes),'scalar'
@@ -288,13 +255,18 @@ def _compile(value, bindings, parent):
             # A relative strength is dimensionless and ordered/nonnegative.
             # Linear and squared response are different implementations of
             # the same increasing response (both zero at 0, positive above).
-            # Do not impose nonlinear transforms on raw magnitude with unknown units.
+            # Qualitative multiplicative scales express bounded relative
+            # modulation, not a numerical coefficient in unknown raw units.
+            # Preserve zero effect at zero; rank is increasing across peers.
+            # Explicit numerical scales and additive changes retain exact units.
+            qualitative=(op in ('amplify','attenuate') and isinstance(args[2],list) and args[2][0]=='scale')
+            weight=bounded_relative_strength(nodes[1],kinds[1],qualitative=qualitative)
             def effect(weight):
                 strength=_binary('*',nodes[2],weight)
                 if op in ('increase','decrease'):
                     return _binary('+' if op=='increase' else '-',nodes[0],strength)
                 return _binary('*' if op=='amplify' else '/',nodes[0],_binary('+',_literal(1),strength))
-            weights=[] if effect_variant=='quadratic' else [nodes[1]]
+            weights=[] if effect_variant=='quadratic' else [weight]
             if kinds[1]=='relative' and effect_variant!='linear':
                 weights.append(_binary('*',nodes[1],nodes[1]))
             for weight in weights:
@@ -325,15 +297,23 @@ def local_semantic_note(ir):
     claimed prediction proves predictive value or the sign of a data field.
     """
     ops=set()
+    qualitative_modulation=False
     def walk(node):
+        nonlocal qualitative_modulation
         if isinstance(node,list) and node and isinstance(node[0],str):
             ops.add(node[0])
+            if node[0] in ('amplify','attenuate') and len(node)>=4 and isinstance(node[3],list) and node[3][0]=='scale':
+                qualitative_modulation=True
             for arg in node[1:]:
                 walk(arg)
     walk(ir['treatment'])
     notes=[]
     if ops & {'amplify','attenuate'}:
-        notes.append('finite modulation preserves input sign; magnitude change is not proof of return direction; qualitative coefficient is uncalibrated for raw strength')
+        notes.append('finite modulation preserves input sign; magnitude change is not proof of return direction')
+        if qualitative_modulation:
+            notes.append('qualitative multiplier uses bounded relative strength for uncalibrated raw data (peer rank, zero preserved); explicit numeric coefficients remain literal')
+    if ops & {'state_amplify','state_attenuate'}:
+        notes.append('state changes signal magnitude by a finite constant, no implicit continuous raw-strength effect')
     if ops & {'increase','decrease'}:
         notes.append('additive score contribution, not a change in parent sensitivity; scale/units not verified; qualitative coefficient is uncalibrated for raw strength')
     if ops & set(RELATIVE_PREDICATES):
