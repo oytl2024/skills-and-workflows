@@ -477,12 +477,16 @@ class TreeRuntimeTests(unittest.TestCase):
             result=Mock(hard_pass=False,pending=[SimpleNamespace(name='SELF_CORRELATION')],failed=[],warnings=[],
                 metrics={**alpha_detail['is'],EVIDENCE_KEY:fetch_window_evidence(client,alpha_id,alpha_detail)})
             return result
+        from tests.test_codex_research_context import fixture_cli_inventory
+        from functools import partial
+        scope_probe=partial(codex_ai_worker.scoped_research_mcp,runner=fixture_cli_inventory)
         original_deadline=time.monotonic()+600
         with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(original_deadline)}),
               patch('wqb.tree_runtime._decision_for_source',return_value=None),
               patch('wqb.client.WQBClient',return_value=resources),
               patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
+              patch.object(codex_ai_worker,'scoped_research_mcp',side_effect=scope_probe),
               patch('wqb.cli.build_client',return_value=client),patch.object(client,'_dispatch',side_effect=dispatch),
               patch('wqb.simulator.cooperative_sleep',side_effect=bounded_wait) if case=='slow_child' else patch('wqb.simulator.cooperative_sleep',wraps=__import__('wqb.simulator',fromlist=['cooperative_sleep']).cooperative_sleep),
               patch('wqb.checker.fetch_check_summary',side_effect=check_with_window) if case=='retire_qualified' else patch('wqb.checker.fetch_check_summary',return_value=summary)):
