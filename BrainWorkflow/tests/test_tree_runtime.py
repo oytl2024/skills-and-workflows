@@ -1118,6 +1118,18 @@ class TreeRuntimeTests(unittest.TestCase):
             terminal_retirement_proof(self.run)
         finish.write_bytes(raw)
         if case=='retire_weak':
+            from wqb.console_api import _lane
+            from wqb.historical_exploration import _resource_comparisons
+            history_before=list(_resource_comparisons(self.run,_lane(self.run)))
+            self.assertEqual(len(history_before),2)
+            from wqb.resource_feedback import summarize
+            baseline=history_before[0]['baseline']
+            profile=summarize(history_before,baseline['scope'],baseline['settings'],baseline['measurement_period'],1)
+            self.assertEqual(profile['pairs'],2)
+            measured=proof['summary']['adaptive_scout']['round_decisions'][0]['child']
+            self.assertEqual(history_before[-1]['measured_child']['expression_hash'],measured['row']['expression_hash'])
+            self.assertEqual({(v['dataset_id'],v['field_id']) for v in history_before[-1]['measured_child']['bindings'].values()},
+                             {(d,f) for d,f,_ in measured['fields']})
             from wqb.research_tasks import task_for_root
             workspace,_=task_for_root(self.run.parent)
             ledger=workspace/'research_groups/simulation_reservations.json'
@@ -1141,6 +1153,8 @@ class TreeRuntimeTests(unittest.TestCase):
             record.write_text(json.dumps(damaged))
             with self.assertRaises(ValueError):
                 terminal_retirement_proof(self.run)
+            self.assertFalse(any(c.get('measured_child',{}).get('expression_hash')==measured['row']['expression_hash']
+                                 for c in _resource_comparisons(self.run,_lane(self.run))))
             record.write_bytes(raw_result)
         if case=='retire_qualified':
             window=self.run/'runtime/measurement_windows/child-alpha.json'
@@ -1171,6 +1185,10 @@ class TreeRuntimeTests(unittest.TestCase):
         retired=retire_execution_package(self.run,now)
         self.assertEqual(retired['status'],'retired')
         self.assertEqual(load_retired_summary(self.run)['adaptive_scout'],proof['summary']['adaptive_scout'])
+        if case=='retire_weak':
+            history_after=list(_resource_comparisons(self.run,_lane(self.run)))
+            self.assertEqual(history_before,history_after)
+
         self.assertEqual(retire_execution_package(self.run,now)['removed_count'],0)
         self.assertTrue((self.run/SEAL_PATH).exists())
         report=render_report(task_for_root(self.run.parent)[1])

@@ -209,6 +209,35 @@ def _completed_scout_views(root, tasks, measurement_period, *, limit=MAX_RECENT_
             continue
 
 
+def _verified_unretired_rounds(run):
+    """Read the same sealed evidence before archival; never trust raw results.
+
+    The normal adaptive import verifier authenticates the finish, original
+    control, every checked result and the hash chain in read-only mode.
+    Match each subsequently read record against the verified digest; a race
+    or damaged record invalidates the entire additional history, not just one
+    convenient arm. The caller may retain the original root comparison.
+    """
+    if not _safe(run/'scout_rounds'/'finish.json').is_file():
+        return []
+    from wqb.tree_runtime import verify_adaptive_import
+    from wqb.research_group import _digest as result_digest
+    _,history=verify_adaptive_import(run,require_publication=False)
+    digests=history['rounds']
+    if history.get('status')!='finished' or not isinstance(digests,list) or len(digests)>16:
+        raise ValueError('unverified or excessive adaptive history')
+    records=[]
+    for index,digest in enumerate(digests,2):
+        path=_safe(run/'scout_rounds'/f'round-{index}'/'results.json')
+        if not path.is_relative_to(run) or path.stat().st_size>2_000_000:
+            raise ValueError('adaptive history result outside bounded run')
+        record=json.loads(path.read_text(encoding='utf-8'))
+        if result_digest(record)!=digest:
+            raise ValueError('adaptive history changed after verification')
+        records.append(record)
+    return records
+
+
 def _resource_comparisons(run,view):
     """Use exact compiled bindings when retained, including verified archived feedback."""
     nodes=view.get('nodes')
@@ -229,14 +258,14 @@ def _resource_comparisons(run,view):
         else:
             from wqb.research_tree import _load
             tree=_load(run)[0]['tree']
-            rounds=[]
+            rounds=_verified_unretired_rounds(run)
         for node in tree['nodes'][:16]:
             for arm in node['pair_receipt']['experiment']['arms']:
                 expected=node['expected'][arm['arm_id']]
                 binding=arm['binding']
                 if binding['bound_expression']==expected['expression']:
                     bindings[expected['simulation_identity']]=binding['bindings']
-        # A retired summary independently verifies every sealed adaptive result.
+        # Both the archived and unretired paths authenticate every completed adaptive result.
         for record in rounds[:16]:
             child=record['child']
             bindings[child['row']['expression_hash']]={str(i):dict(dataset_id=d,field_id=f)
