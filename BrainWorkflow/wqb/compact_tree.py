@@ -462,6 +462,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 append_card(advisories, note)
         if not advisories:
             data.pop('operator_usage_advisories', None)
+    quality_field=None
     for op, args in preloads:
         preload_calls += 1
         if op == 'get_datafields' and (args.get('dataset_id'), args.get('search')) in parents:
@@ -498,8 +499,9 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             extra_rows=[]
             # A global alphabetical page can expose only one accounting source
             # for many consecutive forks. Spend at most two extra owner-budgeted
-            # reads on a different observed dataset, only if the existing page
-            # is concentrated and there is room for parent binding, model lookup
+            # reads: one exact historic quality field on alternating rounds,
+            # or a different dataset for concentrated pages. Reserve room
+            # for parent binding, model lookup
             # and independent validation. The ordinary page remains available.
             if ((seed_sample or wide_review) and resource_feedback is not None
                     and field_scope==brief.get('scope') and set(args)<={'offset','limit'}
@@ -512,8 +514,27 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 existing={d for d,_ in parents}
                 existing.update(row['dataset']['id'] for row in page['items'] if isinstance(row,dict)
                     and isinstance(row.get('dataset'),dict) and isinstance(row['dataset'].get('id'),str))
+                from wqb.resource_feedback import preferred_quality_field
+                offered=set(parents)|{(row['dataset']['id'],row['id']) for row in page['items']
+                    if isinstance(row,dict) and isinstance(row.get('id'),str)
+                    and isinstance(row.get('dataset'),dict) and isinstance(row['dataset'].get('id'),str)}
+                quality_field=preferred_quality_field(resource_feedback,offered)
                 skew,categories=concentrated_categories(page['items'])
-                if 0<len(existing)<3 or skew:
+                if quality_field:
+                    dataset,field=quality_field
+                    preload_calls+=1
+                    try:
+                        extra=preload_query('get_datafields',dict(dataset_id=dataset,search=field,limit=6))
+                        if extra.get('scope')==field_scope and isinstance(extra.get('items'),list):
+                            extra_rows=[row for row in extra['items'] if isinstance(row,dict)
+                                and row.get('id')==field and isinstance(row.get('dataset'),dict)
+                                and row['dataset'].get('id')==dataset]
+                            page=dict(page,items=extra_rows+page['items'])
+                    except InterruptedError:
+                        raise
+                    except (ValueError,OSError):
+                        pass
+                elif 0<len(existing)<3 or skew:
                     dataset_args=dict(limit=24)
                     offset=next_page_offset(resource_feedback,'datasets')
                     if offset:
@@ -545,7 +566,8 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 if not extra_rows:return sample
                 source=extra_rows[0]['dataset']['id']
                 if any(isinstance(row,dict) and isinstance(row.get('dataset'),dict)
-                       and row['dataset'].get('id')==source for row in sample):return sample
+                       and row['dataset'].get('id')==source and (quality_field is None or row.get('id')==quality_field[1])
+                       for row in sample):return sample
                 selected=_review_field_sample(dict(page,items=extra_rows),parents,brief['scope'],limit=1,feedback=resource_feedback)
                 return sample[:limit-1]+selected if selected else sample
             if seed_sample:
@@ -655,7 +677,13 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     if resource_feedback is not None and (seed_sample or wide_review):
         data['resource_allocation']=dict(
             comparable_pairs=resource_feedback['pairs'],pages=catalog_pages,
-            policy='Measured positive pair associations + low-observation rotation; not a whitelist or causal effect. Query beyond sample if needed.')
+            policy='Measured positive pair and absolute quality associations + low-observation rotation; not a whitelist or causal effect. Query beyond sample if needed.')
+        if quality_field and list(quality_field) in fields:
+            row=next(r for r in resource_feedback['fields'] if r[0]=='/'.join(quality_field))
+            data['resource_allocation']['measured_quality_card']=[*quality_field,row[1],row[5]]
+            data['resource_allocation']['quality_card_note']='[dataset,field,distinct measured arms,sum positive quality points (0-100 per arm)]; association only, not a qualification.'
+            if len(encode().encode('utf-8'))>MAX_BRIEF_BYTES:
+                del data['resource_allocation']['measured_quality_card'], data['resource_allocation']['quality_card_note']
         if len(encode().encode('utf-8'))>MAX_BRIEF_BYTES:
             del data['resource_allocation']
     # Recent actual paired observations have priority over the coarse partial
@@ -717,5 +745,5 @@ def instructions_for(task: dict) -> str:
         'Repair is separate and runs only after measurement. Set repair_recipe=null normally; optionally give a finite JSON rule hint if justified. Invalid hints are omitted, never used to block Scout. '
         'If model_preview_validation_available preview once via brain_research.query operation=validate arguments_json={"scout_draft":YOUR_COMPLETE_FINAL_OBJECT}, correct diagnostic before final. Stop only for an economic reason: action=stop,hypothesis=reason,graph=null,repair_recipe=null. Fix technical diagnostics instead of treating them as economic evidence. No calls at zero lookups. '
         + ('Measured immutable control; treatment may reuse parent_part or exact original operands for changed economic measurement. Distinct mechanism from feedback; do not swap fields in a rejected edit. Raw/vec_avg level same shape. Missing metrics unknown; same-window not proof of economic causation. ' if incremental else
-           'Both initial arms must be novel; avoid_exact_initial_arms, redesign the contrast on duplicate. Choose a predictive economic measurement, not automatically a raw level; justify comparability across firms or across time and its return horizon. ')
+           'Both initial arms must be novel; avoid_exact_initial_arms, redesign the contrast on duplicate. Choose a predictive economic measurement with a directional return prediction and data coverage/timing. Absolute firm-scale amounts or sparse event levels need a reason they predict returns rather than firm size; consider a relative measure or change if that is the actual hypothesis. Conditional directions need an explicit state and expected signed effect. ')
         + 'Task facts:\n')

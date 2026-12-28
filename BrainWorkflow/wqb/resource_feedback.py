@@ -12,7 +12,7 @@ MAX_BYTES = 28_000
 ID = re.compile(r'[A-Za-z0-9_.-]{1,120}\Z')
 NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,239}\Z')
 INTERPRETATION = ('Bounded comparable measured arms; exposure, novel-resource pairs, positive accepted pairs, '
-                  'historical check passes. Associations, not resource causality. Unknown or unshown remains searchable.')
+                  'historical check passes, bounded positive risk-adjusted quality points. Associations, not resource causality. Unknown or unshown remains searchable.')
 
 
 def _key_ok(kind, key):
@@ -37,8 +37,9 @@ def valid_feedback(value):
             return False
         seen=set()
         for row in rows:
-            if (type(row) is not list or len(row)!=5 or not _key_ok(kind,row[0])
-                    or row[0] in seen or any(type(n) is not int or not 0<=n<=2*MAX_PAIRS for n in row[1:])
+            if (type(row) is not list or len(row)!=6 or not _key_ok(kind,row[0])
+                    or row[0] in seen or any(type(n) is not int or not 0<=n<=2*MAX_PAIRS for n in row[1:5])
+                    or type(row[5]) is not int or not 0<=row[5]<=100*row[1]
                     or not 0<row[1]<=2*value['pairs'] or not 0<=row[3]<=row[2]<=min(row[1],value['pairs'])
                     or row[4]>row[1]):
                 return False
@@ -95,7 +96,7 @@ def _valid_arm(row,scope,settings,period):
 
 def summarize(comparisons, scope, settings, period, cursor, *, pages=None):
     """Do not count incomplete/technical outcomes or repeated measured children."""
-    stats={kind:defaultdict(lambda:[0,0,0,0]) for kind in KINDS}
+    stats={kind:defaultdict(lambda:[0,0,0,0,0]) for kind in KINDS}
     seen=set()
     children=set()
     pairs=0
@@ -122,6 +123,9 @@ def summarize(comparisons, scope, settings, period, cursor, *, pages=None):
                         if identity not in seen:
                             seen.add(identity)
                             stats[kind][key][0]+=1
+                            # A rejected increment can still be a useful absolute signal.
+                            # Bounded positive fitness/Sharpe agreement, not a submission proxy.
+                            stats[kind][key][4]+=round(100*max(0,min(1,arm['metrics']['sharpe'],arm['metrics']['fitness'])))
                             if arm.get('hard_pass') is True and arm.get('failed')==[] and arm.get('pending')==[]:
                                 stats[kind][key][3]+=1
             # Do not assume a missing baseline binding proves novelty.
@@ -139,7 +143,7 @@ def summarize(comparisons, scope, settings, period, cursor, *, pages=None):
     result=dict(cursor=cursor,pairs=pairs,interpretation=INTERPRETATION,pages=pages or {})
     for kind in KINDS:
         result[kind]=[[key,*counts] for key,counts in sorted(stats[kind].items(),
-            key=lambda x:(-x[1][2],-x[1][0],x[0]))[:MAX_ROWS]]
+            key=lambda x:(-x[1][3],-x[1][4]/x[1][0],-x[1][2],-x[1][0],x[0]))[:MAX_ROWS]]
     # Bounded historical hints are optional if unusual identifiers exhaust bytes.
     while not valid_feedback(result) and any(result[kind] for kind in KINDS):
         kind=max(KINDS,key=lambda k:len(json.dumps(result[k])))
@@ -161,11 +165,11 @@ def resource_order(keys, feedback, kind):
     offset=feedback['cursor']%len(ordered)
     tie={key:i for i,key in enumerate(ordered[offset:]+ordered[:offset])}
     def counts(key):
-        return stats.get(key,[0,0,0,0])
+        return stats.get(key,[0,0,0,0,0])
     evidence=sorted((key for key in keys if (counts(key)[1]>=2 and counts(key)[2]>0)
-                                           or (counts(key)[0]>=2 and counts(key)[3]>0)),
+                                           or (counts(key)[0]>=2 and (counts(key)[3]>0 or counts(key)[4]>0))),
         key=lambda key:(-counts(key)[3]/max(1,counts(key)[0]),
-                        -counts(key)[2]/max(1,counts(key)[1]),-counts(key)[2],tie[key]))
+                        -counts(key)[4]/max(1,counts(key)[0]),-counts(key)[2]/max(1,counts(key)[1]),-counts(key)[2],tie[key]))
     remaining=sorted((key for key in keys if key not in evidence),key=lambda key:(counts(key)[0],tie[key]))
     result=[]
     while evidence or remaining:
@@ -174,6 +178,22 @@ def resource_order(keys, feedback, kind):
         if remaining:
             result.append(remaining.pop(0))
     return result
+
+
+def preferred_quality_field(feedback, offered):
+    """Alternate one exact measured-quality card with ordinary exploration.
+
+    Only repeated scoped measurements qualify for a soft allocation hint.
+    The owner must still freshly retrieve the exact field; this is not a
+    hypothesis, proof of causality, or a substitute for current scope checks.
+    """
+    if not valid_feedback(feedback) or feedback['cursor']%2:
+        return None
+    offered=set(offered)
+    choices=[row[0] for row in feedback['fields'] if row[1]>=2 and row[5]>0
+             and tuple(row[0].split('/')) not in offered]
+    order=resource_order(choices,feedback,'fields')
+    return tuple(order[0].split('/')) if order else None
 
 
 def category_key(row):

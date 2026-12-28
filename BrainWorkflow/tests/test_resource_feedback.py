@@ -36,14 +36,14 @@ class ResourceFeedbackTests(unittest.TestCase):
         self.assertTrue(valid_feedback(feedback))
         self.assertEqual(feedback['pairs'],3)
         stats={row[0]:row[1:] for row in feedback['datasets']}
-        self.assertEqual(stats['old'],[4,0,0,0])
-        self.assertEqual(stats['news'],[1,1,0,0])
-        self.assertEqual(stats['earn'],[2,2,2,0])
+        self.assertEqual(stats['old'],[4,0,0,0,170])
+        self.assertEqual(stats['news'],[1,1,0,0,0])
+        self.assertEqual(stats['earn'],[2,2,2,0,170])
         self.assertNotIn('private',stats)
         self.assertNotIn('other',stats)
         ops={row[0]:row[1:] for row in feedback['operators']}
-        self.assertEqual(ops['multiply'],[1,1,0,0])
-        self.assertEqual(ops['subtract'],[2,2,2,0])
+        self.assertEqual(ops['multiply'],[1,1,0,0,0])
+        self.assertEqual(ops['subtract'],[2,2,2,0,170])
         self.assertEqual(resource_order(['earn','news','cold','old'],feedback,'datasets')[:2],['earn','cold'])
         self.assertEqual(set(resource_order(['earn','news','cold','old'],feedback,'datasets')),{'earn','news','cold','old'})
 
@@ -57,6 +57,84 @@ class ResourceFeedbackTests(unittest.TestCase):
         self.assertEqual(resource_order(['c','b','a'],f0,'datasets'),['a','b','c'])
         self.assertEqual(resource_order(['c','b','a'],f1,'datasets'),['b','c','a'])
         self.assertEqual(f0['pairs'],1)
+
+    def test_absolute_quality_ranks_a_repeated_positive_parent_even_without_accepted_child(self):
+        from wqb.resource_feedback import summarize,resource_order
+        a=arm('rank(a)', [('quality','a')],1.2,.8)
+        b=arm('ts_mean(a, 5)', [('quality','a')],1.1,.7)
+        c=arm('rank(c)', [('weak','c')],-.2,-.1)
+        d=arm('ts_mean(c, 5)', [('weak','c')],-.1,-.05)
+        f=summarize([pair(a,b,'rejected'),pair(c,d,'rejected'),pair(a,b,'rejected')],SCOPE,SETTINGS,PERIOD,0)
+        self.assertEqual(f['pairs'],2)
+        self.assertEqual(resource_order(['weak','quality','unseen'],f,'datasets')[:2],['quality','unseen'])
+        self.assertEqual(set(resource_order(['weak','quality','unseen'],f,'datasets')),{'quality','weak','unseen'})
+
+    def test_quality_ranking_prefers_nearer_gate_over_tiny_positive_copy(self):
+        from wqb.resource_feedback import summarize,resource_order
+        a=arm('rank(a)', [('quality','a')],1.25,.85)
+        b=arm('ts_mean(a, 5)', [('quality','a')],1.2,.8)
+        c=arm('rank(c)', [('weak','c')],-.2,-.1)
+        d=arm('rank(d)', [('tiny','d')],.02,.01)
+        e=arm('rank(e)', [('tiny','e')],.03,.02)
+        f=summarize([pair(a,b,'rejected'),pair(c,d),pair(c,e)],SCOPE,SETTINGS,PERIOD,0)
+        self.assertEqual(resource_order(['tiny','quality','unknown'],f,'datasets')[:2],['quality','unknown'])
+
+    def test_absolute_quality_sample_is_retrieved_exactly_without_expanding_the_card_budget(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import json
+        from wqb.compact_tree import planning_context
+        from wqb.research_tool_service import ToolBudget,compact_worker_preload
+        from wqb.resource_feedback import summarize
+        a=arm('rank(a)', [('quality','a')],1.2,.8)
+        b=arm('ts_mean(a, 5)', [('quality','a')],1.1,.7)
+        profile=summarize([pair(a,b,'rejected')],SCOPE,SETTINGS,PERIOD,0)
+        limits=dict(max_queries=12,max_validations=4,max_returned_bytes=32768)
+        rows=[dict(id='field'+str(i),dataset=dict(id='source'+str(i%4)),type='MATRIX',
+                   category=dict(id='cat'+str(i%4)),description='explore') for i in range(24)]
+        config=dict(retrieval_owner=dict(runs_root='unused'),**SCOPE,decay=0,neutralization='NONE',
+            truncation=.08,pasteurization='ON',unit_handling='VERIFY',nan_handling='OFF',language='FASTEXPR')
+        task=dict(brief=dict(scope=SCOPE,objective={},scout_fork_limit=5,tool_limits=limits,resource_feedback=profile),
+                  identity=dict(config=config,scope=SCOPE))
+        budget=ToolBudget(limits,scout_preview_only=True)
+        calls=[]
+        def get(op,args):
+            calls.append((op,args.copy()))
+            if op=='get_datafields' and args.get('dataset_id')=='quality':
+                return dict(scope=SCOPE,items=[dict(id='a',dataset=dict(id='quality'),type='MATRIX',description='exact'),
+                    dict(id='aa',dataset=dict(id='quality'),type='MATRIX',description='not exact')],count=2,next_offset=None)
+            if op=='get_datafields': return dict(scope=SCOPE,items=rows,count=10000,next_offset=24)
+            if op=='get_operators': return dict(scope=SCOPE,items=[dict(name='rank',definition='rank(x)',scope=['REGULAR'])],count=1,next_offset=None)
+            if op=='skill':return dict(text='method')
+            self.fail(op)
+        def query(op,args):return budget.execute(op,args,lambda op,args:compact_worker_preload(op,get(op,args)),origin='worker_preload')
+        # Load lazy imports before patching so module-level aliases cannot retain the test mock.
+        from wqb import account_identity_inventory, historical_exploration
+        with TemporaryDirectory() as tmp,patch('wqb.research_tasks.task_for_root',return_value=(Path(tmp),{})),patch('wqb.cli.read_compact_identity_history',return_value={}):
+            raw,aliases=planning_context(task,query)
+        self.assertIn(('get_datafields',dict(dataset_id='quality',search='a',limit=6)),calls)
+        self.assertIn(['quality','a'],aliases)
+        self.assertNotIn(['quality','aa'],aliases)
+        self.assertEqual(len(aliases),12)
+        self.assertEqual(json.loads(raw)['resource_allocation']['measured_quality_card'],['quality','a',2,150])
+        self.assertEqual(json.loads(raw)['remaining_model_returned_bytes'],32768-512-budget.returned_bytes)
+        self.assertEqual(json.loads(raw)['remaining_model_lookups'],limits['max_queries']-1-len(calls))
+
+    def test_exact_quality_selection_rotates_and_does_not_reoffer_current_fields(self):
+        from wqb.resource_feedback import summarize,preferred_quality_field,valid_feedback
+        a=arm('rank(a)', [('quality','a')],1.2,.8)
+        b=arm('ts_mean(a, 5)', [('quality','a')],1.1,.7)
+        low=arm('rank(b)', [('weak','b')],-.2,-.1)
+        worse=arm('ts_mean(b, 5)', [('weak','b')],-.1,-.05)
+        comparisons=[pair(a,b,'rejected'),pair(low,worse,'rejected')]
+        f=summarize(comparisons,SCOPE,SETTINGS,PERIOD,0)
+        self.assertEqual(preferred_quality_field(f,[]),('quality','a'))
+        self.assertIsNone(preferred_quality_field(f,[('quality','a')]))
+        self.assertIsNone(preferred_quality_field(summarize(comparisons,SCOPE,SETTINGS,PERIOD,1),[]))
+        f['fields'][0][5]=100000
+        self.assertFalse(valid_feedback(f))
+        self.assertIsNone(preferred_quality_field(f,[]))
 
     def test_feedback_is_not_a_gate_and_malformed_profile_uses_catalog_order(self):
         from wqb.resource_feedback import resource_order
@@ -413,10 +491,10 @@ class ResourceFeedbackTests(unittest.TestCase):
         missing=arm('rank(a)',[],.1,.1)
         child=arm('multiply(rank(a),b)', [('d','a'),('d','b')],.4,.3)
         f=summarize([pair(missing,child)],SCOPE,SETTINGS,PERIOD,0)
-        self.assertEqual(f['datasets'],[['d',1,0,0,0]])
+        self.assertEqual(f['datasets'],[['d',1,0,0,0,30]])
         known=arm('rank(a)', [('d','a')],.1,.1)
         f=summarize([pair(known,child)],SCOPE,SETTINGS,PERIOD,0)
-        self.assertEqual(f['datasets'],[['d',2,1,1,0]])
+        self.assertEqual(f['datasets'],[['d',2,1,1,0,40]])
 
     def test_failed_preflight_exposure_advances_catalog_without_quality_credit(self):
         from pathlib import Path
