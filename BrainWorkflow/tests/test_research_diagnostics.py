@@ -77,3 +77,13 @@ class ResearchDiagnosticsTests(unittest.TestCase):
         notes=design_measurement_advisories([d],rows)
         self.assertIn(('baseline','ranked_amount_level'),[(x['arm'],x['code']) for x in notes])
         self.assertIn(('treatment','denominator_not_proven_nonzero'),[(x['arm'],x['code']) for x in notes])
+
+    def test_vector_representative_is_explicitly_advisory_not_claim_of_grain(self):
+        from wqb.research_diagnostics import design_measurement_advisories
+        a=field('a','d')
+        rows=[dict(dataset_id='d',field_id='a',field_type='VECTOR',field_description='Reported quarterly profit')]
+        d=dict(baseline=call('vec_avg',a),treatment=call('rank',call('vec_avg',a)))
+        notes=design_measurement_advisories([d],rows)
+        self.assertEqual({x['arm'] for x in notes if x['code']=='vector_representative_level'}, {'baseline','treatment'})
+        self.assertTrue(all(x['severity']=='advisory' for x in notes))
+        self.assertEqual(d['baseline'],call('vec_avg',a))

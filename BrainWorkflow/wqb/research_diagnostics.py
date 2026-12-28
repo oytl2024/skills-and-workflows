@@ -46,6 +46,7 @@ def diagnose_feedback(review):
 
 
 ADVISORIES={
+    'vector_representative_level':'A VECTOR average is the representative observed level; do not assume a unique observation, equal economic weights, vector grain, or complete coverage.',
     'raw_amount_level':'Amount/count-like level as a signal: explain scale comparability rather than assuming returns predictability.',
     'ranked_amount_level':'Ranking an amount preserves its size ordering; it does not alone establish an economically scale-adjusted variable.',
     'incompatible_measure_hints':'Additive operands have different measurement hints. Units are not verified; justify a compatible representation.',
@@ -61,6 +62,9 @@ def design_measurement_advisories(designs,field_rows):
     hints={(r['dataset_id'],r['field_id']):field_measurement_hints(r).get('measure_hint','unknown')
            for r in field_rows if isinstance(r,dict) and isinstance(r.get('dataset_id'),str)
            and isinstance(r.get('field_id'),str)}
+    vector_fields={(r['dataset_id'],r['field_id']) for r in field_rows if isinstance(r,dict)
+                   and isinstance(r.get('dataset_id'),str) and isinstance(r.get('field_id'),str)
+                   and r.get('field_type')=='VECTOR'}
     result=[]
     raw={'amount_like','count'}
     ordinal={'rank','ts_rank'}
@@ -96,6 +100,8 @@ def design_measurement_advisories(designs,field_rows):
             if depth>48 or not isinstance(n,dict):return
             op=n.get('operator')
             args=[v for _,v in children(n)]
+            if op=='vec_avg' and len(args)==1 and args[0].get('kind')=='field' and (args[0].get('dataset_id'),args[0].get('field_id')) in vector_fields:
+                note('vector_representative_level')
             if op in ('+','-','add','subtract') and len(args)>=2:
                 a,b=domain(args[0]),domain(args[1])
                 if a not in ('literal','unknown') and b not in ('literal','unknown') and a!=b and (a in raw or b in raw):

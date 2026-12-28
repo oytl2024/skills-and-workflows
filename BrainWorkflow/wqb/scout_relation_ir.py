@@ -363,7 +363,7 @@ def generate_pairs(ir, parent, projection, *, role_projection=None):
             raise ValueError('IR role requires concise economic meaning')
         mode=role['projection']
         if mode not in ('level','mean','raw') or not isinstance(role['proxies'],list) or not 1<=len(role['proxies'])<=MAX_PROXIES:
-            raise ValueError('IR role requires level/mean projection and bounded exact proxies')
+            raise ValueError('IR role requires level/mean/raw observation and bounded exact proxies')
         choices=[]; errors=[]
         for pair in role['proxies']:
             if not isinstance(pair,list) or len(pair)!=2 or any(not isinstance(x,str) or not x or len(x)>256 for x in pair):
@@ -374,8 +374,11 @@ def generate_pairs(ir, parent, projection, *, role_projection=None):
                                role_projection(leaf) if role_projection is not None else (projection(leaf),'scalar'))
                 if kind not in ('nonnegative','scalar'):
                     raise ValueError('IR unrecognized field strength evidence')
-                if mode in ('level','raw') and resolved!=leaf:
-                    raise ValueError('IR level requires MATRIX; explicit mean needed for VECTOR')
+                # 'level' describes a stock observation, not a BRAIN container.
+                # Scoped projection supplies a MATRIX level as-is or a documented
+                # VECTOR mean. Raw is reserved for explicit typed open operators.
+                if mode=='raw' and resolved!=leaf:
+                    raise ValueError('IR raw projection must preserve the exact field')
                 if resolved!=leaf and resolved!=_call('vec_avg',leaf):
                     raise ValueError('IR proxy projection changed identity')
             except ValueError as exc:

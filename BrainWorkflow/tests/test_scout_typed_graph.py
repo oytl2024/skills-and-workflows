@@ -82,7 +82,10 @@ class TypedGraphTests(unittest.TestCase):
         self.assertEqual(actual['designs'][0]['treatment'],expected['designs'][0]['treatment'])
         self.assertIn('Redundant measured-parent role',actual['summary'])
         self.assertEqual(data['roles'][0]['projection'],'mean')
-        for changed in (dict(role('a'),projection='level'),dict(role('unrelated'),projection='mean'),
+        level=deepcopy(data);level['roles'][0]['projection']='level'
+        level_result=normalize_scout_wire(canon,dict(wire,graph=level),**kwargs)
+        self.assertEqual(level_result['designs'][0]['treatment'],expected['designs'][0]['treatment'])
+        for changed in (dict(role('a'),projection='raw'),dict(role('unrelated'),projection='mean'),
                         dict(role('a'),proxies=[dict(dataset='d',field='a'),dict(dataset='z',field='a')],projection='mean')):
             bad=deepcopy(data);bad['roles'][0]=changed
             with self.subTest(bad=changed),self.assertRaisesRegex(ValueError,'unused declared roles'):

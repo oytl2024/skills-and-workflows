@@ -139,8 +139,14 @@ class ScoutRelationIRTests(unittest.TestCase):
         self.assertEqual(rows[0][1],binary('+',parent,binary('*',literal(1),
             call('abs',call('ts_delta',call('vec_avg',field('b','d')),literal(5))))))
         ir['roles']['b']['projection']='level'
-        with self.assertRaisesRegex(ValueError,'MATRIX'):
+        # Level describes economic observation, not the platform container.
+        self.assertEqual(self.compile(ir,parent,lambda node:call('vec_avg',node)),rows)
+        ir['roles']['b']['projection']='raw'
+        with self.assertRaisesRegex(ValueError,'raw'):
             self.compile(ir,parent,lambda node:call('vec_avg',node))
+        ir['roles']['b']['projection']='level'
+        with self.assertRaisesRegex(ValueError,'missing type'):
+            self.compile(ir,parent,lambda node:(_ for _ in ()).throw(ValueError('missing type')))
         ir['base']=['role','b']
         with self.assertRaisesRegex(ValueError,'measured parent'):
             self.compile(ir,parent)

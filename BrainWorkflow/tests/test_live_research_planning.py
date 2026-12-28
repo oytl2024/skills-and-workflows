@@ -530,7 +530,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             if typed_predicate:
                 from tests.scout_graph_fixtures import graph_from_ir
                 ir=dict(roles=dict(a=dict(meaning='Fictional score',proxies=[['d','signal']],projection='mean'),
-                    b=dict(meaning='Fictional signed condition',proxies=[['new','novel']],projection='mean')),
+                    b=dict(meaning='Fictional signed condition',proxies=[['new','novel']],projection='level')),
                     base=['role','a'],treatment=['when',['is_positive',['role','b']],
                         ['attenuate',['parent'],['magnitude',['role','b']],['scale','moderate']],['parent']])
                 if typed_predicate=='relative':

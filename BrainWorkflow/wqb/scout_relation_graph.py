@@ -124,13 +124,13 @@ def _redundant_parent_role(role, parent):
     of a compound parent is not proven redundant. No field binding is guessed.
     """
     if not isinstance(parent,dict):return False
-    projection='level'
+    projections={'level'}
     if parent.get('kind')=='call' and parent.get('operator')=='vec_avg' and not parent.get('kwargs'):
         args=parent.get('args',[])
         if len(args)!=1:return False
-        parent=args[0];projection='mean'
+        parent=args[0];projections={'level','mean'}
     if not isinstance(parent,dict) or parent.get('kind')!='field':return False
-    return (role['projection']==projection and role['proxies']==[
+    return (role['projection'] in projections and role['proxies']==[
         dict(dataset=parent['dataset_id'],field=parent['field_id'])])
 
 def lower_graph(graph,*,incremental,selected=None,parent=None):
