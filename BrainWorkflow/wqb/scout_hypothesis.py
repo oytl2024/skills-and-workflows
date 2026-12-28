@@ -3,6 +3,7 @@
 AST checks certify structural evidence only, never the model's economic claim.
 """
 from copy import deepcopy
+from fractions import Fraction
 
 from wqb.expression_tools import expression_digest
 
@@ -357,6 +358,43 @@ def _raw_observation(node):
 
 REFERENCE_WRAPPERS={'rank','zscore','normalize','group_rank','group_zscore','group_normalize'}
 
+def _affine_effect(node):
+    """Exact affine action on one unchanged score; used only for branch contrast.
+
+    A constant multiplier on the entire score is Repair. The same multiplier
+    applied in an observed state changes the mapping from the score to returns.
+    Compare exact rational coefficients to avoid admitting identities such as
+    x*2 versus x+x. Other nonlinear expressions are opaque, not guessed.
+    """
+    kind=node['kind']
+    value=node.get('value')
+    if kind=='literal' and type(value) in (float,int):
+        try:
+            return None,Fraction(0),Fraction(str(value))
+        except (ValueError,OverflowError):
+            pass
+    opaque=(expression_digest(node),Fraction(1),Fraction(0))
+    if kind=='unary' and node['operator'] in ('+','-'):
+        key,a,b=_affine_effect(node['input'])
+        return (key,-a,-b) if node['operator']=='-' else (key,a,b)
+    relation=_relation(node)
+    if not relation:return opaque
+    op,args=relation
+    op=ARITHMETIC_ALIASES.get(op,op)
+    if len(args)!=2 or op not in ('add','subtract','multiply','divide'):return opaque
+    k1,a1,b1=_affine_effect(args[0]);k2,a2,b2=_affine_effect(args[1])
+    if op in ('add','subtract') and (k1==k2 or k1 is None or k2 is None):
+        sign=1 if op=='add' else -1
+        a,b=a1+sign*a2,b1+sign*b2
+        return (k1 or k2 if a else None),a,b
+    if op=='multiply':
+        if k1 is None:return (k2 if b1*a2 else None),b1*a2,b1*b2
+        if k2 is None:return (k1 if b2*a1 else None),b2*a1,b2*b1
+    if op=='divide' and k2 is None and b2:
+        return k1,a1/b2,b1/b2
+    return opaque
+
+
 def _semantic_shape(node,*,nested=False,measurement_input=False):
     """Parameter-insensitive structural measurement fingerprint, not economic truth.
 
@@ -393,9 +431,16 @@ def _semantic_shape(node,*,nested=False,measurement_input=False):
         if all(isinstance(v,dict) for v in (cond,yes,no)):
             y,n=_semantic_shape(yes,nested=nested),_semantic_shape(no,nested=nested)
             if op=='if_else':
-                if y==n:return y
                 if cond.get('kind')=='literal':return y if cond.get('value') else n
                 if not dynamic_predicate(cond):return y
+                if y==n:
+                    yes_effect,no_effect=_affine_effect(yes),_affine_effect(no)
+                    if (yes_effect[0] is None or yes_effect[0]!=no_effect[0]
+                            or yes_effect[1:]==no_effect[1:]):
+                        return y
+                    # Keep the distinct state-dependent action while ignoring
+                    # numerical size, which remains a Repair parameter.
+                    return ('conditional_affine',_semantic_shape(cond,nested=True),y)
             elif not dynamic_predicate(cond) and not dynamic_predicate(no):
                 return y
     is_measurement=op not in {'add','subtract','multiply','divide','and','or'} and op not in REPAIR_WRAPPERS

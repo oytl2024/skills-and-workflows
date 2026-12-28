@@ -55,6 +55,37 @@ class FeatureEngineeringTests(unittest.TestCase):
         self.assertEqual(generate_graph_pairs(graph('state_attenuate'),None,lambda n:n,incremental=False)[0],
                          (a,call('if_else',gate,binary('/',a,literal(1.5)),a)))
 
+    def test_compiled_state_modulation_is_admitted_by_economic_gate(self):
+        from wqb.scout_relation_graph import generate_graph_pairs
+        from wqb.scout_hypothesis import require_economic_extension, ScoutEconomicExtensionRejected
+        a,b=field('a','d'),field('b','d')
+        roles=[dict(meaning='signed predictive surprise',proxies=[dict(dataset='d',field='a')],projection='level'),
+               dict(meaning='relative default risk',proxies=[dict(dataset='d',field='b')],projection='level')]
+        nodes=[dict(kind='role',index=0),dict(kind='role',index=1),
+               dict(kind='parameter',category='scale',choice='small'),
+               dict(kind='predicate',op='peer_low',args=[1]),
+               dict(kind='relation',op='state_amplify',args=[0,3,2])]
+        for effect in ('state_amplify','state_attenuate'):
+            nodes[-1]['op']=effect
+            graph=dict(roles=roles,nodes=nodes,base=0,treatment=4)
+            for old,new in generate_graph_pairs(graph,None,lambda n:n,incremental=False):
+                self.assertEqual(require_economic_extension(old,new),'new_economic_variable')
+        condition=binary('<',call('rank',b),literal(.25))
+        gate=lambda yes,no:call('if_else',condition,yes,no)
+        self.assertEqual(require_economic_extension(a,gate(call('add',a,literal(1)),a)),
+                         'new_economic_variable')
+        self.assertEqual(require_economic_extension(a,call('if_else',binary('>',a,literal(0)),
+                         binary('*',a,literal(2)),a)), 'new_economic_decision_logic')
+        for no_effect in (gate(binary('*',a,literal(1)),a),
+                          gate(binary('+',a,literal(0)),a),
+                          gate(binary('*',a,literal(2)),binary('+',a,a)),
+                          gate(call('rank',a),a)):
+            with self.subTest(no_effect=no_effect),self.assertRaises(ScoutEconomicExtensionRejected):
+                require_economic_extension(a,no_effect)
+        with self.assertRaises(ScoutEconomicExtensionRejected):
+            require_economic_extension(gate(binary('*',a,literal(1.1)),a),
+                                       gate(binary('*',a,literal(1.2)),a))
+
     def test_explicit_scale_measurement_has_observed_zero_neutral_policy(self):
         a,b=field('a','d'),field('b','d');scale=call('abs',b)
         ir=dict(roles=dict(a=role('d','a'),b=role('d','b')),base=['role','a'],
