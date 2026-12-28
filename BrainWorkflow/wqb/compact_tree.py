@@ -107,17 +107,19 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     from wqb.full_semantic_model_worker import normalize_worker_answer
     from wqb.expression_planning import DESIGN_VERSION
     from wqb.scout_hypothesis import render_economic_hypothesis
-    from wqb.scout_relation_graph import lower_graph, generate_graph_pairs
+    from wqb.scout_relation_graph import lower_graph, generate_graph_pairs, normalize_graph_references
     if not isinstance(proposed,dict):
         raise ValueError('Scout output must be one object')
     # First give the model a precise graph-path error instead of an opaque
     # union error from the generic JSON transport.
-    ir=None
+    ir=None; graph_note=''; canonical_graph=None
     if proposed.get('action')=='fork' and isinstance(proposed.get('graph'),dict):
-        ir=lower_graph(proposed['graph'],incremental=incremental,parent=parent_ast)
+        canonical_graph,graph_note=normalize_graph_references(proposed['graph'],incremental=incremental)
+        ir=lower_graph(canonical_graph,incremental=incremental,parent=parent_ast)
     core=scout_wire_schema(canonical,incremental=incremental)
     core['properties'].pop('repair_recipe')
     value=normalize_worker_answer(core,{key:item for key,item in proposed.items() if key!='repair_recipe'})
+    if canonical_graph is not None:value['graph']=canonical_graph
     # This is advice for a later, measured Repair, not part of Scout validity.
     # Preserve valid finite proposals, but never guess a malformed rule.
     raw_recipe=proposed.get('repair_recipe')
@@ -153,7 +155,7 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     from wqb.scout_hypothesis import require_economic_extension, ScoutEconomicExtensionRejected, _substantive_fields
     from wqb.retrieval_research_planning import ScoutDuplicateArm
     pairs=generate_graph_pairs(value["graph"],parent_ast if incremental else None,mean_projection or (lambda node:node),incremental=incremental,role_projection=role_projection)
-    semantic_note=local_semantic_note(ir)
+    semantic_note=local_semantic_note(ir)+graph_note
     if len(ir['roles'])<len(value['graph']['roles']):
         semantic_note+=' Redundant measured-parent role declaration omitted; expression unchanged.'
     failures=[]; conflict=None; codes=[]
@@ -710,6 +712,7 @@ def instructions_for(task: dict) -> str:
         'Numeric relation {kind:"relation",op,args:[node_indexes]}; boolean predicate {kind:"predicate",op,args:[node_indexes]}. n=numeric score, c=condition, s=nonnegative strength, r=relative rank; r is valid strength. '
         + relation_reference() + '. '
         'positive_part is numeric; is_positive is x>0. For relative high/low state use peer_high/peer_low (cross-sectional rank) or history_high/history_low (own time-series rank, specify window). Local compiler picks threshold. above/below compare explicit numeric scores. Role node is direct signal; reverse_score negates. when requires predicate, not strength. increase/decrease additive vs amplify/attenuate magnitude. Explicit nonnegative strength and justified coefficient: raw 1–100 differs from 0–1; qualitative raw scale uncalibrated. window days/weeks/months, scale small/moderate. '
+        'Additive score shifts need compatible units; a relative upward/downward shift can use the base magnitude as strength. Amplify/attenuate changes magnitude, not a fixed return direction; state conditional when the score sign varies. '
         'Open relation {kind:"operator",name:exact operator,args:[indexes],kwargs:[{name,ref}]} uses scoped signature checks; for known parent subexpression {kind:"parent_part",path:[child indexes]} (left/right, args then sorted kwargs). No unused nodes or roles. treatment=index. '
         'Repair is separate and runs only after measurement. Set repair_recipe=null normally; optionally give a finite JSON rule hint if justified. Invalid hints are omitted, never used to block Scout. '
         'If model_preview_validation_available preview once via brain_research.query operation=validate arguments_json={"scout_draft":YOUR_COMPLETE_FINAL_OBJECT}, correct diagnostic before final. Stop only for an economic reason: action=stop,hypothesis=reason,graph=null,repair_recipe=null. Fix technical diagnostics instead of treating them as economic evidence. No calls at zero lookups. '

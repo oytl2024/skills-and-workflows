@@ -193,6 +193,31 @@ class ResourceFeedbackTests(unittest.TestCase):
             source.write_text('{}')
             self.assertIsNone(previous_catalog_pages(root,SCOPE))
 
+    def test_scope_rotation_keeps_older_dataset_page_after_other_regions(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from wqb.historical_exploration import _recent_catalog_exposures
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            other=SCOPE|{'region':'EUR'}
+            def task(name,scope):
+                runs=root/'research_tasks'/name/'runs';runs.mkdir(parents=True)
+                return dict(status='completed_no_candidate',selection=dict(scope=scope),runs_root=str(runs))
+            tasks=[task('other'+str(i),other) for i in range(12)]+[task('latest',SCOPE),task('older',SCOPE)]
+            field=dict(offset=48,limit=24,returned=24,count=10000,next_offset=72)
+            operator=dict(offset=0,limit=35,returned=35,count=104,next_offset=35)
+            dataset=dict(offset=0,limit=24,returned=24,count=291,next_offset=24)
+            seen=[]
+            def exposure(runs,scope):
+                self.assertEqual(scope,SCOPE);seen.append(runs.parent.name)
+                return {'fields':field,'operators':operator} if runs.parent.name=='latest' else {'datasets':dataset} if runs.parent.name=='older' else None
+            config=dict(scout_launch=True,ai_executor='codex')
+            with patch('wqb.console_start.read_start_request',return_value=dict(preplanned_config=config)),patch('wqb.resource_feedback.previous_catalog_pages',side_effect=exposure):
+                pages=_recent_catalog_exposures(root,tasks,SCOPE)
+            self.assertEqual(seen,['latest','older'])
+            self.assertEqual(pages,dict(fields=field,operators=operator,datasets=dataset))
+
     def test_current_feedback_uses_earlier_owned_measured_pages_only(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

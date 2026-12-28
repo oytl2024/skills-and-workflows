@@ -40,6 +40,83 @@ def graph_schema(incremental=None):
                base=NIL if incremental is True else REF if incremental is False else dict(anyOf=[REF,NIL]),
                treatment=REF)
 
+def normalize_graph_references(graph, *, incremental):
+    """Canonicalize a model's graph, without inventing a relation or parameter.
+
+    A forward reference in an acyclic graph is only an ordering problem. A
+    mistyped window/scale edge can be corrected only to the sole already
+    declared parameter of that exact category, currently unreferenced by any
+    node or root. All other dangling/ambiguous/cyclic graphs still fail the
+    original strict validator. The original model draft is never edited.
+    """
+    from collections import Counter
+    from copy import deepcopy
+    from heapq import heapify,heappop,heappush
+    from wqb.semantic_compilation import _check_schema
+    try:
+        _check_schema(graph_schema(incremental),graph)
+        if len(json.dumps(graph,ensure_ascii=False,allow_nan=False).encode())>MAX_RELATION_BYTES:
+            return graph,''
+    except (ValueError,TypeError,RecursionError):
+        return graph,''
+    if not 1<=len(graph['nodes'])<=MAX_NODES or len(graph['roles'])>MAX_ROLES:
+        return graph,''
+    result=deepcopy(graph);nodes=result['nodes'];n=len(nodes)
+    def dependencies(node):
+        kind=node['kind']
+        if kind in ('relation','predicate'):return list(node['args'])
+        if kind=='operator':return [*node['args'],*(kv['ref'] for kv in node['kwargs'])]
+        return []
+    roots=[result['treatment']]+([] if result['base'] is None else [result['base']])
+    if any(type(ref) is not int or not 0<=ref<n for ref in roots):return graph,''
+    usage=Counter(roots)
+    for node in nodes:usage.update(dependencies(node))
+    corrections=[]
+    def appropriate(ref,expected):
+        if type(ref) is not int or not 0<=ref<n:return False
+        target=nodes[ref]
+        return (target['kind']=='parameter' and target['category']==expected or
+                target['kind']=='literal' and type(target['value']) in (int,float) or target['kind']=='grid')
+    for node in nodes:
+        if node['kind'] not in ('relation','predicate'):continue
+        signature,_=RELATION_SIGNATURES[node['op']]
+        if len(signature)!=len(node['args']):return graph,''
+        for index,(ref,expected) in enumerate(zip(node['args'],signature)):
+            if expected not in ('window','scale') or appropriate(ref,expected):continue
+            matches=[j for j,c in enumerate(nodes) if c['kind']=='parameter' and c['category']==expected]
+            if len(matches)==1 and usage[matches[0]]==0:
+                replacement=matches[0]
+                node['args'][index]=replacement;usage[ref]-=1;usage[replacement]+=1
+                corrections.append(expected)
+    deps=[dependencies(node) for node in nodes]
+    if any(type(ref) is not int or not 0<=ref<n for children in deps for ref in children):return graph,''
+    outgoing=[[] for _ in nodes];degrees=[len(children) for children in deps]
+    for index,children in enumerate(deps):
+        for ref in children:outgoing[ref].append(index)
+    ready=[j for j,degree in enumerate(degrees) if degree==0];heapify(ready);order=[]
+    while ready:
+        j=heappop(ready);order.append(j)
+        for child in outgoing[j]:
+            degrees[child]-=1
+            if degrees[child]==0:heappush(ready,child)
+    if len(order)!=n:return graph,''
+    reordered=order!=list(range(n))
+    if not reordered and not corrections:return graph,''
+    mapped={old:new for new,old in enumerate(order)}
+    for node in nodes:
+        if node['kind'] in ('relation','predicate','operator'):
+            node['args']=[mapped[ref] for ref in node['args']]
+        if node['kind']=='operator':
+            for kw in node['kwargs']:kw['ref']=mapped[kw['ref']]
+    result['nodes']=[nodes[j] for j in order]
+    result['treatment']=mapped[result['treatment']]
+    if result['base'] is not None:result['base']=mapped[result['base']]
+    note=''
+    if corrections:
+        note+=' Rebound '+', '.join('one unique declared '+kind+' parameter reference' for kind in corrections)+'.'
+    if reordered:note+=' Canonicalized graph topological order.'
+    return result,note
+
 def _redundant_parent_role(role, parent):
     """Only an exact alias of the complete immutable parent is redundant.
 

@@ -128,6 +128,7 @@ RECENT_SCOUT_INTERPRETATION = ('Recent measured same-scope/window nonqualified S
     'when proposing a new initial contrast. Explore a distinct mechanism. Observations are not causal or independent validation.')
 MAX_RECENT_PAIRS = 2
 MAX_RECENT_TASKS = 8
+MAX_RESOURCE_TASKS = 32
 MAX_RECENT_EXPRESSION_BYTES = 256
 
 
@@ -159,15 +160,29 @@ def valid_recent_scout_outcomes(profile):
     return len(json.dumps(profile,ensure_ascii=False).encode('utf-8'))<=MAX_PROFILE_BYTES
 
 
-def _completed_scout_views(root, tasks, measurement_period):
+def _scope_task_rows(tasks,scope):
+    """Known incompatible scopes cannot consume the bounded local scan.
+
+    Unknown legacy selection metadata is not treated as a match: later
+    input-bound comparison/exposure checks must establish exact scope.
+    """
+    for task in tasks:
+        selection=task.get('selection')
+        actual=selection.get('scope') if isinstance(selection,dict) else None
+        if not isinstance(actual,dict) or all(key not in actual or (
+                type(actual[key]) is type(scope[target]) and actual[key]==scope[target])
+                for key,target in (('region','region'),('universe','universe'),('delay','delay'),
+                                   ('instrument_type','instrument_type'),('instrumentType','instrument_type'))):
+            yield task
+
+def _completed_scout_views(root, tasks, measurement_period, *, limit=MAX_RECENT_TASKS):
     """Bounded owning autonomous completed lanes, excluding externally seeded diagnostics."""
     from wqb.console_start import read_start_request
     from wqb.research_group import read_group
     from wqb.console_api import _lane
     from wqb.llm_executor import EXTERNAL_RESEARCH_INPUTS
-    for task in tasks[:MAX_RECENT_TASKS]:
-        if task.get('status') not in ('completed_no_candidate','awaiting_submission'):
-            continue
+    from itertools import islice
+    for task in islice((row for row in tasks if row.get('status') in ('completed_no_candidate','awaiting_submission')),limit):
         try:
             run_root=_safe(Path(task['runs_root'])); group_path=_safe(Path(task['group_dir']))
             if (run_root.name!='runs' or run_root.parent.parent!=root/'research_tasks'
@@ -263,10 +278,10 @@ def _recent_catalog_exposures(root,tasks,scope):
     from wqb.console_start import read_start_request
     from wqb.llm_executor import EXTERNAL_RESEARCH_INPUTS
     from wqb.research_tasks import TERMINAL
-    from wqb.resource_feedback import previous_catalog_pages
+    from wqb.resource_feedback import previous_catalog_pages,KINDS
+    from itertools import islice
     pages={}
-    for task in tasks[:MAX_RECENT_TASKS]:
-        if task.get('status') not in TERMINAL:continue
+    for task in islice((row for row in _scope_task_rows(tasks,scope) if row.get('status') in TERMINAL),MAX_RESOURCE_TASKS):
         try:
             run_root=_safe(Path(task['runs_root']))
             if run_root.name!='runs' or run_root.parent.parent!=root/'research_tasks':continue
@@ -277,7 +292,7 @@ def _recent_catalog_exposures(root,tasks,scope):
             offered=previous_catalog_pages(run_root,scope)
             if offered:
                 for kind,page in offered.items():pages.setdefault(kind,page)
-            if set(pages)=={'fields','operators'}:break
+            if set(pages)==set(KINDS):break
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,RuntimeError):
             continue
     return pages or None
@@ -297,7 +312,8 @@ def workspace_scout_feedback(root: Path,scope: dict,measurement_period: dict,set
     profile=dict(kind='recent_measured_scout_pairs',pairs=[],interpretation=RECENT_SCOUT_INTERPRETATION)
     comparisons=[]
     pages=_recent_catalog_exposures(root,tasks,scope) if settings is not None else None
-    for run,view in _completed_scout_views(root,tasks,measurement_period):
+    for run,view in _completed_scout_views(root,list(_scope_task_rows(tasks,scope)),measurement_period,
+                                               limit=MAX_RESOURCE_TASKS if settings is not None else MAX_RECENT_TASKS):
         if settings is not None:
             if len(comparisons)<MAX_PAIRS:
                 from itertools import islice

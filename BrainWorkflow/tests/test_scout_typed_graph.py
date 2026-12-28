@@ -70,6 +70,40 @@ class TypedGraphTests(unittest.TestCase):
             with self.subTest(bad=changed),self.assertRaisesRegex(ValueError,'unused declared roles'):
                 normalize_scout_wire(canon,dict(wire,graph=bad),**kwargs)
 
+    def test_model_graph_unique_declared_parameter_can_repair_reference_and_order(self):
+        from copy import deepcopy
+        from wqb.compact_tree import normalize_scout_wire
+        from wqb.retrieval_research_planning import design_schema
+        from tests.test_expression_tools import field
+        from tests.test_model_schema_transport import fictional_scout_hypothesis
+        parent=dict(kind='unary',operator='-',input=field('a','d'))
+        nodes=[dict(kind='parent'),dict(kind='role',index=0),
+            dict(kind='predicate',op='peer_low',args=[1]),
+            dict(kind='relation',op='magnitude',args=[0]),
+            dict(kind='relation',op='increase',args=[0,3,6]),
+            dict(kind='parameter',category='scale',choice='small'),
+            dict(kind='relation',op='when',args=[2,4,0])]
+        bad=dict(roles=[role('b')],nodes=nodes,base=None,treatment=6)
+        canon=deepcopy(bad);canon['nodes'][4],canon['nodes'][5]=canon['nodes'][5],canon['nodes'][4]
+        canon['nodes'][5]['args']=[0,3,4];canon['nodes'][6]['args']=[2,5,0]
+        wire=dict(action='fork',hypothesis=fictional_scout_hypothesis('Test a state-dependent improvement.'),graph=bad,repair_recipe=None)
+        schema=design_schema(expression_tool=True);kw=dict(incremental=True,parent_ast=parent)
+        expected=normalize_scout_wire(schema,dict(wire,graph=canon),**kw)
+        before=deepcopy(wire)
+        fixed=normalize_scout_wire(schema,wire,**kw)
+        self.assertEqual(fixed['designs'][0]['baseline'],expected['designs'][0]['baseline'])
+        self.assertEqual(fixed['designs'][0]['treatment'],expected['designs'][0]['treatment'])
+        self.assertEqual(wire,before)
+        self.assertIn('declared scale parameter reference',fixed['summary'])
+        forward=deepcopy(bad);forward['nodes'][4]['args'][2]=5
+        merely_ordered=normalize_scout_wire(schema,dict(wire,graph=forward),**kw)
+        self.assertEqual(merely_ordered['designs'][0]['treatment'],expected['designs'][0]['treatment'])
+        self.assertIn('topological order',merely_ordered['summary'])
+        ambiguous=deepcopy(bad);ambiguous['nodes'].append(dict(kind='parameter',category='scale',choice='moderate'))
+        with self.assertRaises(ValueError):normalize_scout_wire(schema,dict(wire,graph=ambiguous),**kw)
+        cycle=deepcopy(forward);cycle['nodes'][3]['args']=[4]
+        with self.assertRaises(ValueError):normalize_scout_wire(schema,dict(wire,graph=cycle),**kw)
+
     def test_unreachable_nodes_rejected(self):
         data=graph();data['nodes'].append(dict(kind='literal',value=99))
         with self.assertRaises(ValueError):lower_graph(data,incremental=False)
