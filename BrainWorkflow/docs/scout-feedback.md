@@ -145,9 +145,18 @@ operator nodes use one deterministic scoped compilation path. See
 [Scout economic relation IR](scout-relation-ir.md).
 
 Structural checks derive the economic category from the actual constructed
-AST. An extension needs a substantive new variable, a changed data-dependent
-decision or changed interaction preserving prior economic operands. Cosmetic
-rank/window tuning belongs to Repair. Obvious cancellation does not count.
+AST. The immutable control remains the measured or initial baseline, but the
+treatment may reuse its exact observed operands in a new measurement,
+function structure, variable interaction, substantive new field or changed
+state-dependent decision. The IR relation list is not an allowlist: every
+open operator must pass the same scoped catalog/compiler validation. Pure
+window/parameter, affine rescaling, final rank/normalization and smoothing of an existing formulated score is
+Repair. Temporal aggregates of a raw observed variable can be a new
+measurement (historical level rather than current level). A rank before a distinct measurement (for example, a delta
+of cross-sectional rank) can change the economic quantity measured. Obvious
+cancellation, dropped prior signal, dead gate-only replacement and hidden
+parameter retuning do not establish an increment. The structural fingerprint
+is not a causal or algebraic-equivalence proof.
 A measured rejected single-variable economic form cannot be repeated merely
 by swapping a field on the same parent; the narrow check does not ban
 multiplication or new decision/interaction logic. No model-supplied label
@@ -167,7 +176,9 @@ metadata is factored into a shared map; conflicting observations stay explicit.
 `full=true` with the same query filters returns all original metadata from the
 same task cache. Worker preloads and compiler receipts retain the original
 payload; presentation does not change the platform request, field authority or
-resource binding. Explicit contradictory per-row scope is rejected on binding;
+resource binding. Page rotation advances from the latest input-bound measured
+model allocation receipt in the exact scope, including prior tasks whose draft
+failed. Such exposures do not count as measured strategy performance. Explicit contradictory per-row scope is rejected on binding;
 missing per-row scope is not fabricated.
 
 The normal saved configuration may set `scout_reasoning_effort` to `low` or

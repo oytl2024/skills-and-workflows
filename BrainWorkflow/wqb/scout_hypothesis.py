@@ -204,6 +204,8 @@ def _substantive_fields(node):
                 if match is None:retained.append(value)
                 else:negative.pop(match)
             return set().union(*(_substantive_fields(part) for part in retained+negative))
+    if node.get('kind')=='call' and node.get('operator')=='power' and len(node['args'])==2 and node['args'][1]=={'kind':'literal','value':0}:
+        return set()
     if node.get('kind')=='call' and node.get('operator') in NORMALIZATION:
         # The grouping/exposure input used only for normalization does not
         # establish a new prediction mechanism. Keep signal-side dependencies.
@@ -314,24 +316,163 @@ def render_economic_hypothesis(value):
             f"Alternative: {claims['alternative']}. Falsifier: {claims['falsifier']}.")
 
 
+# Narrow *Repair-only* equivalences, not a whitelist of economic operators.
+# All other scoped, compiler-valid functions remain open to a new measurement
+# hypothesis. These equivalences deliberately ignore simple normalization,
+# affine reweighting, smoothing, and numerical tuning of the same measurement.
+REPAIR_WRAPPERS=NORMALIZATION | {'rank','zscore','normalize','scale','winsorize','quantile',
+    'ts_mean','ts_decay_linear','hump','ts_backfill','reverse','negate'}
+ARITHMETIC_ALIASES={'+':'add','-':'subtract','*':'multiply','/':'divide'}
+
+
+def score_fields(node):
+    """Observed variables affecting the score, excluding gate-only and normalization inputs."""
+    if node.get('kind')=='field':return exact_fields(node)
+    if node.get('kind')=='call':
+        op=node['operator']
+        if op in NORMALIZATION:
+            signal=_argument(node,('x',0))
+            return score_fields(signal) if isinstance(signal,dict) else set()
+        if op in DECISION_GATES:
+            cond,yes,no=(_argument(node,role) for role in DECISION_GATES[op])
+            if not all(isinstance(v,dict) for v in (cond,yes,no)):return set()
+            if op=='trade_when':
+                if cond.get('kind')=='literal' and type(cond.get('value')) in (int,float,bool) and cond['value']<=0:return set()
+                if no.get('kind')=='literal' and type(no.get('value')) in (int,float,bool) and no['value']>0:return set()
+                return score_fields(yes)
+            if cond.get('kind')=='literal':
+                return score_fields(yes if cond.get('value') else no)
+            if not dynamic_predicate(cond):
+                return score_fields(yes) if same(yes,no) else set()
+            return score_fields(yes)|score_fields(no)
+    return _substantive_fields(node) & set().union(*(score_fields(part) for _,part in children(node)))
+
+
+TIME_AGGREGATES={'ts_mean','ts_decay_linear'}
+
+def _raw_observation(node):
+    # Explicit VECTOR reduction can be the scalar observed variable too.
+    return node.get('kind')=='field' or (node.get('kind')=='call' and node.get('operator','').startswith('vec_')
+        and len(node.get('args',[]))==1 and node['args'][0].get('kind')=='field' and not node.get('kwargs'))
+
+REFERENCE_WRAPPERS={'rank','zscore','normalize','group_rank','group_zscore','group_normalize'}
+
+def _semantic_shape(node,*,nested=False,measurement_input=False):
+    """Parameter-insensitive structural measurement fingerprint, not economic truth.
+
+    Discard obvious affine tuning, pure smoothing/normalization and repeated
+    additive contributions. Preserve every other data-dependent operator and
+    its operands, including novel/unknown-to-this-module valid functions.
+    """
+    kind=node['kind']
+    if kind=='field':return ('field',node['dataset_id'],node['field_id'])
+    if not _substantive_fields(node):return ('constant',)
+    op=node.get('operator')
+    if kind=='unary':
+        part=_semantic_shape(node['input'],nested=nested,measurement_input=measurement_input)
+        if op=='+' or op=='-' and not nested:return part
+        if op=='-':return ('negate',part)
+        return ('unary',op,part)
+    if kind=='binary':
+        args=[node['left'],node['right']];kwargs={}
+    elif kind=='call':
+        args=node['args'];kwargs=node['kwargs']
+    else:return ('constant',)
+    op=ARITHMETIC_ALIASES.get(op,op)
+    if op in REPAIR_WRAPPERS:
+        signal=args[0] if args else kwargs.get('x')
+        if isinstance(signal,dict):
+            part=_semantic_shape(signal,nested=nested,measurement_input=measurement_input)
+            if op in ('reverse','negate') and nested:return ('negate',part)
+            # A final rank/normalizer is cosmetic; rank *before* a change,
+            # dispersion, comparison, or another meaningful statistic can
+            # alter what is measured, so retain the input reference transform.
+            if not (measurement_input and op in REFERENCE_WRAPPERS or op in TIME_AGGREGATES and _raw_observation(signal)):return part
+    if op in DECISION_GATES:
+        cond,yes,no=(_argument(node,role) for role in DECISION_GATES[op])
+        if all(isinstance(v,dict) for v in (cond,yes,no)):
+            y,n=_semantic_shape(yes,nested=nested),_semantic_shape(no,nested=nested)
+            if op=='if_else':
+                if y==n:return y
+                if cond.get('kind')=='literal':return y if cond.get('value') else n
+                if not dynamic_predicate(cond):return y
+            elif not dynamic_predicate(cond) and not dynamic_predicate(no):
+                return y
+    is_measurement=op not in {'add','subtract','multiply','divide','and','or'} and op not in REPAIR_WRAPPERS
+    if not kwargs and args:
+        if op in ('max','min') and all(same(args[0],v) for v in args[1:]):
+            return _semantic_shape(args[0],nested=nested,measurement_input=measurement_input)
+        if op in ('power','signed_power') and len(args)==2 and args[1].get('kind')=='literal' and args[1].get('value')==1:
+            return _semantic_shape(args[0],nested=nested,measurement_input=measurement_input)
+        if op=='abs' and len(args)==1 and args[0].get('operator')=='abs':
+            return _semantic_shape(args[0],nested=nested,measurement_input=measurement_input)
+    parts=[_semantic_shape(v,nested=True,measurement_input=is_measurement) for v in args]
+    named=tuple((k,_semantic_shape(v,nested=True,measurement_input=is_measurement)) for k,v in sorted(kwargs.items()))
+    substantive=[v for v in parts if v!=('constant',)]
+    if op in ('add','subtract','multiply','divide') and not named:
+        if len(substantive)==1 and (op!='divide' or parts[0]!=('constant',)):
+            signs=[v.get('value') for v in args if v.get('kind')=='literal' and type(v.get('value')) in (int,float)]
+            negative=(op=='subtract' and parts[0]==('constant',) or op in ('multiply','divide') and sum(v<0 for v in signs)%2==1)
+            return ('negate',substantive[0]) if nested and negative else substantive[0]
+        if op in ('add','multiply'):
+            flattened=[]
+            for v in substantive:
+                if v and v[0]==op and len(v)==2:flattened.extend(v[1])
+                else:flattened.append(v)
+            if op=='add':flattened=list(set(flattened))
+            if len(flattened)==1:return flattened[0]
+            return (op,tuple(sorted(flattened,key=repr)))
+    if op in ('and','or') and not named:
+        unique=tuple(sorted(set(parts),key=repr))
+        if len(unique)==1:return unique[0]
+        return (op,unique)
+    return ('op',op,tuple(parts),named)
+
+
+def _retuned_existing_measurement(base,child):
+    """Do not hide an ordinary window/threshold retune inside a novel fork.
+
+    If a data-dependent operator and exact inputs survive with an identical
+    nonliteral structure but different literal controls, an exact copy of the
+    original measurement must also survive. Distinct new measurements remain
+    legal, including new operators and changed multi-variable relationships.
+    """
+    after={}
+    for part in walk(child):
+        key=expression_digest(_predicate_shape(part))
+        after.setdefault(key,set()).add(expression_digest(part))
+    for part in walk(base):
+        if part['kind'] not in ('call','binary') or not _substantive_fields(part):continue
+        if not any(v.get('kind')=='literal' for _,v in children(part)):continue
+        key=expression_digest(_predicate_shape(part))
+        if key in after and expression_digest(part) not in after[key]:return True
+    return False
+
+
 def require_economic_extension(base, child):
-    """Return structural evidence of a new variable, decision rule or interaction."""
+    """Retain economic inputs and identify structural change, not a causal proof."""
     try:
-        old_fields, new_fields = exact_fields(base), exact_fields(child)
-        region = local_insertion(base, child)
-        if region is not None:
-            if (old_fields < new_fields and new_fields-old_fields <= _substantive_fields(child)):
+        old_fields,new_fields=exact_fields(base),exact_fields(child)
+        old_signal,new_signal=_substantive_fields(base),_substantive_fields(child)
+        if (old_signal and old_signal<=new_signal and score_fields(base)<=score_fields(child)
+                and old_fields<=new_fields and new_fields-old_fields<=new_signal
+                and _semantic_shape(base)!=_semantic_shape(child)
+                and not _retuned_existing_measurement(base,child)):
+            if old_fields<new_fields:
                 return 'new_economic_variable'
-            if old_fields == new_fields and (new_decision_logic(*region) or extended_decision_condition(base,child)):
+            region=local_insertion(base,child)
+            if region is not None and (new_decision_logic(*region) or extended_decision_condition(base,child)):
                 return 'new_economic_decision_logic'
-        if old_fields == new_fields and len(old_fields) >= 2:
-            known=interaction_keys(base)
-            if ((region is not None and _inserted_interaction(*region,known))
-                    or _single_relation_change(base,child,known)):
-                return 'new_economic_interaction'
+            if len(old_signal)>=2:
+                known=interaction_keys(base)
+                if ((region is not None and _inserted_interaction(*region,known))
+                        or _single_relation_change(base,child,known)):
+                    return 'new_economic_interaction'
+                return 'new_economic_function_structure'
+            return 'new_economic_measurement'
     except (AttributeError,KeyError,TypeError,RecursionError) as error:
         raise ValueError('Scout requires valid structural AST nodes before economic extension') from error
-    raise ScoutEconomicExtensionRejected('Scout structural extension must preserve prior economic operands and add a new exact field, data-dependent decision gate or distinct cross-variable interaction; same-hypothesis function/operator/parameter tuning belongs to Repair')
+    raise ScoutEconomicExtensionRejected('Scout structural extension must preserve prior economic operands and change measurement, function structure, decision or variable information; same-measurement parameter, affine, cosmetic normalization and smoothing tuning belongs to Repair')
 
 
 def repeats_rejected_single_variable_edit(base, rejected, proposed):

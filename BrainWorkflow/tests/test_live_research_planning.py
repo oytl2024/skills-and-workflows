@@ -412,7 +412,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False, documented_strength=False, typed_predicate=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False, documented_strength=False, typed_predicate=False, measurement_fork=False):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -541,6 +541,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 wire['hypothesis']['expected_return_a_vs_b']='conditional' if typed_predicate=='relative' else 'weaker_signal'
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
+            if measurement_fork:
+                from tests.test_model_schema_transport import fictional_scout_hypothesis
+                from tests.scout_graph_fixtures import graph_from_ir
+                ir=dict(roles=dict(a=dict(meaning='Fictional level',proxies=[['d','signal']],projection='level')),
+                        base=['peer_level',['role','a']],treatment=['change',['role','a'],5])
+                wire['graph']=graph_from_ir(ir)
+                wire['hypothesis']=fictional_scout_hypothesis(
+                    'Change of the observed variable measures revisions instead of its absolute level.')
+                preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
+                self.assertTrue(preview['valid'],preview)
+                self.assertEqual(preview['scout_expansion']['kind'],'new_economic_measurement')
             if field_object_wire:
                 left={'$':'d','field':'signal'}; right={'$':'new','field':'novel'}
                 from tests.scout_graph_fixtures import graph_from_asts
@@ -768,6 +779,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(node['expected']['baseline']['expression'],'rank(signal)')
         self.assertEqual(node['expected']['treatment']['expression'],'if_else(rank(vec_avg(novel)) > 0.75, rank(signal), 0)')
 
+    def test_normal_same_field_measurement_fork_seals_without_new_field(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,measurement_fork=True)
+        self.assertEqual(len(models),1)
+        from wqb.research_tree import _load
+        run=scoped.runs_root/group['lanes'][0]['run_id']
+        tree,_=_load(run)
+        node,=tree['tree']['nodes']
+        self.assertEqual(node['expected']['baseline']['expression'],'rank(signal)')
+        self.assertEqual(node['expected']['treatment']['expression'],'ts_delta(signal, 5)')
+
     def test_normal_start_accepts_exact_graph_field_pairs_in_one_model_response(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,
             parent_case='field_object_fixture',field_object_wire=True)
@@ -951,7 +972,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
             self.assertEqual(json.loads((old_job/'job.json').read_text()),exited)
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False,preview_stop=False,slow_feedback=False,ir_wire=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False,preview_stop=False,slow_feedback=False,ir_wire=False,measurement_feedback=False):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -984,7 +1005,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             baseline,treatment=(node['expected'][key] for key in ('baseline','treatment'))
             period=baseline['period']
             name,dataset=('signal','d') if index==0 else ('other','e')
-            child_expression=(f"add({treatment['expression']}, novel)" if parent_case else _decision_expression(treatment['expression'],name))
+            child_expression=(f"ts_delta({treatment['expression']}, 5)" if measurement_feedback else f"add({treatment['expression']}, novel)" if parent_case else _decision_expression(treatment['expression'],name))
             expected[member]=(baseline,treatment,name,dataset)
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=.3,fitness=.2,turnover=.2,returns=.02),
@@ -1104,6 +1125,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             return value
         model_calls=[]
         feedback_sizes=[]
+        measured_transform=[]
         def model_transport(argv,*args):
             if '--output-last-message' not in argv:
                 # Exercise the worker's actual exit contract, including failures.
@@ -1228,7 +1250,16 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
             if invalid_feedback:
                 proposed['designs'][0]['treatment']=call('ts_mean',base,literal(5))
+            if measurement_feedback:
+                proposed['designs'][0]['treatment']=call('ts_delta',base,literal(5))
+                proposed['designs'][0]['hypothesis']='Change of the measured prediction tests the repricing of its signal rather than the level.'
+                measured_transform.append('ts_delta('+parent+', 5)')
             wire=scout_wire_answer(schema,proposed,incremental=True)
+            if measurement_feedback:
+                from wqb.retrieval_research_planning import query_design_task
+                preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
+                self.assertTrue(preview['valid'],preview)
+                self.assertEqual(preview['scout_expansion']['kind'],'new_economic_measurement')
             if ir_wire:
                 role=['role','a']
                 ir=dict(roles=dict(a=dict(meaning='Fictional observed signal',proxies=[[dataset,name]],projection='level')),
@@ -1500,6 +1531,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(len(delayed_child),1)
             self.assertEqual(transport.calls.count(('GET',delayed_child[0])),2)
         self.assertEqual(len(transport.posted),cap, [p.read_text() for p in scoped.runs_root.rglob('planning_feedback.json')] if raw_feedback else '')
+        if measurement_feedback:
+            baseline,_,_,_=expected[runs[0]]
+            self.assertEqual(len(measured_transform),1)
+            self.assertEqual(transport.posted[-1],cli.simulation_identity_hash(measured_transform[0],baseline['settings']))
         if ir_wire:
             baseline,treatment,_,_=expected[runs[0]]
             self.assertEqual(baseline['expression'],'rank(signal)')
@@ -1591,6 +1626,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
 
     def test_normal_ir_initial_and_feedback_choose_only_one_legal_relation_each(self):
         self._incremental_normal_driver(cap=3,depth=2,ir_wire=True)
+
+    def test_normal_feedback_same_variable_new_measurement_reuses_control(self):
+        self._incremental_normal_driver(cap=3,depth=2,measurement_feedback=True)
 
     def test_normal_feedback_child_waits_through_platform_retry_after_over_two_minutes(self):
         self._incremental_normal_driver(cap=3,depth=2,slow_feedback=True)

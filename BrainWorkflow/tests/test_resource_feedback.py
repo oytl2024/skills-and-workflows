@@ -231,3 +231,36 @@ class ResourceFeedbackTests(unittest.TestCase):
         known=arm('rank(a)', [('d','a')],.1,.1)
         f=summarize([pair(known,child)],SCOPE,SETTINGS,PERIOD,0)
         self.assertEqual(f['datasets'],[['d',2,1,1,0]])
+
+    def test_failed_preflight_exposure_advances_catalog_without_quality_credit(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import hashlib,json
+        from wqb.historical_exploration import workspace_scout_feedback
+        from wqb.resource_feedback import allocation_snapshot,summarize,next_page_offset
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            def create_task(key,offset,status):
+                run=root/'research_tasks'/key/'runs'
+                directory=run/'start_preflight/preplanned/owned/retrieval/lane-0/stages/ai/ai_checkpoint_runs/checkpoint/attempt'
+                directory.mkdir(parents=True)
+                page=dict(offset=offset,limit=24,returned=24,count=100,next_offset=offset+24)
+                data=dict(scope=SCOPE,fields=[['d','signal','MATRIX','description']],signatures=['rank(x)'],
+                          resource_allocation=dict(pages={'fields':page}))
+                profile=summarize([],SCOPE,SETTINGS,PERIOD,1)
+                source=directory/'input.json';source.write_text(json.dumps(dict(checkpoint_type='retrieval_research_plan')))
+                (directory/'planning_token_usage.json').write_text(json.dumps(dict(checkpoint_type='retrieval_research_plan',
+                    input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),resource_allocation=allocation_snapshot(data,profile),
+                    attempts=[dict(status='measured')])))
+                return dict(task_id=key,status=status,runs_root=str(run),group_dir=str(run/'research_groups'/'g'))
+            rows=[create_task('newer',24,'failed'),create_task('older',0,'completed_no_candidate')]
+            config=dict(scout_launch=True,ai_executor='codex',measurement_period=PERIOD)
+            def request(run):
+                return dict(status='cancelled' if run.parent.name=='newer' else 'completed',
+                            passed=run.parent.name!='newer',preplanned_config=config,group_dir=str(run/'research_groups'/'g'),
+                            group_dispatch=dict(status='acknowledged'))
+            with patch('wqb.research_tasks.list_tasks',return_value=rows),patch('wqb.console_start.read_start_request',side_effect=request),patch('wqb.historical_exploration._completed_scout_views',return_value=[]):
+                _,profile=workspace_scout_feedback(root,SCOPE,PERIOD,SETTINGS)
+            self.assertEqual(profile['pairs'],0)
+            self.assertEqual(next_page_offset(profile,'fields'),48)

@@ -104,23 +104,6 @@ def _check_ast(node):
         raise _SkipCandidate('IR expanded structural AST exceeds byte bound')
 
 
-def _parent_score(value):
-    if not isinstance(value,list) or not value:return False
-    op=value[0]
-    if op in ('parent','parent_part'):return True
-    if op=='open':
-        name,pos,kw=value[1:]
-        if name in OPEN_PREDICATES:return False
-        if name=='if_else':
-            return any(_parent_score(pos[i] if len(pos)>i else kw.get(key)) for i,key in ((1,'x'),(2,'y')))
-        if name=='trade_when':
-            return _parent_score(pos[1] if len(pos)>1 else kw.get('y'))
-        return any(_parent_score(x) for x in [*pos,*kw.values()])
-    if op in (*PREDICATE_RELATIONS,'role','grid','window','scale'):return False
-    parts=value[2:] if op=='when' else value[2:3] if op=='hold_until' else value[1:]
-    return any(_parent_score(child) for child in parts)
-
-
 def _keys(value, expected, description):
     if not isinstance(value, dict) or set(value) != set(expected):
         raise ValueError('IR requires ' + description)
@@ -380,10 +363,10 @@ def generate_pairs(ir, parent, projection, *, role_projection=None):
         if None in base_refs or not base_refs:
             raise ValueError('Initial IR base must be a signal, not a constant: use at least one declared ["role",name] in base; no ["parent"] in base. Treatment uses ["parent"] for that base.')
     _references(ir['treatment'],treatment_refs)
-    if None not in treatment_refs or (base_refs | (treatment_refs-{None}))!=set(ir['roles']):
-        raise ValueError('IR must use exactly its declared roles and retain the parent')
-    if not _parent_score(ir['treatment']):
-        raise ValueError('IR treatment must retain parent in its score, not only in a condition')
+    if (base_refs | (treatment_refs-{None}))!=set(ir['roles']):
+        raise ValueError('IR must use exactly its declared roles')
+    # The frozen control stays immutable, but the treatment may derive a new
+    # measurement/relationship directly from its original observed operands.
     # Role names are opaque JSON references, never FASTEXPR identifiers.
     # The complete IR byte budget already bounds them; preserve exact names
     # (including Unicode and descriptive labels) rather than imposing an
@@ -443,6 +426,9 @@ def generate_pairs(ir, parent, projection, *, role_projection=None):
             except _SkipCandidate as exc:
                 skipped.append(str(exc));continue
             for child,child_kind in children_variants:
+                from wqb.scout_hypothesis import score_fields
+                if not score_fields(base)<=score_fields(child):
+                    skipped.append('IR treatment must retain parent in its score, not only in a condition or replacement');continue
                 if child_kind=='condition':
                     raise ValueError('IR treatment must be a numeric prediction')
                 candidates.append((base,child))

@@ -265,7 +265,7 @@ def previous_catalog_pages(run_root,scope):
     paths=list(directory.glob('*/retrieval/lane-*/stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json'))
     if len(paths)>16:
         return None
-    for path in sorted(paths):
+    for path in sorted((_safe(p) for p in paths),key=lambda p:(p.stat().st_mtime_ns,str(p)),reverse=True):
         try:
             path=_safe(path); source=_safe(path.with_name('input.json'))
             if max(path.stat().st_size,source.stat().st_size)>64_000:
@@ -275,7 +275,7 @@ def previous_catalog_pages(run_root,scope):
             allocation=receipt.get('resource_allocation')
             if (receipt.get('input_sha256')==hashlib.sha256(raw).hexdigest()
                     and receipt.get('checkpoint_type')==json.loads(raw).get('checkpoint_type')=='retrieval_research_plan'
-                    and isinstance(receipt.get('attempts'),list) and receipt['attempts']
+                    and isinstance(receipt.get('attempts'),list) and any(isinstance(a,dict) and a.get('status')=='measured' for a in receipt['attempts'])
                     and valid_allocation(allocation) and _same(allocation['scope'],_scope(scope))):
                 return allocation['pages']
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):

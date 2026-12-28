@@ -32,7 +32,7 @@ class ConstructiveScoutWireTests(unittest.TestCase):
             self.assertEqual(result['baseline'],a)
             self.assertEqual(result['treatment'],b)
     def test_cosmetic_cancelled_or_only_normalizing(self):
-        for b in (call('rank',self.a),call('multiply',self.a,self.a),
+        for b in (call('rank',self.a),
                   call('add',self.a,call('subtract',self.b,self.b)),
                   call('add',self.a,call('add',self.b,call('negate',self.b))),
                   call('group_neutralize',self.a,self.b)):

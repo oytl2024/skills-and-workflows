@@ -253,10 +253,40 @@ def _resource_comparisons(run,view):
         yield item
 
 
+def _recent_catalog_exposures(root,tasks,scope):
+    """Rotate pages from real model exposures even when no hypothesis compiled.
+
+    This is *not* performance evidence: only the measured, input-bound card
+    allocation receipt can advance its exact scope cursor. Failed or stopped
+    tasks never enter the measured-pair quality statistics on this basis.
+    """
+    from wqb.console_start import read_start_request
+    from wqb.llm_executor import EXTERNAL_RESEARCH_INPUTS
+    from wqb.research_tasks import TERMINAL
+    from wqb.resource_feedback import previous_catalog_pages
+    pages={}
+    for task in tasks[:MAX_RECENT_TASKS]:
+        if task.get('status') not in TERMINAL:continue
+        try:
+            run_root=_safe(Path(task['runs_root']))
+            if run_root.name!='runs' or run_root.parent.parent!=root/'research_tasks':continue
+            request=read_start_request(run_root)
+            config=request['preplanned_config']
+            if config.get('scout_launch') is not True or not config.get('ai_executor') or EXTERNAL_RESEARCH_INPUTS.intersection(config):
+                continue
+            offered=previous_catalog_pages(run_root,scope)
+            if offered:
+                for kind,page in offered.items():pages.setdefault(kind,page)
+            if set(pages)=={'fields','operators'}:break
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,RuntimeError):
+            continue
+    return pages or None
+
+
 def workspace_scout_feedback(root: Path,scope: dict,measurement_period: dict,settings: dict | None):
     """One bounded local scan for recent contrasts and card-allocation history."""
     from wqb.research_tasks import list_tasks
-    from wqb.resource_feedback import summarize,previous_catalog_pages,MAX_PAIRS
+    from wqb.resource_feedback import summarize,MAX_PAIRS
     try:
         root=canonical_runs_root(root)
         expected={key:scope[name] for key,name in (('instrumentType','instrument_type'),
@@ -266,19 +296,12 @@ def workspace_scout_feedback(root: Path,scope: dict,measurement_period: dict,set
         return None,None
     profile=dict(kind='recent_measured_scout_pairs',pairs=[],interpretation=RECENT_SCOUT_INTERPRETATION)
     comparisons=[]
-    pages=None
-    page_roots=set()
+    pages=_recent_catalog_exposures(root,tasks,scope) if settings is not None else None
     for run,view in _completed_scout_views(root,tasks,measurement_period):
         if settings is not None:
             if len(comparisons)<MAX_PAIRS:
                 from itertools import islice
                 comparisons.extend(islice(_resource_comparisons(run,view),MAX_PAIRS-len(comparisons)))
-            if run.parent not in page_roots and pages is None:
-                page_roots.add(run.parent)
-                try:
-                    pages=previous_catalog_pages(run.parent,scope)
-                except (OSError,ValueError,TypeError,AttributeError,RecursionError):
-                    pass
         nodes=view.get('nodes')
         if not isinstance(nodes,list):continue
         for node in reversed(nodes[:16]):

@@ -52,8 +52,8 @@ class ScoutExtensionTests(unittest.TestCase):
             self.check(gate(.2), gate(.3))
         with self.assertRaisesRegex(ValueError, 'Repair'):
             self.check(base, call('trade_when',literal(1),base,literal(-1)))
-        with self.assertRaisesRegex(ValueError, 'Repair'):
-            self.check(base, call('signed_power',base,literal(2)))
+        # A genuinely different nonlinear measurement is now open to Scout.
+        self.assertEqual(self.check(base,call('signed_power',base,literal(2))),'a'*64)
         condition=dict(kind='binary',operator='>',left=field('returns','pv'),right=literal(0))
         with self.assertRaisesRegex(ValueError, 'Repair'):
             self.check(base, call('if_else',condition,base,base))
@@ -89,7 +89,7 @@ class ScoutExtensionTests(unittest.TestCase):
         self.assertEqual(require_economic_extension(call('add',a,b,c),call('multiply',a,b,c)),
                          'new_economic_interaction')
 
-    def test_same_fields_no_new_interaction_is_repair(self):
+    def test_semantically_equivalent_same_field_tuning_is_repair(self):
         from wqb.scout_hypothesis import require_economic_extension
         a,b=field('a','d'),field('b','d')
         base=call('rank',call('add',a,b))
@@ -98,9 +98,6 @@ class ScoutExtensionTests(unittest.TestCase):
             (base,call('rank',base)),
             (base,call('multiply',base,literal(2))),
             (base,call('add',base,call('rank',b))),
-            (base,call('multiply',base,call('rank',base))),
-            (base,call('rank',call('subtract',a,b))),
-            (base,call('rank',call('multiply',call('ts_mean',a,literal(5)),b))),
             (interaction,call('rank',call('multiply',call('rank',a),b))),
             (interaction,call('add',interaction,call('multiply',a,b))),
             (call('rank',call('ts_corr',a,b,literal(20))),
@@ -253,3 +250,76 @@ class ScoutExtensionTests(unittest.TestCase):
         self.assertEqual(output['status'],'blocked',output)
         self.assertIn('incremental Scout',output['reason'])
         model.assert_not_called()
+
+class OpenEconomicSemanticSpaceTests(unittest.TestCase):
+    def test_same_variable_measurement_and_arbitrary_function_structure(self):
+        from wqb.scout_hypothesis import require_economic_extension
+        a,b=field('a','d'),field('b','d')
+        for child in (call('ts_delta',a,literal(5)),call('ts_std_dev',a,literal(20)),
+                      call('ts_rank',a,literal(10)),call('ts_mean',a,literal(5)),call('abs',a),
+                      call('signed_power',a,literal(2)),call('multiply',a,a),
+                      call('fictional_documented_new_statistic',a,literal(5))):
+            with self.subTest(child=child):
+                self.assertEqual(require_economic_extension(a,child),'new_economic_measurement')
+        self.assertEqual(require_economic_extension(call('add',a,b),call('subtract',a,b)),
+                         'new_economic_function_structure')
+        self.assertEqual(require_economic_extension(call('add',a,b),call('rank',call('multiply',call('ts_delta',a,literal(5)),b))),
+                         'new_economic_function_structure')
+
+    def test_parameter_affine_and_pure_score_smoothing_still_repair(self):
+        from wqb.scout_hypothesis import require_economic_extension
+        a=field('a','d')
+        for child in (call('rank',a),call('multiply',a,literal(2)),
+                      call('add',a,literal(1)),call('reverse',a),call('divide',a,a),call('multiply',a,literal(0))):
+            with self.subTest(child=child),self.assertRaisesRegex(ValueError,'Repair'):
+                require_economic_extension(a,child)
+        with self.assertRaisesRegex(ValueError,'Repair'):
+            require_economic_extension(call('ts_delta',a,literal(5)),call('ts_delta',a,literal(20)))
+        with self.assertRaisesRegex(ValueError,'Repair'):
+            require_economic_extension(call('rank',a),call('ts_mean',call('rank',a),literal(5)))
+
+    def test_graph_can_reuse_exact_old_role_not_full_score_and_keep_parent_control(self):
+        from wqb.compact_tree import normalize_scout_wire
+        from wqb.retrieval_research_planning import design_schema
+        from tests.test_model_schema_transport import fictional_scout_hypothesis
+        a=field('a','d')
+        graph=dict(roles=[dict(meaning='Fictional stock-level value',proxies=[dict(dataset='d',field='a')],projection='level')],
+            nodes=[dict(kind='role',index=0),dict(kind='relation',op='peer_level',args=[0]),
+                   dict(kind='literal',value=5),dict(kind='relation',op='change',args=[0,2])],base=1,treatment=3)
+        wire=dict(action='fork',hypothesis=fictional_scout_hypothesis('Change measures revisions rather than current level.'),graph=graph,repair_recipe='{}')
+        result=normalize_scout_wire(design_schema(expression_tool=True),wire,incremental=False)
+        pair,=result['designs'];self.assertEqual(pair['baseline'],call('rank',a))
+        self.assertEqual(pair['treatment'],call('ts_delta',a,literal(5)))
+        feedback=dict(roles=[],nodes=[dict(kind='parent_part',path=[0]),dict(kind='literal',value=5),
+                       dict(kind='relation',op='change',args=[0,1])],base=None,treatment=2)
+        wire['graph']=feedback
+        result=normalize_scout_wire(design_schema(expression_tool=True),wire,incremental=True,parent_ast=call('rank',a))
+        self.assertEqual(result['designs'][0]['treatment'],call('ts_delta',a,literal(5)))
+
+    def test_measurement_context_preserves_reference_axis_and_component_sign_changes(self):
+        from wqb.scout_hypothesis import require_economic_extension
+        a,b=field('a','d'),field('b','d')
+        self.assertEqual(require_economic_extension(call('ts_delta',a,literal(5)),call('ts_delta',call('rank',a),literal(5))),
+                         'new_economic_measurement')
+        self.assertEqual(require_economic_extension(call('add',a,b),call('add',a,call('negate',b))),
+                         'new_economic_function_structure')
+        with self.assertRaisesRegex(ValueError,'Repair'):
+            require_economic_extension(a,call('rank',a))
+
+    def test_obvious_idempotent_or_identity_functions_are_not_new_measurements(self):
+        from wqb.scout_hypothesis import require_economic_extension
+        a=field('a','d')
+        for base,child in ((a,call('max',a,a)),(a,call('min',a,a)),
+                           (a,call('power',a,literal(1))),(a,call('signed_power',a,literal(1))),
+                           (a,call('power',a,literal(0))),(call('abs',a),call('abs',call('abs',a)))):
+            with self.subTest(child=child),self.assertRaisesRegex(ValueError,'Repair'):
+                require_economic_extension(base,child)
+
+    def test_inactive_gate_cannot_disguise_a_new_measurement(self):
+        from wqb.scout_hypothesis import require_economic_extension
+        a=field('a','d');changed=call('ts_delta',a,literal(5))
+        for child in (call('trade_when',literal(-1),changed,literal(0)),
+                      call('trade_when',literal(1),changed,literal(1)),
+                      call('if_else',call('greater',a,a),changed,literal(0))):
+            with self.subTest(child=child),self.assertRaisesRegex(ValueError,'Repair'):
+                require_economic_extension(a,child)

@@ -9,9 +9,11 @@ The model emits a closed object with `action`, `hypothesis`, `graph`, and
 `repair_recipe`. Graph nodes use typed objects (not an encoded JSON string).
 The normal UI Start, model output schema, preview and final validation share
 this contract. The initial base is one node index referring to a real
-observed-role signal; treatment references that index. Feedback has base=null
-and uses an immutable script-resolved measured parent node. No guessed baseline
-or second formula. All nodes must be reachable and references earlier-only.
+observed-role signal; treatment can reference that index or reuse its exact
+role operands in a different economic measurement/function. Feedback has
+base=null and the immutable script-resolved measured parent remains the control;
+treatment may reuse the complete parent, its parts, or its exact observed
+operands. No guessed baseline or unvalidated formula. All nodes must be reachable and references earlier-only.
 
 Fictional illustration (not a recommended alpha):
 ```json
