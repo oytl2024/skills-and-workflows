@@ -193,6 +193,74 @@ class ResourceFeedbackTests(unittest.TestCase):
             source.write_text('{}')
             self.assertIsNone(previous_catalog_pages(root,SCOPE))
 
+    def test_current_feedback_uses_earlier_owned_measured_pages_only(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import hashlib, json, os
+        from wqb.resource_feedback import allocation_snapshot, previous_catalog_pages, summarize
+        profile=summarize([],SCOPE,SETTINGS,PERIOD,1)
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            def receipt(directory, offset, stamp):
+                directory.mkdir(parents=True)
+                page=dict(offset=offset,limit=24,returned=24,count=120,next_offset=offset+24)
+                data=dict(scope=SCOPE,fields=[['d','signal','MATRIX','desc']],signatures=['rank(x)'],
+                          resource_allocation=dict(pages={'fields':page}))
+                source=directory/'input.json'
+                source.write_text(json.dumps(dict(checkpoint_type='retrieval_research_plan')))
+                result=directory/'planning_token_usage.json'
+                result.write_text(json.dumps(dict(checkpoint_type='retrieval_research_plan',
+                    input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                    resource_allocation=allocation_snapshot(data,profile),attempts=[dict(status='measured')])))
+                os.utime(result, (stamp,stamp))
+                return source,page
+            tail='stages/ai/ai_checkpoint_runs/checkpoint/attempt'
+            initial=root/'start_preflight/preplanned/owned/retrieval/lane-0'/tail
+            lane=root/'lane-current/scout_rounds'
+            other=root/'lane-other/scout_rounds'
+            _,start=receipt(initial,0,100)
+            src,prior=receipt(lane/'round-2'/tail,24,200)
+            _,future=receipt(lane/'round-4'/tail,48,400)
+            _,unrelated=receipt(other/'round-2'/tail,72,300)
+            self.assertEqual(previous_catalog_pages(root,SCOPE,review_directory=lane/'round-3'),{'fields':prior})
+            self.assertEqual(previous_catalog_pages(root,SCOPE),{'fields':future})
+            src.write_text('{}')
+            self.assertEqual(previous_catalog_pages(root,SCOPE,review_directory=lane/'round-3'),{'fields':start})
+            self.assertIsNone(previous_catalog_pages(root,SCOPE,review_directory=root/'outside'))
+
+    def test_wide_feedback_rotates_page_and_keeps_exact_parent_lookup(self):
+        import json
+        from wqb.compact_tree import planning_context
+        from wqb.resource_feedback import summarize
+        profile=summarize([],SCOPE,SETTINGS,PERIOD,1,pages={
+            'fields':dict(offset=0,limit=24,returned=24,count=70,next_offset=24),
+            'operators':dict(offset=0,limit=35,returned=35,count=104,next_offset=35)})
+        fields=[dict(id='new'+str(i),dataset=dict(id='dataset'+str(i%3)),type='MATRIX',description='new') for i in range(24)]
+        ops=[dict(name='op'+str(i),definition='op'+str(i)+'(x)',scope=['REGULAR'],category='cat'+str(i%4)) for i in range(35)]
+        parent=dict(id='signal',dataset=dict(id='old'),type='MATRIX',description='parent')
+        config=dict(retrieval_review_owner=dict(mode='incremental_scout'))
+        brief=dict(scope=SCOPE,objective=dict(scout_review=dict(parent=dict(fields=[['old','signal','MATRIX']]))),
+            scout_fork_limit=5,tool_limits=dict(max_queries=6,max_returned_bytes=16384),resource_feedback=profile)
+        calls=[]
+        def query(op,args):
+            calls.append((op,args.copy()))
+            if op=='get_datafields':
+                if args.get('dataset_id')=='old':
+                    return dict(scope=SCOPE,items=[parent],count=1,next_offset=None)
+                return dict(scope=SCOPE,items=fields,count=70,next_offset=48)
+            if op=='get_operators':
+                return dict(scope=SCOPE,items=ops,count=104,next_offset=70)
+            self.fail('unexpected query')
+        wire,aliases=planning_context(dict(brief=brief,identity=dict(config=config,scope=SCOPE)),query)
+        self.assertIn(['old','signal'],aliases)
+        self.assertEqual(len(aliases),4)
+        self.assertEqual(calls[:2],[('get_datafields',dict(limit=24,offset=24)),('get_operators',dict(limit=35,offset=35))])
+        self.assertEqual(len(calls),3)
+        data=json.loads(wire)
+        self.assertEqual(data['resource_allocation']['pages']['fields']['next_offset'],48)
+        self.assertEqual(data['resource_allocation']['pages']['operators']['next_offset'],70)
+        self.assertEqual(data['remaining_model_lookups'],2)
+
     def test_rotated_catalog_page_drift_recovers_within_existing_preload_budget(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

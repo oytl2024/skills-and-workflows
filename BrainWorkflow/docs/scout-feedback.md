@@ -171,14 +171,21 @@ counts. The measured parent is resolved from its owned receipt.
 
 For Scout model field discovery, `get_datafields` defaults to compact rows
 retaining exact dataset/field IDs, full field descriptions, types, coverage and
-the available multiplier/underutilized markers. Identical repeated dataset
+the available multiplier/underutilized markers. Initial and feedback compact
+cards also retain observed numeric coverage/dateCoverage and flag any shortened
+description. This is information for economic reasoning about sparse observations,
+not a whitelist or a rejection threshold. Identical repeated dataset
 metadata is factored into a shared map; conflicting observations stay explicit.
 `full=true` with the same query filters returns all original metadata from the
 same task cache. Worker preloads and compiler receipts retain the original
 payload; presentation does not change the platform request, field authority or
 resource binding. Page rotation advances from the latest input-bound measured
 model allocation receipt in the exact scope, including prior tasks whose draft
-failed. Such exposures do not count as measured strategy performance. Explicit contradictory per-row scope is rejected on binding;
+failed. A wide feedback round advances from its own earlier measured receipts
+and original preflight, never another active lane or a future round. Subsequent
+tasks include completed or stopped feedback exposures; tight parent-first
+lookups remain unchanged. Such exposures do not count as measured strategy
+performance. Explicit contradictory per-row scope is rejected on binding;
 missing per-row scope is not fabricated.
 
 The normal saved configuration may set `scout_reasoning_effort` to `low` or
@@ -345,7 +352,11 @@ Sharpe is slightly lower. Unknown cost/threshold evidence does not get this
 exception. Submission qualification is always separate.
 
 Deferred submission-only checks remain pending during finite Repair, never
-invented as failed triggers. The initial repair parent is bound to the measured
+invented as failed triggers. The common benchmark classification likewise
+does not score pending checks as repairable failures or mark an otherwise
+measured near-miss weak merely because submission checks were deferred.
+Unresolved baseline checks remain pending review; a real failed submission
+check is not removed. The initial repair parent is bound to the measured
 row without its mutable research benchmark label. When the authenticated task's
 lifetime simulation cap is fully spent and all attempts are reconciled, Repair
 closes with a revalidated task-budget receipt instead of waiting for an impossible

@@ -1223,6 +1223,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})]))
             schema=read_design_task(directory)['brief']['output_schema']
             if economic_feedback and round_index==3:
+                # The second review must use the next counted page observed by
+                # the first review, not repeatedly show the initial prefix.
+                facts=json.loads(argv[-1].split('Task facts:\n',1)[1])
+                self.assertEqual(facts['resource_allocation']['pages']['fields']['offset'],24)
+                self.assertIn(['d','signal','MATRIX',''],facts['fields'])
                 from wqb.retrieval_research_planning import query_design_task
                 page=query_design_task(directory,'get_datafields',dict(dataset_id='new',search='novel',limit=1),origin='mcp')
                 self.assertEqual([(r['dataset']['id'],r['id']) for r in page['items']],[('new','novel')])

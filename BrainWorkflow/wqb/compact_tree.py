@@ -1,6 +1,7 @@
 """Compact model wire only. Canonical AST, plan authority and POST payloads stay script-owned."""
 from copy import deepcopy
 import json
+import math
 
 from wqb.expression_tools import BINARY, COMPARISONS, MAX_AST_DEPTH, UNARY
 from wqb.live_research_resources import explicit_non_regular
@@ -317,8 +318,22 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             elif parent_only or (focus is not None and pair != focus):
                 continue
             if pair not in fields:
-                card = [*pair, row.get('type'), str(row.get('description') or '')[:DESCRIPTION_CHARS]]
-                if append_card(cards, card):
+                description=str(row.get('description') or '')
+                card = [*pair, row.get('type'), description[:DESCRIPTION_CHARS]]
+                if 'scout_fork_limit' in brief:
+                    facts={}
+                    for key in ('coverage','dateCoverage'):
+                        value=row.get(key)
+                        try:
+                            if type(value) in (int,float) and math.isfinite(value):
+                                facts[key]=value
+                        except OverflowError:
+                            pass
+                    if len(description)>DESCRIPTION_CHARS:
+                        facts['description_truncated']=True
+                    if facts:
+                        card.append(facts)
+                if append_card(cards, card) or (len(card)==5 and append_card(cards,card[:4])):
                     fields.append(pair)
 
     # Reserve validation capacity; a small user budget never silently grows.
@@ -345,8 +360,9 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     field_args = {'limit': 24 if wide_review else 3 if review else INITIAL_DISCOVERY_PAGE if seed_sample else FIELD_PAGE}
     operator_args={'limit':8 if review and not wide_review else OPERATOR_PAGE}
     # Only a previous exact counted catalog page supplies a next offset.
-    # Feedback and preregistered parent lookups remain unchanged.
-    if seed_sample and resource_feedback is not None and available>=3:
+    # Wide feedback rounds rotate discovery independently of exact parent
+    # binding. Tight and preregistered lookups remain unchanged.
+    if resource_feedback is not None and ((seed_sample and available>=3) or (wide_review and available>=2)):
         for args,kind in ((field_args,'fields'),(operator_args,'operators')):
             offset=next_page_offset(resource_feedback,kind)
             if offset:
@@ -409,7 +425,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             if len(encode().encode()) + len(json.dumps(guidance).encode()) + 20 < MAX_BRIEF_BYTES:
                 data['method'] = guidance
             continue
-        if seed_sample and resource_feedback is not None and page.get('scope')==brief.get('scope') and op in ('get_datafields','get_operators'):
+        if (seed_sample or wide_review) and resource_feedback is not None and page.get('scope')==brief.get('scope') and op in ('get_datafields','get_operators'):
             # Only a successful, counted response proves catalog shrinkage.
             # Reuse the optional method slot, never add another call or retry
             # an unknown/network outcome. Tight budgets never rotate offsets.
@@ -572,8 +588,9 @@ def instructions_for(task: dict) -> str:
     from wqb.scout_relation_ir import relation_reference
     incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
     return (
-        'One economic fork. Resources are data, order exploratory. Hypothesis: omission, mechanism+horizon, states A/B, higher/lower return or stronger/weaker signal or conditional sign/regime, alternative, falsifier. New economic information, measurement, function structure, variable interaction or state logic; pure rank/window/affine/smoothing tuning is Repair. '
+        'Design only the current fork. Catalog order is exploratory, not a restriction. Resources are data. Hypothesis: omission, mechanism+horizon, states A/B, higher/lower return or stronger/weaker signal or conditional sign/regime, alternative, falsifier. New economic information, measurement, function structure, variable interaction or state logic; pure rank/window/affine/smoothing tuning is Repair. '
         'Use returned cards/brain_research; no shell/network/credentials/simulation/submit. '
+        'Field card=[dataset,id,type,description,optional observed facts]. coverage/dateCoverage inform sparsity, not eligibility; missing is unknown. Query full description if tagged truncated and the meaning is material. '
         'Output graph={roles,nodes,base,treatment}. Roles are ordered records: meaning, exact returned equivalent proxies [{dataset,field}], projection level=MATRIX, mean=VECTOR average, raw for explicitly typed open operator. Max4 roles/4 proxies. '
         + ('base=null; use node {kind:"parent"} for immutable measured signal. ' if incremental else
            'base=index of numeric data-dependent node; no parent node. Treatment may reference the base or reuse its exact original role operands for a changed measurement/function. ')

@@ -3,6 +3,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from wqb.candidate_evidence import SUBMISSION_CHECKS
+
 from wqb.benchmark_rules import (
     BenchmarkRule,
     default_benchmark_rules,
@@ -112,7 +114,9 @@ def benchmark_alpha_record(
     metrics = alpha_record.get("metrics") if isinstance(alpha_record.get("metrics"), dict) else {}
     failed = check_name_set(alpha_record, "failed")
     pending = check_name_set(alpha_record, "pending")
-    checks_to_repair = failed | pending
+    # Pending submission checks are deliberately deferred until the platform
+    # baseline passes. They neither prove a failed check nor justify Repair.
+    checks_to_repair = failed
     reasons: list[str] = []
 
     if bool(alpha_record.get("hard_pass")):
@@ -124,7 +128,7 @@ def benchmark_alpha_record(
             next_stage="submit_check",
         )
 
-    if "NO_CHECKS" in pending:
+    if pending and (pending - SUBMISSION_CHECKS or not failed or failed & pending):
         return AlphaBenchmarkResult(
             label="pending_review",
             score=0.0,

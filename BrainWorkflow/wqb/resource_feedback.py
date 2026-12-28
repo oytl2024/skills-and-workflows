@@ -255,17 +255,38 @@ def allocation_snapshot(data,profile):
     return result if valid_allocation(result) else None
 
 
-def previous_catalog_pages(run_root,scope):
-    """Read only the old initial checkpoint's input-bound offered-card receipt."""
+def previous_catalog_pages(run_root,scope,*,review_directory=None):
+    """Read counted, input-bound measured exposures; no research-quality credit.
+
+    A live feedback round can only see its own earlier rounds and initial
+    preflight, never its concurrent peers or later slots. Terminal task
+    history may use the latest measured exposure from any owned lane.
+    """
     import hashlib
     from wqb.research_tasks import _safe
+    run_root=_safe(run_root)
     directory=_safe(run_root/'start_preflight/preplanned')
-    if not directory.is_dir():
+    initial=list(directory.glob('*/retrieval/lane-*/stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json'))
+    if len(initial)>16:
         return None
-    paths=list(directory.glob('*/retrieval/lane-*/stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json'))
-    if len(paths)>16:
+    pattern='stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json'
+    if review_directory is not None:
+        review=_safe(review_directory)
+        match=re.fullmatch(r'round-([2-9]|1[0-6])',review.name)
+        if (not match or review.parent.name!='scout_rounds'
+                or review.parent.parent.parent!=run_root
+                or not review.parent.parent.name.startswith('lane-')):
+            return None
+        paths=[]
+        for number in range(2,int(match.group(1))):
+            paths.extend(_safe(review.parent/f'round-{number}').glob(pattern))
+    else:
+        paths=[path for path in run_root.glob('lane-*/scout_rounds/round-*/'+pattern)
+               if re.fullmatch(r'round-([2-9]|1[0-6])',path.relative_to(run_root).parts[2])]
+    if len(paths)>256:
         return None
-    for path in sorted((_safe(p) for p in paths),key=lambda p:(p.stat().st_mtime_ns,str(p)),reverse=True):
+    pages={}
+    for path in sorted((_safe(p) for p in initial+paths),key=lambda p:(p.stat().st_mtime_ns,str(p)),reverse=True):
         try:
             path=_safe(path); source=_safe(path.with_name('input.json'))
             if max(path.stat().st_size,source.stat().st_size)>64_000:
@@ -277,7 +298,10 @@ def previous_catalog_pages(run_root,scope):
                     and receipt.get('checkpoint_type')==json.loads(raw).get('checkpoint_type')=='retrieval_research_plan'
                     and isinstance(receipt.get('attempts'),list) and any(isinstance(a,dict) and a.get('status')=='measured' for a in receipt['attempts'])
                     and valid_allocation(allocation) and _same(allocation['scope'],_scope(scope))):
-                return allocation['pages']
+                for kind,page in allocation['pages'].items():
+                    pages.setdefault(kind,page)
+                if set(pages)=={'fields','operators'}:
+                    break
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):
             continue
-    return None
+    return pages or None

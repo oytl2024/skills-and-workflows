@@ -105,6 +105,23 @@ class ParentPreloadTests(unittest.TestCase):
         self.assertIn('temporal(x,d)',facts['signatures'])
         self.assertEqual(facts['remaining_model_lookups'],9)
 
+    def test_scout_cards_keep_observed_coverage_without_an_eligibility_gate(self):
+        import json
+        from wqb.compact_tree import planning_context
+        log=[]
+        parent={**self._rows(('d','parent')), "coverage":.92, "dateCoverage":1.0,
+                "description":"A"*200}
+        sparse={**self._rows(('new','event'),"VECTOR"), "coverage":.003, "dateCoverage":.25}
+        unknown={**self._rows(('other','unknown')), "coverage":"unknown"}
+        text,aliases=planning_context(self._task([['d','parent','MATRIX']]),
+                                    self._query([parent,sparse,unknown],log))
+        cards={card[1]:card for card in json.loads(text)['fields']}
+        self.assertEqual(cards['parent'][4],dict(coverage=.92,dateCoverage=1.0,description_truncated=True))
+        self.assertEqual(cards['event'][4],dict(coverage=.003,dateCoverage=.25))
+        self.assertEqual(len(cards['unknown']),4)
+        self.assertIn(['new','event'],aliases)  # sparse observations can have valid economic uses
+        self.assertEqual([op for op,_ in log],['get_datafields','get_operators'])
+
     def test_minimum_cap_targets_known_parent_and_keeps_exploration_slot(self):
         from wqb.compact_tree import planning_context
         log=[]

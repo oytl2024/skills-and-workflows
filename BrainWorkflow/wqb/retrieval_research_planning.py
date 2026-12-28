@@ -618,6 +618,13 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
                 # Deterministic rotation also advances across feedback rounds,
                 # independent of economic performance and with no added lookup.
                 if incremental:
+                    from wqb.resource_feedback import previous_catalog_pages
+                    try:
+                        current=previous_catalog_pages(workspace,scope,review_directory=directory)
+                    except (OSError,ValueError,TypeError,KeyError):
+                        current=None
+                    if current:
+                        feedback['pages']={**feedback['pages'],**current}
                     number=option.get('scout_review',{}).get('round',1)
                     if type(number) is int and number>0:
                         feedback['cursor']=min(1_000_000,feedback['cursor']+number-1)
