@@ -300,6 +300,60 @@ class ResourceFeedbackTests(unittest.TestCase):
         self.assertEqual(data['remaining_model_lookups'],limits['max_queries']-1-len(calls))
         self.assertEqual(data['remaining_model_returned_bytes'],32768-512-budget.returned_bytes)
 
+    def test_category_skew_triggers_diversity_even_with_multiple_dataset_ids(self):
+        import json
+        from wqb.compact_tree import planning_context
+        from wqb.resource_feedback import summarize
+        from wqb.research_tool_service import ToolBudget, compact_worker_preload
+        feedback=summarize([],SCOPE,SETTINGS,PERIOD,0)
+        parent=dict(id='signal',dataset=dict(id='old'),type='MATRIX',category=dict(id='analyst'))
+        rows=[dict(id='a'+str(i),dataset=dict(id='source'+str(i%4)),type='MATRIX',category=dict(id='analyst')) for i in range(23)]+[parent]
+        limits=dict(max_queries=12,max_validations=4,max_returned_bytes=32768)
+        budget=ToolBudget(limits,scout_preview_only=True)
+        task=dict(brief=dict(scope=SCOPE,objective=dict(scout_review=dict(parent=dict(fields=[['old','signal','MATRIX']]))),
+            scout_fork_limit=5,tool_limits=limits,resource_feedback=feedback),identity=dict(config=dict(retrieval_review_owner=dict(mode='incremental_scout')),scope=SCOPE))
+        calls=[]
+        def evaluator(op,args):
+            calls.append((op,args.copy()))
+            if op=='get_datasets':
+                # Ranking alone would prefer alphabetical analyst source; choose actual different category.
+                return dict(scope=SCOPE,items=[dict(id='a_same',category=dict(id='analyst')),dict(id='z_news',category=dict(id='news'))],count=2,next_offset=None)
+            if op=='get_operators':return dict(scope=SCOPE,items=[dict(name='rank',definition='rank(x)',scope=['REGULAR'])],count=1,next_offset=None)
+            if args.get('dataset_id')=='z_news':
+                return dict(scope=SCOPE,items=[dict(id='event',dataset=dict(id='z_news'),type='MATRIX',category=dict(id='news'))],count=1,next_offset=None)
+            return dict(scope=SCOPE,items=rows,count=10000,next_offset=24)
+        def query(op,args):return budget.execute(op,args,lambda op,args:compact_worker_preload(op,evaluator(op,args)),origin='worker_preload')
+        raw,aliases=planning_context(task,query)
+        self.assertIn(('get_datafields',dict(dataset_id='z_news',limit=6)),calls)
+        self.assertIn(['z_news','event'],aliases)
+        self.assertIn(['old','signal'],aliases)
+        self.assertEqual(json.loads(raw)['remaining_model_returned_bytes'],32768-512-budget.returned_bytes)
+
+    def test_initial_sample_reserves_one_new_category_card_without_growing_context(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from wqb.compact_tree import planning_context
+        from wqb.resource_feedback import summarize
+        from wqb.research_tool_service import ToolBudget,compact_worker_preload
+        profile=summarize([],SCOPE,SETTINGS,PERIOD,0)
+        limits=dict(max_queries=12,max_validations=4,max_returned_bytes=32768)
+        budget=ToolBudget(limits,scout_preview_only=True)
+        rows=[dict(id='field'+str(i),dataset=dict(id='a'+str(i)),type='MATRIX',category=dict(id='analyst')) for i in range(24)]
+        config=dict(retrieval_owner=dict(runs_root='unused'),**SCOPE,decay=0,neutralization='NONE',truncation=.08,pasteurization='ON',unit_handling='VERIFY',nan_handling='OFF',language='FASTEXPR')
+        task=dict(brief=dict(scope=SCOPE,objective={},scout_fork_limit=5,tool_limits=limits,resource_feedback=profile),identity=dict(config=config,scope=SCOPE))
+        def get(op,args):
+            if op=='get_datasets':return dict(scope=SCOPE,items=[dict(id='z',category=dict(id='news'))],count=1,next_offset=None)
+            if op=='get_operators':return dict(scope=SCOPE,items=[dict(name='rank',definition='rank(x)',scope=['REGULAR'])],count=1,next_offset=None)
+            if op=='skill':return dict(text='method')
+            if args.get('dataset_id')=='z':return dict(scope=SCOPE,items=[dict(id='event',dataset=dict(id='z'),type='MATRIX',category=dict(id='news'))],count=1,next_offset=None)
+            return dict(scope=SCOPE,items=rows,count=10000,next_offset=24)
+        def query(op,args):return budget.execute(op,args,lambda op,args:compact_worker_preload(op,get(op,args)),origin='worker_preload')
+        with TemporaryDirectory() as tmp,patch('wqb.research_tasks.task_for_root',return_value=(Path(tmp),{})),patch('wqb.cli.read_compact_identity_history',return_value={}):
+            _,aliases=planning_context(task,query)
+        self.assertEqual(len(aliases),12)
+        self.assertIn(['z','event'],aliases)
+
     def test_rotated_catalog_page_drift_recovers_within_existing_preload_budget(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

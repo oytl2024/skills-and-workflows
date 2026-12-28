@@ -176,7 +176,25 @@ def resource_order(keys, feedback, kind):
     return result
 
 
-def supplemental_dataset(page, scope, existing, feedback):
+def category_key(row):
+    """Only a bounded category ID/name explicitly present in a catalog row."""
+    if not isinstance(row,dict):return None
+    category=row.get('category')
+    if isinstance(category,dict):category=category.get('id') or category.get('name')
+    return category if isinstance(category,str) and 0<len(category)<=120 else None
+
+
+def concentrated_categories(rows):
+    """A dominant observed category can justify another source sample.
+
+    Unknown categories do not count as observed concentration. This only
+    allocates context; it does not classify a strategy or exclude fields.
+    """
+    from collections import Counter
+    counts=Counter(key for row in rows if (key:=category_key(row)) is not None)
+    return bool(rows and counts and max(counts.values())*4>=3*len(rows)),set(counts)
+
+def supplemental_dataset(page, scope, existing, feedback, observed_categories=()):
     """Select one observed source from a different category when available.
 
     Only prioritize a supplementary sample; no resource is excluded from model
@@ -188,11 +206,8 @@ def supplemental_dataset(page, scope, existing, feedback):
     for row in page['items']:
         if not isinstance(row,dict) or not _key_ok('datasets',row.get('id')):
             continue
-        category=row.get('category')
-        if isinstance(category,dict):
-            category=category.get('id') or category.get('name')
-        categories[row['id']]=category if isinstance(category,str) and category else None
-    observed={categories[key] for key in existing if categories.get(key) is not None}
+        categories[row['id']]=category_key(row)
+    observed=set(observed_categories)|{categories[key] for key in existing if categories.get(key) is not None}
     choices=resource_order([key for key in categories if key not in existing],feedback,'datasets')
     return next((key for key in choices if categories[key] is not None and categories[key] not in observed),
                 choices[0] if choices else None)

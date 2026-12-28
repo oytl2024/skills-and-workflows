@@ -175,6 +175,9 @@ def compact_worker_preload(operation: str, result: dict) -> dict:
             card = {key:row[key] for key in ('id','type','region','delay','universe',
                                              'instrumentType','instrument_type') if key in row}
             card['dataset'] = dict(id=dataset['id'])
+            from wqb.resource_feedback import category_key
+            if (category:=category_key(row)) is not None:
+                card['category']=category
             card['description'] = str(row.get('description') or '')[:DESCRIPTION_CHARS]
             card.update(observed_field_card_facts(row))
             card['observation_sha256'] = hashlib.sha256(json.dumps(row, ensure_ascii=False,

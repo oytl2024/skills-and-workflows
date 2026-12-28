@@ -39,6 +39,37 @@ class TypedGraphTests(unittest.TestCase):
         self.assertEqual(lower_graph(data,incremental=True)['base'],None)
         with self.assertRaises(ValueError):lower_graph(data,incremental=False)
 
+    def test_feedback_redundant_exact_parent_role_does_not_change_compiled_pair(self):
+        from copy import deepcopy
+        from wqb.compact_tree import normalize_scout_wire
+        from wqb.retrieval_research_planning import design_schema
+        from tests.test_expression_tools import field,call
+        from tests.test_model_schema_transport import fictional_scout_hypothesis
+        parent=call('vec_avg',field('a','d'))
+        data=dict(roles=[dict(role('a'),projection='mean'),role('b')],nodes=[
+            dict(kind='parent'),dict(kind='role',index=1),
+            dict(kind='parameter',category='window',choice='months'),
+            dict(kind='parameter',category='scale',choice='small'),
+            dict(kind='relation',op='history_level',args=[1,2]),
+            dict(kind='predicate',op='history_high',args=[1,2]),
+            dict(kind='relation',op='increase',args=[0,4,3]),
+            dict(kind='relation',op='when',args=[5,6,0])],base=None,treatment=7)
+        clean=deepcopy(data);clean['roles'].pop(0);clean['nodes'][1]['index']=0
+        wire=dict(action='fork',hypothesis=fictional_scout_hypothesis('Test the history-relative state.'),graph=data,repair_recipe=None)
+        kwargs=dict(incremental=True,parent_ast=parent)
+        canon=design_schema(expression_tool=True)
+        expected=normalize_scout_wire(canon,dict(wire,graph=clean),**kwargs)
+        actual=normalize_scout_wire(canon,wire,**kwargs)
+        self.assertEqual(actual['designs'][0]['baseline'],parent)
+        self.assertEqual(actual['designs'][0]['treatment'],expected['designs'][0]['treatment'])
+        self.assertIn('Redundant measured-parent role',actual['summary'])
+        self.assertEqual(data['roles'][0]['projection'],'mean')
+        for changed in (dict(role('a'),projection='level'),dict(role('unrelated'),projection='mean'),
+                        dict(role('a'),proxies=[dict(dataset='d',field='a'),dict(dataset='z',field='a')],projection='mean')):
+            bad=deepcopy(data);bad['roles'][0]=changed
+            with self.subTest(bad=changed),self.assertRaisesRegex(ValueError,'unused declared roles'):
+                normalize_scout_wire(canon,dict(wire,graph=bad),**kwargs)
+
     def test_unreachable_nodes_rejected(self):
         data=graph();data['nodes'].append(dict(kind='literal',value=99))
         with self.assertRaises(ValueError):lower_graph(data,incremental=False)

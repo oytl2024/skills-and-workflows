@@ -40,7 +40,23 @@ def graph_schema(incremental=None):
                base=NIL if incremental is True else REF if incremental is False else dict(anyOf=[REF,NIL]),
                treatment=REF)
 
-def lower_graph(graph,*,incremental,selected=None):
+def _redundant_parent_role(role, parent):
+    """Only an exact alias of the complete immutable parent is redundant.
+
+    A new field, alternate proxy, different projection, or a mere component
+    of a compound parent is not proven redundant. No field binding is guessed.
+    """
+    if not isinstance(parent,dict):return False
+    projection='level'
+    if parent.get('kind')=='call' and parent.get('operator')=='vec_avg' and not parent.get('kwargs'):
+        args=parent.get('args',[])
+        if len(args)!=1:return False
+        parent=args[0];projection='mean'
+    if not isinstance(parent,dict) or parent.get('kind')!='field':return False
+    return (role['projection']==projection and role['proxies']==[
+        dict(dataset=parent['dataset_id'],field=parent['field_id'])])
+
+def lower_graph(graph,*,incremental,selected=None,parent=None):
     """Check topology, data-dependency and phase before lowering; no AST rewrite."""
     from wqb.semantic_compilation import _check_schema
     schema=graph_schema(incremental)
@@ -121,7 +137,10 @@ def lower_graph(graph,*,incremental,selected=None):
     visit(treatment)
     if base is not None:visit(base)
     if used!=set(range(len(nodes))):raise ValueError('Scout graph contains unused nodes')
-    if set().union(*(role_refs[i] for i in used))!=set(range(len(roles))):
+    used_roles=set().union(*(role_refs[i] for i in used))
+    unused=set(range(len(roles)))-used_roles
+    if unused and not (incremental and any(nodes[i]['kind']=='parent' for i in used)
+                        and all(_redundant_parent_role(roles[i],parent) for i in unused)):
         raise ValueError('Scout graph contains unused declared roles')
     visits=0
     def lower(i,*,in_base=False):
@@ -143,7 +162,7 @@ def lower_graph(graph,*,incremental,selected=None):
         return ['open',n['name'],[lower(j,in_base=in_base) for j in n['args']],
                 {kw['name']:lower(kw['ref'],in_base=in_base) for kw in n['kwargs']}]
     return dict(roles={str(i):dict(meaning=r['meaning'],projection=r['projection'],
-                      proxies=[[p['dataset'],p['field']] for p in r['proxies']]) for i,r in enumerate(roles)},
+                      proxies=[[p['dataset'],p['field']] for p in r['proxies']]) for i,r in enumerate(roles) if i in used_roles},
                 base=None if base is None else lower(base,in_base=True),treatment=lower(treatment))
 
 
@@ -156,7 +175,7 @@ def generate_graph_pairs(graph,parent,projection,*,incremental,role_projection=N
     """
     from heapq import heappop, heappush
     from wqb.scout_relation_ir import MAX_CANDIDATES, generate_pairs, _numeric_grid
-    lower_graph(graph,incremental=incremental)  # validate once before choice search
+    lower_graph(graph,incremental=incremental,parent=parent)  # validate once before choice search
     axes={}
     for i,n in enumerate(graph['nodes']):
         if n['kind']=='grid':axes[i]=_numeric_grid(['grid',*n['values']])
@@ -187,7 +206,7 @@ def generate_graph_pairs(graph,parent,projection,*,incremental,role_projection=N
                 if nxt not in seen:seen.add(nxt);heappush(heap,(sum(nxt),nxt))
         assignment={k:values[j][choice] for j,(k,choice) in enumerate(zip(axes,indexes))}
         try:
-            ir=lower_graph(graph,incremental=incremental,selected=assignment)
+            ir=lower_graph(graph,incremental=incremental,selected=assignment,parent=parent)
             bucket=generate_pairs(ir,parent,projection,role_projection=cached_project)
         except ValueError as exc:
             errors.append(str(exc)[:200]);continue

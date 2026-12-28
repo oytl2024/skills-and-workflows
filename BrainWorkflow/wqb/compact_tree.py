@@ -114,7 +114,7 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     # union error from the generic JSON transport.
     ir=None
     if proposed.get('action')=='fork' and isinstance(proposed.get('graph'),dict):
-        ir=lower_graph(proposed['graph'],incremental=incremental)
+        ir=lower_graph(proposed['graph'],incremental=incremental,parent=parent_ast)
     core=scout_wire_schema(canonical,incremental=incremental)
     core['properties'].pop('repair_recipe')
     value=normalize_worker_answer(core,{key:item for key,item in proposed.items() if key!='repair_recipe'})
@@ -154,6 +154,8 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     from wqb.retrieval_research_planning import ScoutDuplicateArm
     pairs=generate_graph_pairs(value["graph"],parent_ast if incremental else None,mean_projection or (lambda node:node),incremental=incremental,role_projection=role_projection)
     semantic_note=local_semantic_note(ir)
+    if len(ir['roles'])<len(value['graph']['roles']):
+        semantic_note+=' Redundant measured-parent role declaration omitted; expression unchanged.'
     failures=[]; conflict=None; codes=[]
     for index,(prior,child) in enumerate(pairs,1):
         try:
@@ -276,7 +278,7 @@ def _review_operator_sample(page, limit=8, feedback=None):
 def planning_context(task: dict, query) -> tuple[str, list]:
     """Input: authenticated task and budgeted broker. Output: compact facts and exact aliases for this call."""
     brief = task['brief']
-    from wqb.resource_feedback import valid_feedback,observed_page,next_page_offset,supplemental_dataset
+    from wqb.resource_feedback import valid_feedback,observed_page,next_page_offset,supplemental_dataset,concentrated_categories
     resource_feedback=brief.get('resource_feedback')
     if not valid_feedback(resource_feedback):
         resource_feedback=None
@@ -491,6 +493,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 catalog_pages['fields' if op=='get_datafields' else 'operators']=observed
         if op == 'get_datafields':
             field_scope = page.get('scope')
+            extra_rows=[]
             # A global alphabetical page can expose only one accounting source
             # for many consecutive forks. Spend at most two extra owner-budgeted
             # reads on a different observed dataset, only if the existing page
@@ -507,7 +510,8 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 existing={d for d,_ in parents}
                 existing.update(row['dataset']['id'] for row in page['items'] if isinstance(row,dict)
                     and isinstance(row.get('dataset'),dict) and isinstance(row['dataset'].get('id'),str))
-                if 0<len(existing)<3:
+                skew,categories=concentrated_categories(page['items'])
+                if 0<len(existing)<3 or skew:
                     dataset_args=dict(limit=24)
                     offset=next_page_offset(resource_feedback,'datasets')
                     if offset:
@@ -519,7 +523,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                             observed=observed_page(dataset_page,dataset_args)
                             if observed is not None:
                                 catalog_pages['datasets']=observed
-                        source=supplemental_dataset(dataset_page,field_scope,existing,resource_feedback)
+                        source=supplemental_dataset(dataset_page,field_scope,existing,resource_feedback,categories)
                         if source and remaining_response_bytes is not None and remaining_response_bytes>=14000+1000*len(parents):
                             preload_calls+=1
                             extra=preload_query('get_datafields',dict(dataset_id=source,limit=6))
@@ -528,22 +532,31 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                                     isinstance(row.get('dataset'),dict) and row['dataset'].get('id')==source]
                                 # Source/count evidence describes original pages; the combined
                                 # rows are a model-facing sample, not a new catalog page.
+                                extra_rows=rows
                                 page=dict(page,items=rows+page['items'])
                     except InterruptedError:
                         raise
                     except (ValueError,OSError):
                         # Optional diversity never blocks exact baseline/parent retrieval.
                         pass
+            def include_extra(sample,limit):
+                if not extra_rows:return sample
+                source=extra_rows[0]['dataset']['id']
+                if any(isinstance(row,dict) and isinstance(row.get('dataset'),dict)
+                       and row['dataset'].get('id')==source for row in sample):return sample
+                selected=_review_field_sample(dict(page,items=extra_rows),parents,brief['scope'],limit=1,feedback=resource_feedback)
+                return sample[:limit-1]+selected if selected else sample
             if seed_sample:
                 from wqb.historical_exploration import initial_root_sample
                 sample,hints=initial_root_sample(task,page,FIELD_PAGE)
-                page=dict(page,items=sample)
+                page=dict(page,items=include_extra(sample,FIELD_PAGE))
                 if hints:
                     data['avoid_exact_initial_arms']=hints
             if wide_review:
                 # Check every returned parent row, even if beyond the display sample.
                 collect_fields(page,parent_only=True)
-                collect_fields(dict(page,items=_review_field_sample(page,parents,brief['scope'],feedback=resource_feedback)))
+                sample=_review_field_sample(page,parents,brief['scope'],feedback=resource_feedback)
+                collect_fields(dict(page,items=include_extra(sample,3)))
             else:
                 collect_fields(page,exact_required=(args['dataset_id'],args['search']) if required_pairs else None)
             continue
@@ -701,5 +714,5 @@ def instructions_for(task: dict) -> str:
         'Repair is separate and runs only after measurement. Set repair_recipe=null normally; optionally give a finite JSON rule hint if justified. Invalid hints are omitted, never used to block Scout. '
         'If model_preview_validation_available preview once via brain_research.query operation=validate arguments_json={"scout_draft":YOUR_COMPLETE_FINAL_OBJECT}, correct diagnostic before final. Stop only for an economic reason: action=stop,hypothesis=reason,graph=null,repair_recipe=null. Fix technical diagnostics instead of treating them as economic evidence. No calls at zero lookups. '
         + ('Measured immutable control; treatment may reuse parent_part or exact original operands for changed economic measurement. Distinct mechanism from feedback; do not swap fields in a rejected edit. Raw/vec_avg level same shape. Missing metrics unknown; same-window not proof of economic causation. ' if incremental else
-           'Both initial arms must be novel; avoid_exact_initial_arms, redesign the contrast on duplicate. ')
+           'Both initial arms must be novel; avoid_exact_initial_arms, redesign the contrast on duplicate. Choose a predictive economic measurement, not automatically a raw level; justify comparability across firms or across time and its return horizon. ')
         + 'Task facts:\n')
