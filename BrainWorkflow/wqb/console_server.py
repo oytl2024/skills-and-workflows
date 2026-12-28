@@ -989,7 +989,8 @@ def build_action_command(action: str, paths: ConsolePaths, form: dict[str, Any] 
     if action == "capture-platform-data-fields" and not _truthy(data.get("enable_live_api")):
         raise ValueError("enable_live_api is required before capturing platform data fields")
     if action == "workflow-start-from-option":
-        option = _selected_option(paths, str(data.get("selected_option_id", "")))
+        from wqb.console_start import selected_start_option
+        option = selected_start_option(paths, str(data.get("selected_option_id", "")))
         scope = _selected_scope(data)
         normalized = {
             "objective": f"{_option_objective(option)} | scope: {scope['region']} D{scope['delay']} {scope['universe']}",

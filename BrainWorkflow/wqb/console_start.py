@@ -30,7 +30,7 @@ MAINTENANCE_INCENTIVES = {'knowledge_refresh', 'theme', 'competition'}
 PREPARING_STATUSES = {"preparing", "validating"}
 START_CONFIG_FIELDS = (
     'instrument_type', 'region', 'universe', 'delay', 'language', 'neutralization', 'decay',
-    'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor', 'scout_reasoning_effort', 'scout_implementation_width',
+    'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor', 'scout_reasoning_effort', 'scout_implementation_width', 'scout_root_rotation',
     'request_timeout_seconds', 'max_retries', 'base_backoff_seconds', 'max_alphas_per_round',
     'max_rounds', 'runtime_max_steps', 'runtime_no_progress_limit', 'max_runtime_seconds',
     'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'planning_token_budget', 'scout_launch', 'pause_after_seal',
@@ -44,6 +44,10 @@ START_POLICY_FIELDS = ('preplanned_tree_version', 'paired_scout', 'exploration_s
 
 def load_start_config(paths) -> dict:
     """Input: ConsolePaths. Output: detached non-secret existing config; never persist credentials or executable argv."""
+    from wqb.root_rotation_runtime import continuation_config
+    inherited=continuation_config(paths)
+    if inherited is not None:
+        return inherited
     from wqb.config import DEFAULT_CONFIG, load_config
     from wqb.console_api import _read, _safe
     config = deepcopy(DEFAULT_CONFIG)
@@ -139,6 +143,9 @@ def load_start_config(paths) -> dict:
             raise ValueError('scout_implementation_width must be 1..4')
         clean['pause_after_seal'] = True
         clean['incremental_scout'] = True
+        rotate=clean.setdefault('scout_root_rotation', not any(key in clean for key in ('planning_required_fields','planning_hypothesis','planning_contrast')))
+        if type(rotate) is not bool or (rotate and any(key in clean for key in ('planning_required_fields','planning_hypothesis','planning_contrast'))):
+            raise ValueError('automatic root rotation requires autonomous non-preregistered Scout')
     if any(key in clean for key in ('planning_required_fields','planning_hypothesis','planning_contrast')) and not modern:
         raise ValueError('Preregistered field and hypothesis contract requires incremental live Scout')
     if 'scout_launch' in clean and (not modern or clean['scout_launch'] is not True):
@@ -254,11 +261,23 @@ def _start_config_digest(config: dict) -> str:
     return hashlib.sha256(json.dumps(config, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def selected_start_option(paths, option_id):
+    """Ordinary selection, or the exact option frozen by the authorized predecessor."""
+    from wqb.root_rotation_runtime import continuation_record
+    inherited=continuation_record(paths.runs_root)
+    if inherited is not None:
+        original=inherited['original_option']
+        if option_id!=inherited['selection']['selected_option_id'] or original.get('option_id')!=option_id:
+            raise ValueError('Root continuation option identity changed')
+        return deepcopy(original)
+    from wqb.console_server import _selected_option
+    return _selected_option(paths,option_id)
+
+
 def application_start_form(paths, selected_option_id: str, *, selected_scope: dict | None = None) -> dict:
     """Input: ConsolePaths/persisted option ID str. Output: ordinary Start form using saved scope and permission only."""
     config = load_start_config(paths)
-    from wqb.console_server import _selected_option
-    option = _selected_option(paths, selected_option_id)
+    option = selected_start_option(paths, selected_option_id)
     from wqb.multiplier_scope import multiplier_enabled, read_scope_catalog, select_multiplier_scope
     if option.get('primary_incentive') == 'theme' and multiplier_enabled(config):
         scope = select_multiplier_scope(read_scope_catalog(paths.knowledge_root), config, selected_scope)
@@ -372,9 +391,14 @@ def register_start(paths, form: dict, job_id: str) -> dict:
     """Input: ConsolePaths, form dict, job ID str. Output: request dict. Reserve local prep without mission creation."""
     selection = _selection(form)
     from wqb.config import DEFAULT_CONFIG, read_research_policy
-    policy = read_research_policy(paths.configuration_root / 'configs/workflow_defaults.example.json',
-                                  paths.configuration_root / 'configs/workflow_local.json')
+    from wqb.root_rotation_runtime import continuation_record
+    inherited=continuation_record(paths.runs_root)
     config = load_start_config(paths)
+    policy=deepcopy(config['research_policy']) if inherited is not None else read_research_policy(
+        paths.configuration_root / 'configs/workflow_defaults.example.json',paths.configuration_root / 'configs/workflow_local.json')
+    if inherited is not None:
+        if any(selection['scope'][k]!=inherited['selection']['scope'][k] for k in ('region','delay','universe')) or selection['selected_option_id']!=inherited['selection']['selected_option_id'] or not selection['enable_live_api']:
+            raise ValueError('Root continuation option/scope/permission changed')
     if form.get('expected_start_config_digest') and form['expected_start_config_digest'] != _start_config_digest(config):
         raise ValueError('Start configuration changed; refresh before starting')
     preplanned = config['research_policy'].get('preplanned_tree_version') == 1
@@ -397,7 +421,6 @@ def register_start(paths, form: dict, job_id: str) -> dict:
         _require_resolved_retrieval(paths, previous)
         extra = {}
         if preplanned:
-            from wqb.console_server import _selected_option
             if _source_intent(paths.runs_root)['run_dir'] or (paths.runs_root / 'active_research_group.json').exists():
                 raise ValueError('preplanned Start cannot adopt or replace an active mission')
             config['selected_scope'] = {**config.get('selected_scope', {}), **selection['scope']}
@@ -405,7 +428,8 @@ def register_start(paths, form: dict, job_id: str) -> dict:
                 config.get('instrument_type', DEFAULT_CONFIG['instrument_type']))
             config['selected_scope'].setdefault('as_of', datetime.now(timezone.utc).isoformat())
             config.update(selection['scope'])
-            extra = dict(preplanned_config=config, preplanned_option=_selected_option(paths, selection['selected_option_id']))
+            option=selected_start_option(paths, selection['selected_option_id'])
+            extra = dict(preplanned_config=config, preplanned_option=option)
             from wqb.multiplier_scope import multiplier_enabled, read_scope_catalog, select_multiplier_scope
             if extra['preplanned_option'].get('primary_incentive') == 'theme' and multiplier_enabled(config):
                 select_multiplier_scope(read_scope_catalog(paths.knowledge_root), config, selection['scope'])
@@ -775,6 +799,8 @@ def _execute_preplanned_start(paths, original: dict) -> dict:
 
     def check_original_start():
         """Input: none. Output: None; reject cancelled/superseded Start or changed original runtime intent."""
+        from wqb.root_rotation_runtime import continuation_record
+        continuation_record(paths.runs_root)
         with start_request_guard(paths.runs_root):
             row = read_start_request(paths.runs_root)
             if row.get('request_id') != original['request_id'] or row.get('status') not in PREPARING_STATUSES:

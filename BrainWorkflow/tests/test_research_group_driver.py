@@ -724,6 +724,14 @@ class ResearchGroupDriverTests(unittest.TestCase):
         with patch.object(driver, '_execute_owned_lane', side_effect=RuntimeError('https://private?secret=payload')):
             self.assertEqual(driver.main(args), 1)
 
+    def test_linked_root_absolute_deadline_blocks_an_expired_worker(self):
+        from datetime import datetime,timedelta,timezone
+        with patch('wqb.root_rotation_runtime.continuation_record',return_value={'deadline':(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()}):
+            result,tree,run,job=self.supervise('runtime-expiry')
+        self.assertEqual(result['runtime_reason'],'runtime_budget_exhausted')
+        self.assertFalse((job/'network_owner.json').exists())
+        self.assertEqual(read_daily_budget(run)['lifetime_attempts'],0)
+
     def test_request_deadline_never_extends_remaining_original_runtime(self):
         result, tree, run, job = self.supervise('runtime-expiry')
         self.assertEqual(result['runtime_reason'], 'runtime_budget_exhausted')

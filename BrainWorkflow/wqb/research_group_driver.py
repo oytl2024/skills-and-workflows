@@ -707,6 +707,12 @@ def supervise_group_lane(paths, group, run_dir, *, config, spawn_runner=subproce
     if row.get('active_since'):
         group_elapsed += max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(row['active_since'])).total_seconds())
     remaining = min(control['max_runtime_seconds'] - elapsed, row['authority']['max_runtime_seconds'] - group_elapsed)
+    # A linked root spends the predecessor's wall-clock remainder, even
+    # when the console observer is unavailable. Preparation time also counts.
+    from wqb.root_rotation_runtime import continuation_record, _stamp
+    rotation=continuation_record(run.parent,allow_expired=True)
+    if rotation is not None:
+        remaining=min(remaining,(_stamp(rotation['deadline'])-datetime.now(timezone.utc)).total_seconds())
     if row['desired_state'] != 'running' or control['desired_state'] != 'running':
         return dict(run_dir=str(run), runtime_status='paused', runtime_reason='user_paused')
     if remaining <= 0:

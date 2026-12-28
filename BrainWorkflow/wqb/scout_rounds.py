@@ -274,7 +274,34 @@ def _bounded_hypothesis(fork, limit=HYPOTHESIS_TEXT_BYTES):
     return result
 
 
-def _current_feedback(history, index, limit, forks):
+def _attempt_check_feedback(feedback, history):
+    """Group equal check diagnoses by zero-based attempt position, not raw messages."""
+    from wqb.seed_policy import _check_names
+    groups = {}
+    for index, row in enumerate(history['rows']):
+        if feedback['attempts'][index].get('is_parent'):
+            continue  # exact checks already shown in parent
+        failed = _check_names(row.get('failed'), 'FAIL')
+        pending = _check_names(row.get('pending'), 'PENDING')
+        key = (tuple(sorted(failed)) if failed is not None else None,
+               tuple(sorted(pending)) if pending is not None else None)
+        groups.setdefault(key, []).append(index)
+    if not groups:
+        return feedback
+    result = dict(feedback, attempt_check_groups=[dict(
+        attempt_indexes_0based=indexes, failed=list(failed) if failed is not None else None,
+        pending=list(pending) if pending is not None else None)
+        for (failed, pending), indexes in groups.items()])
+    if _feedback_bytes(result) <= FEEDBACK_MAX_BYTES:
+        return result
+    # Actual diagnostics are more useful than optional repeated expressions.
+    result['attempts'] = [{key:value for key,value in row.items()
+        if key not in ('expression','expression_prefix')} for row in feedback['attempts']]
+    result['history_expression_text_omitted'] = True
+    return result if _feedback_bytes(result) <= FEEDBACK_MAX_BYTES else feedback
+
+
+def _current_feedback(history, index, limit, forks, *, include_attempt_checks=True):
     """Include two source-bound contrasts in the bounded feedback."""
     compact = _feedback(history, index, limit)
     if len(forks) != index-1:
@@ -296,21 +323,24 @@ def _current_feedback(history, index, limit, forks):
         result = dict(compact, hypothesis_context=dict(
             latest_fork=_bounded_hypothesis(latest, budget), parent_origin=parent_origin))
         if _feedback_bytes(result) <= FEEDBACK_MAX_BYTES:
-            return result
+            return _attempt_check_feedback(result, history) if include_attempt_checks else result
         # Prefer hypothesis context over optional historical expression previews.
         result['attempts'] = [{key:value for key,value in row.items()
             if key not in ('expression','expression_prefix')} for row in compact['attempts']]
         result['history_expression_text_omitted'] = True
         if _feedback_bytes(result) <= FEEDBACK_MAX_BYTES:
-            return result
-    return compact
+            return _attempt_check_feedback(result, history) if include_attempt_checks else result
+    return _attempt_check_feedback(compact, history) if include_attempt_checks else compact
 
 
 def _verify_feedback(claim, history, index, limit, forks=None):
     feedback = claim['feedback']
     if forks is None:
         raise ValueError('Scout feedback requires verified hypothesis history')
-    expected = _current_feedback(history, index, limit, forks)
+    # The additive diagnostic is authenticated if present; older sealed claims
+    # did not include it. Reconstruct their original projection without mutation.
+    expected = _current_feedback(history, index, limit, forks,
+                                 include_attempt_checks='attempt_check_groups' in feedback)
     if (claim['feedback_sha256'] != _digest(feedback) or _digest(feedback) != _digest(expected)
             or _feedback_bytes(feedback) > FEEDBACK_MAX_BYTES):
         raise ValueError('incremental Scout feedback differs from verified history')
@@ -791,9 +821,15 @@ def _finished_view(run, *, readonly=False):
             or receipt['request_id']!=start['request_id'] or receipt['config_sha256']!=_digest(config)
             or receipt['group_revision']!=start['group_dispatch']['request_revision']
             or type(index) is not int or not 2<=index<=group['scout_fork_limit']+1
-            or reason not in ('depth_limit','budget','qualified','repair_ready','resource_budget','context_bound','model_stop','token_budget','token_usage_unknown','draft_rejected')):
+            or reason not in ('depth_limit','budget','qualified','repair_ready','resource_budget','context_bound','model_stop','token_budget','token_usage_unknown','draft_rejected','root_evidence_insufficient')):
         raise ValueError('incremental Scout finish receipt changed')
-    history=_history(run,index,readonly=readonly)
+    forks=[]
+    history=_history(run,index,readonly=readonly,hypothesis_forks=forks) if reason=='root_evidence_insufficient' else _history(run,index,readonly=readonly)
+    if reason=='root_evidence_insufficient':
+        from wqb.scout_root_rotation import root_exhaustion
+        proof=root_exhaustion(history,forks,run_dir=run)
+        if config.get('scout_root_rotation') is not True or proof is None or receipt.get('root_evidence')!=proof or _repair_ready(run,history['parent']['row']):
+            raise ValueError('Scout root exhaustion evidence changed')
     if receipt['history_sha256']!=_digest(history) or receipt['incumbent_sha256']!=_digest(history['parent']):
         raise ValueError('incremental Scout final history changed')
     if any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index+(reason in ('model_stop','draft_rejected')))}
@@ -824,7 +860,7 @@ def _finished_view(run, *, readonly=False):
     return dict(status='finished',rows=history['rows'],incumbent=history['parent']['row'],rounds=history['rounds'],stop_reason=reason)
 
 
-def _finish(run,history,index,reason,*,cost=None,rejection_sha=None):
+def _finish(run,history,index,reason,*,cost=None,rejection_sha=None,root_evidence=None):
     import json
     group,task,start,config=_authority(run)
     path=_finish_path(run);path.parent.mkdir(exist_ok=True)
@@ -836,6 +872,8 @@ def _finish(run,history,index,reason,*,cost=None,rejection_sha=None):
         receipt['budget_evidence']=cost
     if rejection_sha is not None:
         receipt['rejection_sha256']=rejection_sha
+    if root_evidence is not None:
+        receipt['root_evidence']=root_evidence
     try:
         with path.open('x',encoding='utf8') as stream:
             json.dump(dict(receipt,receipt_sha256=_digest(receipt)),stream,sort_keys=True,allow_nan=False)
@@ -910,6 +948,11 @@ def advance_incremental(run):
     parent=history['parent']['row']
     if _repair_ready(run,parent):
         return _finish(run,history,index,'repair_ready')
+    if config.get('scout_root_rotation') is True:
+        from wqb.scout_root_rotation import root_exhaustion
+        proof=root_exhaustion(history,forks,run_dir=run)
+        if proof is not None:
+            return _finish(run,history,index,'root_evidence_insufficient',root_evidence=proof)
     prior=os.environ.get(DEADLINE_ENV)
     if os.environ.get(CONTROL_ENV)!=str(run) or not prior or float(prior)-time.monotonic()<240:
         return dict(status='unresolved',round=index,reason='runtime deadline')

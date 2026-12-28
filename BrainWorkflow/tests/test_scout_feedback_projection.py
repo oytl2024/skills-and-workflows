@@ -92,6 +92,45 @@ class ScoutFeedbackProjectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'differs from verified history'):
                 _verify_feedback(modified,source,3,4,forks)
 
+    def test_every_sibling_check_is_grouped_without_raw_check_messages(self):
+        source=history(count=4)
+        source['rows'][2]['failed']=[{'name':'CONCENTRATED_WEIGHT','result':'FAIL','message':'secret raw context'}]
+        source['rows'][3]['failed']=[]
+        source['rows'][3]['pending']=[]
+        forks=[dict(round=1,baseline_identity=source['rows'][0]['expression_hash'],
+            treatment_identity=source['rows'][1]['expression_hash'],outcome='rejected',
+            hypothesis_status='proposed_unverified',hypothesis='A contrast.')]
+        original=deepcopy(source)
+        compact=_current_feedback(source,2,5,forks)
+        self.assertEqual(compact['attempt_check_groups'],[
+            dict(attempt_indexes_0based=[1],failed=['LOW_SHARPE'],pending=['PROD_CORRELATION']),
+            dict(attempt_indexes_0based=[2],failed=['CONCENTRATED_WEIGHT'],pending=['PROD_CORRELATION']),
+            dict(attempt_indexes_0based=[3],failed=[],pending=[])])
+        self.assertNotIn('secret raw context',str(compact))
+        self.assertEqual(source,original)
+        self.assertLessEqual(_feedback_bytes(compact),FEEDBACK_MAX_BYTES)
+        _verify_feedback(dict(feedback=compact,feedback_sha256=_digest(compact)),source,2,5,forks)
+        tampered=deepcopy(compact)
+        tampered['attempt_check_groups'][1]['failed']=[]
+        with self.assertRaisesRegex(ValueError,'differs from verified history'):
+            _verify_feedback(dict(feedback=tampered,feedback_sha256=_digest(tampered)),source,2,5,forks)
+        # An original sealed feedback receipt without these optional diagnostics
+        # remains verifiable; existing evidence is never rewritten.
+        old=dict(compact);del old['attempt_check_groups']
+        _verify_feedback(dict(feedback=old,feedback_sha256=_digest(old)),source,2,5,forks)
+
+    def test_repeated_sibling_checks_are_grouped_and_diagnostics_fit_bound(self):
+        source=history(count=16,long_attempts=True)
+        forks=[dict(round=1,baseline_identity=source['rows'][0]['expression_hash'],
+            treatment_identity=source['rows'][1]['expression_hash'],outcome='rejected',
+            hypothesis_status='proposed_unverified',hypothesis='A contrast.')]
+        compact=_current_feedback(source,2,5,forks)
+        self.assertEqual(compact['attempt_check_groups'],[
+            dict(attempt_indexes_0based=list(range(1,16)),failed=['LOW_SHARPE'],pending=['PROD_CORRELATION'])])
+        self.assertLessEqual(_feedback_bytes(compact),FEEDBACK_MAX_BYTES)
+        self.assertEqual(len(compact['attempts']),16)
+        self.assertEqual(compact['parent']['expression'],source['parent']['row']['expression'])
+
     def test_missing_or_conflicting_rationale_is_not_an_economic_fact(self):
         node=dict(expected=dict(baseline=dict(simulation_identity='a'),treatment=dict(simulation_identity='b')),
                   pair_receipt=dict(experiment=dict(arms=[dict(arm_id='baseline',rationale='X'),

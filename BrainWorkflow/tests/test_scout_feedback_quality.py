@@ -47,6 +47,7 @@ class FeedbackEconomicProgressTests(unittest.TestCase):
         from wqb.scout_rounds import validate_parent_plan
         row=dict(expression='a',settings={},scope={},measurement_period={},expression_hash='parent')
         candidate=pair(self.base,call('multiply',self.base,field('c','d')))
+        candidate.update(node_id='r', parent_id=None, parent_arm_id=None, reverse={}, fallback=[], targets={})
         candidate['expected']['baseline']=dict(expression='a',settings={},scope={},period={},simulation_identity='parent')
         for arm in candidate['pair_receipt']['experiment']['arms']:
             arm['binding']={'bindings':{}}
@@ -54,7 +55,7 @@ class FeedbackEconomicProgressTests(unittest.TestCase):
         task=dict(identity=dict(task_directory='fictional-run/scout_rounds/round-2',
                                config=dict(retrieval_review_owner={})))
         with (patch('wqb.scout_rounds.verify_round_owner',return_value=history),
-              patch('wqb.scout_rounds.validate_tree',return_value=dict(status='validated',tree=dict(nodes=[candidate]))),
+              patch('wqb.scout_rounds.validate_tree',return_value=dict(status='validated',tree=dict(roots=['r'],nodes=[candidate]))),
               patch('wqb.scout_rounds._read',return_value={'round':2}),
               patch('wqb.scout_rounds._load',return_value=({'tree':{'nodes':[self.old_node]}},{}))):
             with self.assertRaisesRegex(ScoutEconomicExtensionRejected,'rejected.*edit'):

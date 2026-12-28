@@ -261,7 +261,7 @@ class TreeRuntimeTests(unittest.TestCase):
                           for row in config['scheduled_hypotheses']},
                          set(self.fixture.identities('fallback').values()))
 
-    def _task_lane(self, cap=8, sibling=False, fork_limit=2, adaptive_repair=False, terminal=False, implementation_width=1):
+    def _task_lane(self, cap=8, sibling=False, fork_limit=2, adaptive_repair=False, terminal=False, implementation_width=1, rotation=False):
         from wqb.research_tasks import create_task, update_task
         from wqb.research_group import create_group, resume_group
         from wqb.daily_simulation_budget import ensure_daily_policy
@@ -270,7 +270,8 @@ class TreeRuntimeTests(unittest.TestCase):
 
         def make_lane(base):
             root = base / 'workspace'
-            task = create_task(root, 'synthetic', dict(scope={}))
+            selection=dict(selected_option_id='rotation-option',scope=dict(region='FICTION',delay=1,universe='OFFLINE')) if rotation else dict(scope={})
+            task = create_task(root, 'synthetic', selection)
             runs = Path(task['runs_root'])
             ensure_daily_policy(root)
             plans = [dict(run_id='lane', plan_digest='a'*64)]
@@ -279,7 +280,7 @@ class TreeRuntimeTests(unittest.TestCase):
             self.group = create_group(runs, plans,
                 dict(enable_live_api=True, max_runtime_seconds=3600, max_recoveries=1),
                 task_simulation_cap=cap, scout_fork_limit=fork_limit, scout_launch=True)
-            update_task(root, task['task_id'], status='running', group_dir=self.group['group_dir'])
+            update_task(root, task['task_id'], status='running', group_dir=self.group['group_dir'],**(dict(job_id='root-original-job') if rotation else {}))
             return runs / 'lane'
 
         self.fixture = ResearchTreeTests()
@@ -324,12 +325,14 @@ class TreeRuntimeTests(unittest.TestCase):
         from wqb.console_start import _write_request
         _write_request(lane.parent, dict(group_dir=group['group_dir'], request_id='synthetic',
             status='completed', group_dispatch=dict(status='acknowledged', request_revision=active['request_revision']),
+            **(dict(passed=True,job_id='root-original-job',selection=dict(selected_option_id='rotation-option',scope=dict(region='FICTION',delay=1,universe='OFFLINE'),enable_live_api=True),preplanned_option=dict(option_id='rotation-option',primary_incentive='genius_osmosis',candidate_scope='FICTION D1 OFFLINE',title='Fixture root')) if rotation else {}),
             preplanned_config=dict(
                 selected_scope=self.fixture.scope, task_simulation_cap=cap, incremental_scout=True, scout_launch=True,
                 ai_executor='codex', retrieval_max_queries=4,
                 expression_tool_version=1, live_mcp_version=1, direct_knowledge_version=1,
                 independent_tasks_version=1, neutralization='NONE',
                 plan_depth=fork_limit, pause_after_seal=True,scout_implementation_width=implementation_width,
+                **(dict(scout_root_rotation=True,max_runtime_seconds=3600,planning_token_budget=400000,live_api_enabled=True,research_policy=dict(preplanned_tree_version=1),parallel_workflows=1) if rotation else {}),
                 **({'repair_search_policy':dict(rules=[])} if adaptive_repair else {}))))
         return lane
 
@@ -343,11 +346,11 @@ class TreeRuntimeTests(unittest.TestCase):
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import scout_wire_answer
         resume_cases=('resume_child','retire_resume','resume_foreign','resume_invalid_location','resume_expired')
-        multi=case in ('multi_implementation','multi_resume','multi_feedback','multi_retire')
-        terminal=case in ('multi_retire','retire_weak','retire_resume','retire_recovered','retire_repair','retire_no_rule','retire_recovered_repair','retire_qualified')
-        weak_terminal=case in ('multi_retire','retire_weak','retire_resume','retire_recovered')
+        multi=case in ('multi_implementation','multi_resume','multi_feedback','multi_retire','root_rotation')
+        terminal=case in ('root_rotation','multi_retire','retire_weak','retire_resume','retire_recovered','retire_repair','retire_no_rule','retire_recovered_repair','retire_qualified')
+        weak_terminal=case in ('root_rotation','multi_retire','retire_weak','retire_resume','retire_recovered')
         new_field=case in ('new_field_repair','new_field_no_rule','new_field_bad_window','new_field_bad_identity','retire_repair','retire_no_rule','retire_recovered_repair')
-        self._task_lane( adaptive_repair=new_field or terminal, terminal=terminal, cap=2 if case=='budget' else 3 if (case=='exact_cap' or case in resume_cases) else 6 if case=='multi_feedback' else 5, fork_limit=1 if case=='depth1' else 3 if case=='multi_feedback' else 2,implementation_width=3 if multi else 1)
+        self._task_lane( adaptive_repair=new_field or terminal, terminal=terminal, cap=2 if case=='budget' else 3 if (case=='exact_cap' or case in resume_cases) else 16 if case=='root_rotation' else 6 if case=='multi_feedback' else 5, fork_limit=1 if case=='depth1' else 5 if case=='root_rotation' else 3 if case=='multi_feedback' else 2,implementation_width=3 if multi else 1,rotation=case=='root_rotation')
         from wqb.console_start import read_start_request
         config = read_start_request(self.run.parent)['preplanned_config']
         scope = {key:self.fixture.scope[key] for key in ('region','delay','universe')}
@@ -356,6 +359,8 @@ class TreeRuntimeTests(unittest.TestCase):
         initial_deferred=[] if recover_case or terminal else deferred
         repairable=['LOW_SHARPE'] if weak_terminal or case=='multi_feedback' else ['CONCENTRATED_WEIGHT'] if case=='repairable' or new_field else []
         parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=repairable, pending=initial_deferred, measurement_scope=scope)
+        if case=='root_rotation':
+            parent=self.fixture.checked(sharpe=.2,fitness=.1,failed=['LOW_SHARPE','LOW_FITNESS'],pending=[],measurement_scope=scope)
         source_calls, model_calls, posts = [], [], []
         child_polls=[]
         def bounded_wait(seconds):
@@ -367,6 +372,8 @@ class TreeRuntimeTests(unittest.TestCase):
             source_calls.append(metadata)
             result = self.source(config, metadata)
             rows = [self.fixture.checked(sharpe=.8, fitness=.5, failed=repairable, pending=initial_deferred, measurement_scope=scope), parent]
+            if case=='root_rotation':
+                rows=[parent,self.fixture.checked(arm='treatment',sharpe=.1,fitness=.01,failed=['LOW_SHARPE','LOW_FITNESS'],pending=[],measurement_scope=scope)]
             if case=='retire_qualified':
                 # Both arms of every comparison must have equivalent reported-control
                 # evidence: use the same raw-backed fake PNL contract as the child.
@@ -400,6 +407,11 @@ class TreeRuntimeTests(unittest.TestCase):
                 self.assertEqual(claim['feedback']['parent']['identity'],claim['parent']['row']['expression_hash'])
                 self.assertEqual(claim['parent']['row']['alpha_id'],'child-alpha2')
                 self.assertEqual(len(claim['feedback']['attempts']),4)
+                groups=claim['feedback']['attempt_check_groups']
+                self.assertEqual(sorted(i for g in groups for i in g['attempt_indexes_0based']),
+                    [i for i,item in enumerate(claim['feedback']['attempts']) if not item.get('is_parent')])
+                self.assertIn('attempt_check_groups',argv[-1])
+                self.assertIn('LOW_SHARPE',argv[-1])
                 Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(dict(action='stop',hypothesis='No further supported hypothesis.',graph=None,repair_recipe=None)))
                 return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
             self.assertIn(parent['expression'], argv[-1])
@@ -495,6 +507,10 @@ class TreeRuntimeTests(unittest.TestCase):
                 value.failed=[SimpleNamespace(name='LOW_SHARPE')]
                 # Keep both implementations below hard gate but make second better.
                 value.metrics.update(sharpe=1.15 if alpha_id=='child-alpha2' else 1.12,fitness=.92 if alpha_id=='child-alpha2' else .85)
+            if case=='root_rotation':
+                value.hard_pass=False
+                value.failed=[SimpleNamespace(name=x) for x in ('LOW_SHARPE','LOW_FITNESS')]
+                value.metrics.update(sharpe=.05,fitness=.01,returns=.01)
             return value
         def check_with_window(client,alpha_id,*,alpha_detail):
             from wqb.measurement_window import fetch_window_evidence,EVIDENCE_KEY
@@ -540,6 +556,64 @@ class TreeRuntimeTests(unittest.TestCase):
         self.assertEqual(len(model_calls),2 if case=='multi_feedback' else 0 if case in ('budget','depth1','wrong_dataset') else 1,result)
         if case=='wrong_dataset':
             self.assertIn('parent field',planning.read_design_task(self.run/'scout_rounds/round-2')['reason'])
+        if case=='root_rotation':
+            self.assertEqual(len(posts),3,result)
+            self.assertEqual(read_daily_budget(self.run)['task_used'],5)
+            self.assertEqual(result['adaptive_scout']['stop_reason'],'root_evidence_insufficient',result)
+            self.assertEqual(len(result['adaptive_scout']['rows']),5)
+            self.assertEqual(result['adaptive_scout']['incumbent']['alpha_id'],parent['alpha_id'])
+            self.assertFalse((self.run/'scout_rounds/round-3').exists())
+            subject.verify_tree_results(self.run)
+            finish=self.run/'scout_rounds/finish.json'
+            original=finish.read_bytes();damaged=json.loads(original)
+            from wqb.research_group import _digest
+            damaged['root_evidence']['measured_count']=99
+            damaged['receipt_sha256']=_digest({k:v for k,v in damaged.items() if k!='receipt_sha256'})
+            finish.write_text(json.dumps(damaged))
+            with self.assertRaises(ValueError):subject.verify_tree_results(self.run)
+            finish.write_bytes(original);subject.verify_tree_results(self.run)
+            # Close the fictional worker, then continue through the real task
+            # registry and ordinary Console Start registration with a mocked job.
+            from wqb.research_tasks import task_for_root,update_task,read_task
+            from wqb.research_group import read_group,stop_group,_write
+            from wqb.root_rotation_runtime import maybe_rotate,continuation_config
+            from wqb.console_start import register_start
+            from wqb.console_state import ConsolePaths
+            root,old=task_for_root(self.run.parent)
+            group=read_group(Path(old['group_dir']));stop_group(group['group_dir'],group['request_revision'])
+            update_task(root,old['task_id'],status='completed_no_candidate')
+            status=json.loads((self.run/'runtime_status.json').read_text())
+            _write(self.run/'runtime_status.json',dict(status,status='completed'))
+            _write(self.run/'runtime/group_worker.json',dict(status='exited'))
+            paths=ConsolePaths(root.parent,root.parent/'product',root.parent/'knowledge',root,root.parent/'milestone.md',root.parent/'todo.md',root/'console_jobs')
+            launches=[]
+            def launch(scoped,form,action):
+                launches.append(form)
+                cfg=continuation_config(scoped)
+                self.assertEqual(cfg['task_simulation_cap'],11)
+                self.assertEqual(cfg['planning_token_budget'],399760)
+                self.assertEqual(cfg['plan_depth'],5)
+                self.assertEqual(form['selected_region'],'FICTION')
+                request=register_start(scoped,form,'rotation-child-job')
+                self.assertEqual(request['preplanned_config']['task_simulation_cap'],11)
+                self.assertEqual(request['preplanned_config']['planning_token_budget'],399760)
+                return SimpleNamespace(job_id='rotation-child-job',status='running')
+            option=read_start_request(self.run.parent)['preplanned_option']
+            with (patch('wqb.console_server._selected_option',side_effect=AssertionError('linked root uses original frozen option')),
+                  patch('wqb.console_server._run_console_action_unlocked',side_effect=launch),
+                  patch('wqb.research_task_console.watch_task')):
+                ledger=root/'research_groups/simulation_reservations.json';raw=ledger.read_bytes()
+                claims=json.loads(raw);next(iter(claims.values()))['submission_status']='unknown';ledger.write_text(json.dumps(claims))
+                self.assertIsNone(maybe_rotate(paths,old['task_id']))
+                ledger.write_bytes(raw)
+                new=maybe_rotate(paths,old['task_id'])
+                self.assertIsNotNone(new)
+                self.assertEqual(new['message'],'preparing')
+                child=read_task(root,new['task_id'])
+                self.assertEqual(child['selection']['continuation']['parent_task_id'],old['task_id'])
+                self.assertIsNone(maybe_rotate(paths,old['task_id']))
+                self.assertEqual(len(launches),1)
+            return
         if multi:
             self.assertEqual(len(posts),2,result)
             self.assertEqual(read_daily_budget(self.run)['task_used'],4)
@@ -1262,6 +1336,9 @@ class TreeRuntimeTests(unittest.TestCase):
 
     def test_incremental_family_reconciles_accepted_sibling_without_repost(self):
         self._incremental_case('multi_resume')
+
+    def test_incremental_root_exhaustion_stops_after_two_measured_forks(self):
+        self._incremental_case('root_rotation')
 
     def test_incremental_family_feedback_uses_winning_sibling_and_all_results(self):
         self._incremental_case('multi_feedback')

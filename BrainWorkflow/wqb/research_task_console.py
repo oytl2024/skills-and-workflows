@@ -102,6 +102,13 @@ def project_tasks(paths, state: dict, epoch: str, sequence: int, selected_task_i
         result['options'].append(option)
     result['tasks'] = [{key: row.get(key, '') for key in ('task_id', 'selection', 'status', 'reason', 'created_at',
         'ended_at', 'report_path', 'report_error', 'job_id')} for row in rows]
+    for summary in result['tasks']:
+        link=summary['selection'].get('continuation') if isinstance(summary['selection'],dict) else None
+        if isinstance(link,dict) and isinstance(link.get('parent_task_id'),str):
+            # Existing task list renders reason; don't turn a normal child
+            # into a blocker merely to display its campaign provenance.
+            prefix='自动换根 · '+link['parent_task_id']
+            summary['reason']=prefix+(' · '+summary['reason'] if summary['reason'] else '')
     result['request_revision'] = hashlib.sha256(_canonical([result['options'],
         selected['task_id'] if selected else None, selected.get('updated_at') if selected else None,
         result['start_mode'],result['allowed_actions'],(result.get('group') or {}).get('group_id'),
@@ -127,7 +134,7 @@ def finish_task(paths, task_id: str, status: str, reason: str = '') -> dict:
     return read_task(root, task_id)
 
 
-def start_task(paths, command: dict) -> dict:
+def start_task(paths, command: dict, *, continuation=None) -> dict:
     """Input: ConsolePaths/new Start command. Output: accepted task receipt; local preparation errors end only this task."""
     from wqb.console_start import application_start_form, application_option
     from wqb.console_server import _selected_option, _run_console_action_unlocked
@@ -137,13 +144,24 @@ def start_task(paths, command: dict) -> dict:
             return resume_maintenance_task(paths,command)
         return resume_prepared_task(paths, command['task_id'])
     scope = command.get('selected_scope')
-    if scope is None:
+    if scope is None and continuation is None:
         try:
             scope = application_option(paths, _selected_option(paths, command['selected_option_id'])).get('scope')
         except (OSError, ValueError, KeyError, TypeError):
             scope = None
     selection = dict(selected_option_id=command.get('selected_option_id', ''), scope=scope or {})
     root = canonical_runs_root(paths.runs_root)
+    if continuation is not None:
+        from wqb.root_rotation_runtime import ROTATION
+        from wqb.research_tasks import _directory
+        from wqb.research_group import _read, _digest
+        receipt=_read(_safe(_directory(root,continuation['parent_task_id'])/ROTATION))
+        if (receipt['receipt_sha256']!=_digest({k:v for k,v in receipt.items() if k!='receipt_sha256'})
+                or continuation['receipt_sha256']!=receipt['receipt_sha256'] or command['command_id']!=receipt['command_id']
+                or command['selected_option_id']!=receipt['selection']['selected_option_id']):
+            raise ValueError('Root continuation registration changed')
+        selection=dict(receipt['selection'],continuation=continuation)
+        scope=selection['scope']
     row = create_task(root, command['command_id'], selection)
     scoped = task_paths(paths, row['task_id'])
     with json_lock_transition_guard(Path(row['runs_root']).parent / 'dispatch', 5, .02, 'task dispatch busy'):
@@ -165,6 +183,8 @@ def start_task(paths, command: dict) -> dict:
         except Exception as error:
             finish_task(scoped, row['task_id'], 'failed', type(error).__name__ + ': ' + str(error))
     latest = read_task(root, row['task_id'])
+    if continuation is not None and latest['status'] not in TERMINAL:
+        watch_task(scoped,row['task_id'])
     return dict(status='accepted', task_id=row['task_id'], job_id=latest.get('job_id'), message=latest['status'])
 
 
@@ -196,6 +216,8 @@ def resume_prepared_task(paths, task_id: str) -> dict:
         if task['status'] != 'prepared' or task.get('group_dir') != request.get('group_dir') or task.get('job_id') != request.get('job_id'):
             return dict(status='refused', task_id=task_id, message='Task is not awaiting a prepared Start')
         try:
+            from wqb.root_rotation_runtime import continuation_record
+            continuation_record(scoped.runs_root)
             group = _prepared_group(scoped, request)
             from wqb.research_group import read_group
             frozen_group = read_group(group)
@@ -259,7 +281,32 @@ def resume_maintenance_task(paths,command):
 def stop_task(paths, task_id: str) -> dict:
     """Input: ConsolePaths/selected ID. Output: task-local Stop/report; retain unknown external work and shared accounting."""
     root = canonical_runs_root(paths.runs_root)
-    ended = finish_task(paths, task_id, 'stopped', 'User stopped this task; unresolved external requests remain recorded.')
+    from wqb.root_rotation_runtime import rotation_guard, CANCELLED, DISPATCH, ROTATION
+    from wqb.research_tasks import _directory
+    from wqb.research_group import _read, _write
+    child=None
+    with rotation_guard(root,task_id):
+        directory=_directory(root,task_id)
+        read_task(root,task_id)
+        _write(_safe(directory/CANCELLED),dict(task_id=task_id,cancelled_at=datetime.now(timezone.utc).isoformat()))
+        ended = finish_task(paths, task_id, 'stopped', 'User stopped this task; unresolved external requests remain recorded.')
+        if _safe(directory/DISPATCH).is_file():
+            dispatch=_read(_safe(directory/DISPATCH))
+            child_id=dispatch.get('task_id')
+            if child_id and child_id!=task_id:
+                child_row=read_task(root,child_id)
+                if child_row['selection'].get('continuation')==dict(parent_task_id=task_id,receipt_sha256=dispatch['receipt_sha256']):
+                    child=child_id
+        if child is None and _safe(directory/ROTATION).is_file():
+            # If dispatch publication failed after registration, the immutable
+            # command identity still locates the one possible successor.
+            receipt=_read(_safe(directory/ROTATION))
+            linked=[item for item in list_tasks(root) if item.get('command_id')==receipt.get('command_id')
+                    and item.get('selection',{}).get('continuation')==dict(parent_task_id=task_id,receipt_sha256=receipt['receipt_sha256'])]
+            if len(linked)==1 and linked[0]['task_id']!=task_id:
+                child=linked[0]['task_id']
+    if child:
+        stop_task(paths,child)
     return dict(status='accepted', task_id=task_id, message=ended['status'])
 
 
@@ -302,6 +349,15 @@ def refresh_task(paths, task_id: str) -> dict:
     from wqb.research_group import read_group, stop_group
     root = canonical_runs_root(paths.runs_root)
     row = read_task(root, task_id)
+    if row['status'] not in TERMINAL and row['selection'].get('continuation'):
+        from wqb.root_rotation_runtime import continuation_record, _stamp, CANCELLED
+        from wqb.research_tasks import _directory
+        parent=row['selection']['continuation']['parent_task_id']
+        if _safe(_directory(root,parent)/CANCELLED).exists():
+            return finish_task(paths,task_id,'stopped','User stopped the root rotation campaign')
+        receipt=continuation_record(Path(row['runs_root']),allow_expired=True)
+        if datetime.now(timezone.utc)>=_stamp(receipt['deadline']):
+            return finish_task(paths,task_id,'stalled','Original root rotation runtime deadline exhausted')
     if row['status'] in TERMINAL:
         if not row.get('report_path'):
             return finish_task(paths, task_id, row['status'], row['reason'])
@@ -404,7 +460,25 @@ def watch_task(paths, task_id: str) -> None:
     def observe():
         """Input: none. Output: none; observe persisted state and end only this task on unresolved local error."""
         try:
-            while refresh_task(paths, task_id)['status'] not in TERMINAL | {'prepared'}:
+            root=canonical_runs_root(paths.runs_root)
+            active=read_task(root,task_id)['status'] not in TERMINAL
+            while True:
+                row=refresh_task(paths,task_id)
+                if row['status'] in TERMINAL:
+                    if active and row['status']=='completed_no_candidate':
+                        from wqb.root_rotation_runtime import maybe_rotate, wait_for_root_exit
+                        if wait_for_root_exit(root,task_id):
+                            maybe_rotate(paths,task_id)
+                    break
+                if row['status']=='prepared':
+                    if not row['selection'].get('continuation'):
+                        break
+                    from wqb.root_rotation_runtime import continuation_record
+                    continuation_record(Path(row['runs_root']))
+                    outcome=resume_prepared_task(paths,task_id)
+                    if outcome.get('status')!='accepted':
+                        finish_task(paths,task_id,'failed',outcome.get('message','Root continuation dispatch not acknowledged'))
+                        break
                 time.sleep(MONITOR_SECONDS)
         except Exception as error:
             finish_task(paths, task_id, 'failed', 'Local task observer: ' + type(error).__name__ + ': ' + str(error))
