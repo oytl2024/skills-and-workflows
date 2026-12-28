@@ -112,7 +112,7 @@ def scout_wire_schema(canonical: dict, *, incremental=None) -> dict:
     return dict(type='object',properties=properties,required=['action','hypothesis','graph'],additionalProperties=False)
 
 
-def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None) -> dict:
+def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None, implementation_width=1) -> dict:
     """Strict typed graph -> one script-validated canonical Scout fork."""
     from wqb.full_semantic_model_worker import normalize_worker_answer
     from wqb.expression_planning import DESIGN_VERSION
@@ -168,6 +168,40 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     semantic_note=local_semantic_note(ir)+graph_note
     if len(ir['roles'])<len(value['graph']['roles']):
         semantic_note+=' Redundant measured-parent role declaration omitted; expression unchanged.'
+    from wqb.scout_implementation import MAX_IMPLEMENTATIONS,validate_design_family
+    from wqb.scout_hypothesis import same,exact_fields
+    if type(implementation_width) is not int or not 1<=implementation_width<=MAX_IMPLEMENTATIONS:
+        raise ValueError('invalid Scout implementation width')
+
+    def extend_family(candidate, base, first_child, selected_index):
+        if implementation_width==1:return candidate
+        for another_base,another_child in pairs[selected_index:]:
+            if len(candidate['designs'])>=implementation_width:break
+            # Only parameter/implementation alternatives of the same economic
+            # variable binding and exact experimental control are siblings.
+            if (not same(base,another_base) or exact_fields(first_child)!=exact_fields(another_child)
+                    or any(same(d['treatment'],another_child) for d in candidate['designs'])):
+                continue
+            try:
+                require_economic_extension(base,another_child)
+                trial=deepcopy(candidate)
+                k=len(trial['designs']);node_id=f'r{k}'
+                trial['designs'].append(dict(trial['designs'][0],treatment=another_child))
+                trial['tree']['roots'].append(node_id)
+                trial['tree']['nodes'].append(dict(node_id=node_id,parent_id=None,parent_arm_id=None,
+                    design_index=k,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={}))
+                validate_design_family(trial,implementation_width)
+                trial=expand_answer(trial,[])
+                if candidate_validator is not None:candidate_validator(trial)
+                candidate=trial
+            except ValueError as error:
+                if isinstance(error,ScoutEconomicExtensionRejected) and getattr(error,'reason_code',None)=='rejected_edit_repeat':
+                    raise
+                continue
+        if len(candidate['designs'])>1:
+            candidate['summary']+=f" Presealed {len(candidate['designs'])} implementations of this one economic hypothesis; one exact shared control."
+        return candidate
+
     failures=[]; conflict=None; codes=[]
     for index,(prior,child) in enumerate(pairs,1):
         try:
@@ -193,14 +227,14 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
                     with_recipe=expand_answer(with_recipe,[])
                     if candidate_validator is not None:
                         candidate_validator(with_recipe)
-                    return with_recipe
+                    return extend_family(with_recipe,prior,child,index)
                 except (ValueError,TypeError,KeyError,AttributeError,RecursionError):
                     # Base has already passed the independent local evaluator;
                     # an optional technical proposal cannot change its validity.
                     candidate['summary']+=' Optional Repair proposal omitted after local validation.'
             elif invalid_recipe:
                 candidate['summary']+=' Optional Repair proposal omitted: invalid finite rule shape.'
-            return candidate
+            return extend_family(candidate,prior,child,index)
         except ValueError as error:
             # A measured rejected economic form cannot be disguised as
             # a new hypothesis by switching the local numeric implementation.

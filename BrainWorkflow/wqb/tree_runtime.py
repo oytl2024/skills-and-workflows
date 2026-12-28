@@ -122,25 +122,25 @@ def _adaptive_import(run, tree, sources, rows):
     from wqb.research_tree import _digest, _evidence, _comparison, _measurements, completed_scout_pair
     from wqb.experiment_tree import route_pair
     attachment, snapshot = _load(run)
-    node, = attachment['tree']['nodes']
+    from wqb.scout_implementation import current_nodes
+    nodes=current_nodes(attachment['tree'])
     evidence, plans = _evidence(run, attachment, [])
     if sorted(evidence, key=_digest) != sorted(rows, key=_digest) or not plans or any(
             not plan.get('consumption_audit') for plan in plans):
         raise ValueError('incremental Scout initial decision source differs')
-    route = route_pair(node, _measurements(evidence))
-    comparison = _comparison(node, evidence, route, snapshot)
-    decision = dict(tree_digest=attachment['tree_digest'], checked_rows=evidence,
-                    routes={node['node_id']: route}, comparisons={node['node_id']: comparison})
+    routes={n['node_id']:route_pair(n,_measurements(evidence)) for n in nodes}
+    comparisons={n['node_id']:_comparison(n,evidence,routes[n['node_id']],snapshot) for n in nodes}
+    decision = dict(tree_digest=attachment['tree_digest'],checked_rows=evidence,routes=routes,comparisons=comparisons)
     decision_id = _digest(decision)
     saved = json.loads(_safe(run, ORIGINAL_PLANS + '/tree-decision-' + decision_id + '.json').read_text(encoding='utf-8'))
-    incumbents = {node['node_id']: comparison['incumbent']}
-    retained = [comparison['incumbent']['expression_hash']] if comparison.get('incumbent') else []
+    incumbents={k:c['incumbent'] for k,c in comparisons.items() if c.get('incumbent') is not None}
+    retained=sorted({r['expression_hash'] for r in incumbents.values()})
     if (saved != dict(decision, decision_id=decision_id) or tree['status'] != 'finished'
             or tree['tree_digest'] != attachment['tree_digest'] or tree['decision_id'] != decision_id
             or tree['routes'] != decision['routes'] or tree['comparisons'] != decision['comparisons']
             or tree['accepted_incumbents'] != incumbents
             or ('retained_expression_hashes' in tree and tree['retained_expression_hashes'] != retained)
-            or tree['selected_node_ids'] or tree['waits'] or not completed_scout_pair(node,route,comparison)):
+            or tree['selected_node_ids'] or tree['waits'] or not all(completed_scout_pair(n,routes[n['node_id']],comparisons[n['node_id']]) for n in nodes)):
         raise ValueError('incremental Scout initial tree decision changed')
     view = _finished_view(run, readonly=True)
     data = _canonical_rows(view['rows'])

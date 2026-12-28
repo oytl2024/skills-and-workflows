@@ -455,8 +455,9 @@ def reserve_payloads(run: Path, payload) -> list[str]:
         from wqb.scout_hypothesis import require_pair_extension
         try:
             attachment, _ = _load(run)
-            node, = attachment['tree']['nodes']
-            require_pair_extension(node['pair_receipt']['experiment'])
+            from wqb.scout_implementation import current_nodes
+            for node in current_nodes(attachment['tree']):
+                require_pair_extension(node['pair_receipt']['experiment'])
         except (ValueError, OSError, TypeError, KeyError) as error:
             raise RuntimePaused('current Scout hypothesis boundary: '+str(error)) from error
     identities = [simulation_identity_hash(p['regular'], p['settings']) for p in payloads]

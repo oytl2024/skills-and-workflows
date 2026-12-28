@@ -267,10 +267,11 @@ def _resource_comparisons(run,view):
                     bindings[expected['simulation_identity']]=binding['bindings']
         # Both the archived and unretired paths authenticate every completed adaptive result.
         for record in rounds[:16]:
-            child=record['child']
-            bindings[child['row']['expression_hash']]={str(i):dict(dataset_id=d,field_id=f)
-                for i,(d,f,_) in enumerate(child['fields'])}
-            comparisons.append(record['comparison'])
+            for realization in record.get('implementations',[record]):
+                child=realization['child']
+                bindings[child['row']['expression_hash']]={str(i):dict(dataset_id=d,field_id=f)
+                    for i,(d,f,_) in enumerate(child['fields'])}
+                comparisons.append(realization['comparison'])
     except (OSError,KeyError,ValueError,TypeError,AttributeError,RecursionError,RuntimeError):
         # Missing archived field bindings do not invalidate the original checked
         # outcome. Do not invent a dataset from an expression field name.

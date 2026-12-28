@@ -620,12 +620,11 @@ def _advance_tree(run: Path, checked_rows: list[dict], maximum: int, *, successo
                       'inconclusive' if 'inconclusive' in statuses else 'recover' if 'recover' in statuses else
                       'waiting' if 'waiting' in statuses else
                       'platform_rejected' if 'platform_rejected' in statuses else 'finished')
-            if status=='inconclusive' and not successor and len(nodes)==len(selected)==1:
+            if status=='inconclusive' and not successor and len(nodes)==len(selected):
                 from wqb.research_group import group_for_run
                 group=group_for_run(run)
-                node_id=selected[0]
-                if (group and group.get('scout_fork_limit') is not None
-                        and completed_scout_pair(nodes[node_id],routes[node_id],comparisons[node_id])):
+                if (group and group.get('scout_fork_limit') is not None and all(
+                        completed_scout_pair(nodes[node_id],routes[node_id],comparisons[node_id]) for node_id in selected)):
                     status='finished'
             return result | dict(status=status)
         result.update(status='ready')

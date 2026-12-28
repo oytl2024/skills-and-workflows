@@ -412,7 +412,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(post(),response)
         return response
 
-    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False, documented_strength=False, typed_predicate=False, measurement_fork=False):
+    def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False, documented_strength=False, typed_predicate=False, measurement_fork=False, implementation_width=1):
         """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
@@ -426,7 +426,8 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.addCleanup(host.doCleanups)
         config = dict(host.config, independent_tasks_version=1,
             pause_after_seal=True, task_simulation_cap=cap, parallel_workflows=lanes, plan_depth=depth,
-            initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=launch)
+            initial_hypotheses=7, live_mcp_version=1, expression_tool_version=1, live_api_enabled=launch,
+            scout_implementation_width=implementation_width)
         if token_budget is not None:
             config['planning_token_budget']=token_budget
         if reasoning_effort is not None:
@@ -745,6 +746,18 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(node['expected']['baseline']['expression'],'rank(noise1)')
         self.assertIn('trade_when(noise1 > 0',node['expected']['treatment']['expression'])
 
+    def test_normal_start_seals_shared_control_multiple_implementations(self):
+        host,scoped,task,group,_,models=self._incremental_console_prepare(
+            launch=True,depth=3,cap=10,parent_case="hidden",root_hint=True,ir_wire=True,implementation_width=3)
+        from wqb.research_tree import _load
+        run=scoped.runs_root/group['lanes'][0]['run_id']
+        tree,_=_load(run)
+        nodes=tree['tree']['nodes']
+        self.assertEqual(len(models),1)
+        self.assertGreaterEqual(len(nodes),2)
+        self.assertEqual(len({n['expected']['baseline']['simulation_identity'] for n in nodes}),1)
+        self.assertEqual(len(tree['tree']['simulation_identities']),len(nodes)+1)
+
     def test_normal_ir_documented_nonnegative_strength_is_not_rewritten_or_guessed(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(
             launch=True,parent_case='field_object_fixture',documented_strength=True)
@@ -829,14 +842,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Scout launch|pause_after_seal|independent tasks'):
                 load_start_config(host.paths)
 
-    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, reasoning_effort=None, field_object_wire=False, ir_wire=False):
+    def _incremental_console_dispatch(self, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, reasoning_effort=None, field_object_wire=False, ir_wire=False, implementation_width=1):
         from types import SimpleNamespace
         from wqb import console_start, research_group_driver as driver
         from wqb.research_group import read_group, resume_group
         from wqb.research_task_console import start_task
         from wqb.research_tasks import read_task
         from wqb.orchestrator import OrchestratorPaths
-        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=token_budget,reasoning_effort=reasoning_effort,field_object_wire=field_object_wire,ir_wire=ir_wire)
+        host,scoped,task,group,client,models=self._incremental_console_prepare(launch=True,cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=token_budget,reasoning_effort=reasoning_effort,field_object_wire=field_object_wire,ir_wire=ir_wire,implementation_width=implementation_width)
         path=Path(group['group_dir'])
         paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
         frozen=console_start.read_start_request(scoped.runs_root)
@@ -972,7 +985,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(read_task(host.paths.runs_root,task['task_id'])['status'],'running')
             self.assertEqual(json.loads((old_job/'job.json').read_text()),exited)
 
-    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False,preview_stop=False,slow_feedback=False,ir_wire=False,measurement_feedback=False):
+    def _incremental_normal_driver(self, lanes=1, cap=3, depth=4, unknown_child=False, stop_during_model=False, large_feedback=False, parent_case=None, economic_feedback=False, token_case=None, negative_pair=False, bounded_case=False,theme_case=False,raw_feedback=False,cost_case=False,invalid_feedback=False,qualified_case=False,reasoning_effort=None,repeat_form=False,scalar_feedback=False,preview_stop=False,slow_feedback=False,ir_wire=False,measurement_feedback=False,implementation_width=1):
         import os, subprocess, time
         started=time.monotonic()
         from contextlib import redirect_stdout
@@ -992,7 +1005,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         if repeat_form:
             self.assertEqual((lanes,cap,depth),(1,3,2))
             parent_case='hidden'
-        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=200 if token_case=="overshoot" else 300 if token_case=="late" else 500 if token_case=="shared" else None,reasoning_effort=reasoning_effort,field_object_wire=repeat_form,ir_wire=ir_wire)
+        host,scoped,task,group,run,worker,resources=self._incremental_console_dispatch(cap=cap,lanes=lanes,depth=depth,parent_case=parent_case,token_budget=200 if token_case=="overshoot" else 300 if token_case=="late" else 500 if token_case=="shared" else None,reasoning_effort=reasoning_effort,field_object_wire=repeat_form,ir_wire=ir_wire,implementation_width=implementation_width)
         runs=[scoped.runs_root/lane['run_id'] for lane in group['lanes']]
         if token_case == 'missing':
             receipt,=scoped.runs_root.glob('start_preflight/preplanned/*/retrieval/lane-0/stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json')
@@ -1010,6 +1023,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
             metrics.update({baseline['simulation_identity']:dict(sharpe=.2,fitness=.1,turnover=.2,returns=.01),
                 treatment['simulation_identity']:dict(sharpe=.3,fitness=.2,turnover=.2,returns=.02),
                 cli.simulation_identity_hash(child_expression,baseline['settings']):dict(sharpe=.4,fitness=.3,turnover=.2,returns=.03)})
+            if implementation_width>1:
+                for j,sibling in enumerate(tree['tree']['nodes']):
+                    if sibling['node_id']=='r':continue
+                    metrics[sibling['expected']['treatment']['simulation_identity']]=dict(sharpe=.5+j*.1,fitness=.4+j*.1,turnover=.2,returns=.04)
         if repeat_form:
             baseline,treatment,name,dataset=expected[runs[0]]
             metrics[treatment['simulation_identity']].update(sharpe=-.3,fitness=-.1,returns=-.01)
@@ -1501,6 +1518,18 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertNotIn('rejection_sha256',archived['adaptive_scout'])
             return
         if bounded_case:
+            if implementation_width>1:
+                from wqb.execution_package_lifecycle import load_retired_summary
+                summary=load_retired_summary(run)
+                self.assertEqual(len(transport.posted),3)
+                self.assertEqual(len(set(transport.posted)),3)
+                self.assertEqual(len(model_calls),0)
+                self.assertEqual(read_daily_budget(run)['task_used'],3)
+                self.assertEqual(summary['adaptive_scout']['forks_completed'],1)
+                self.assertEqual(len(summary['adaptive_scout']['original_checked_rows']),3)
+                self.assertEqual(summary['adaptive_scout']['incumbent_identity'],max(transport.posted,key=lambda identity:metrics[identity]['fitness']))
+                self.assertEqual(refresh_task(host.paths,task['task_id'])['status'],'completed_no_candidate')
+                return
             self.assertEqual(len(transport.posted),2)
             self.assertEqual(model_calls,[])
             self.assertEqual(read_daily_budget(run)['task_used'],2)
@@ -1629,6 +1658,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(filters[1]['search'],['signal'])
             self.assertEqual(filters[2]['dataset.id'],['new'])
             print('Fictional parent lookup paths:',json.dumps(filters))
+
+    def test_normal_initial_family_runs_one_control_two_treatments_and_one_hypothesis(self):
+        self._incremental_normal_driver(cap=4,depth=1,bounded_case=True,ir_wire=True,implementation_width=3)
 
     def test_normal_ir_initial_and_feedback_choose_only_one_legal_relation_each(self):
         self._incremental_normal_driver(cap=3,depth=2,ir_wire=True)

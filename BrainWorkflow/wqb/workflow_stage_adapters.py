@@ -345,7 +345,7 @@ def advance_post_schedule_stage(
         _write_qualified_candidates(root, outcome["rows"])
     if verified_tree is not None and 'adaptive_scout' in verified_tree:
         view = verified_tree['adaptive_scout']
-        artifacts['adaptive_scout'] = dict(forks_completed=len(view['rows']) - 1,
+        artifacts['adaptive_scout'] = dict(forks_completed=1+len(view['rounds']),
             stop_reason=view['stop_reason'], incumbent_identity=view['incumbent']['expression_hash'],
             independent_confirmation='untested', same_window_selection=True)
     summary_path = stage_dir / f"{stage_name}_summary.json"

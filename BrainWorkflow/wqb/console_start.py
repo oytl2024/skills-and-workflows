@@ -30,7 +30,7 @@ MAINTENANCE_INCENTIVES = {'knowledge_refresh', 'theme', 'competition'}
 PREPARING_STATUSES = {"preparing", "validating"}
 START_CONFIG_FIELDS = (
     'instrument_type', 'region', 'universe', 'delay', 'language', 'neutralization', 'decay',
-    'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor', 'scout_reasoning_effort',
+    'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor', 'scout_reasoning_effort', 'scout_implementation_width',
     'request_timeout_seconds', 'max_retries', 'base_backoff_seconds', 'max_alphas_per_round',
     'max_rounds', 'runtime_max_steps', 'runtime_no_progress_limit', 'max_runtime_seconds',
     'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'planning_token_budget', 'scout_launch', 'pause_after_seal',
@@ -133,6 +133,10 @@ def load_start_config(paths) -> dict:
         from wqb.scout_token_budget import token_limit
         clean['planning_token_budget'] = token_limit(clean, clean.get('parallel_workflows',
             clean['research_policy'].get('parallel_workflows', 2)))
+        from wqb.scout_implementation import DEFAULT_IMPLEMENTATIONS,MAX_IMPLEMENTATIONS
+        width=clean.setdefault('scout_implementation_width',DEFAULT_IMPLEMENTATIONS)
+        if type(width) is not int or not 1<=width<=MAX_IMPLEMENTATIONS:
+            raise ValueError('scout_implementation_width must be 1..4')
         clean['pause_after_seal'] = True
         clean['incremental_scout'] = True
     if any(key in clean for key in ('planning_required_fields','planning_hypothesis','planning_contrast')) and not modern:

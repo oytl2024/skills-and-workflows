@@ -12,14 +12,15 @@ class ScoutExtensionTests(unittest.TestCase):
                       measurement_period={}, expression_hash='a'*64)
         expected = dict(expression=parent['expression'], settings={}, scope={}, period={},
                         simulation_identity=parent['expression_hash'])
-        node = dict(expected=dict(baseline=expected, treatment=dict(simulation_identity='b'*64)),
+        node = dict(node_id='r',parent_id=None,parent_arm_id=None,reverse={},fallback=[],targets=dict(baseline=[],treatment=[]),
+                    expected=dict(baseline=expected, treatment=dict(simulation_identity='b'*64)),
                     pair_receipt=dict(experiment=dict(arms=[dict(arm_id='baseline', feature=base,
                         binding=dict(bindings={})), dict(arm_id='treatment', feature=child,
                         binding=dict(bindings={}))])))
         history = dict(parent=dict(row=parent, fields=[]), rows=[parent],comparison={'outcome':'accepted'})
         task = dict(identity=dict(task_directory=str(Path('.')), config=dict(retrieval_review_owner={})))
         with patch('wqb.scout_rounds.verify_round_owner', return_value=history), \
-             patch('wqb.scout_rounds.validate_tree', return_value=dict(status='validated', tree=dict(nodes=[node]))):
+             patch('wqb.scout_rounds.validate_tree', return_value=dict(status='validated', tree=dict(roots=['r'],nodes=[node]))):
             return validate_parent_plan(task, {}, {})
 
     def test_parameter_only_is_not_an_extension(self):
@@ -130,7 +131,9 @@ class ScoutExtensionTests(unittest.TestCase):
         from wqb.research_group import reserve_payloads
         from wqb.runtime_control import RuntimePaused
         base=call('rank',field()); child=call('ts_mean',base,literal(5))
-        node=dict(pair_receipt=dict(experiment=dict(arms=[dict(arm_id='baseline',feature=base),
+        node=dict(node_id='r',parent_id=None,parent_arm_id=None,reverse={},fallback=[],targets=dict(baseline=[],treatment=[]),
+            expected=dict(baseline=dict(simulation_identity='a'*64),treatment=dict(simulation_identity='b'*64)),
+            pair_receipt=dict(experiment=dict(arms=[dict(arm_id='baseline',feature=base),
             dict(arm_id='treatment',feature=child)])))
         attachment=dict(tree=dict(nodes=[node],roots=['r']))
         group=dict(group_dir='fictional',scout_fork_limit=1)

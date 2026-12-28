@@ -334,6 +334,17 @@ def _adaptive_round_refs(run, finish, refs):
                 if row is None:
                     raise ValueError('adaptive_round_result_changed')
                 decisions.append(row)
+                implementations=row.get('implementations',[])
+                if implementations:
+                    if not 2<=len(implementations)<=4:raise ValueError('adaptive implementation count')
+                    for n,implementation in enumerate(implementations,1):
+                        slot=f'implementations/slot-{n}/'
+                        for file in ('execution.json','checked.json','results.json'):
+                            actual=_read(directory,slot+file,refs)
+                            if file=='results.json' and actual!=implementation:
+                                raise ValueError('adaptive implementation result changed')
+                        for file in ('unresolved.json','resume.json','reconciled.json'):
+                            _read(directory,slot+file,refs,optional=True)
             if index==finish['next_round'] and name!='unresolved.json' and row is not None:
                 raise ValueError('adaptive_stopped_round_has_execution_evidence')
         count=0
@@ -398,7 +409,7 @@ def _adaptive_prefix(run, projection, refs):
     incumbent, = [row for row in checked if row['expression_hash']==view['incumbent']['expression_hash']]
     projection=dict(projection,retained_expression_hashes=[incumbent['expression_hash']],
         adaptive_scout=dict(incumbent_identity=incumbent['expression_hash'],incumbent_alpha_id=incumbent['alpha_id'],
-            forks_completed=len(view['rows'])-1,stop_reason=view['stop_reason'],round_record_sha256=view['rounds'],
+            forks_completed=1+len(view['rounds']),stop_reason=view['stop_reason'],round_record_sha256=view['rounds'],
             round_decisions=decisions,original_checked_rows=view['rows'],checked_prefix_sha256=hashlib.sha256(prefix).hexdigest(),
             check_recovery_sha256=refs[str(run/CHECK_RECOVERY_RECEIPT)]['sha256'],
             independent_confirmation='untested',same_window_selection=True,
@@ -454,7 +465,7 @@ def _tree(run: Path, package: dict, refs: dict, *, successor: bool = False) -> t
         node = nodes[node_id]
         route = tree.route_pair(node, measurements)
         comparison = tree._comparison(node, rows, route, snapshot)
-        measured_scout = adaptive and len(nodes)==len(selected)==1 and tree.completed_scout_pair(node,route,comparison)
+        measured_scout = adaptive and len(nodes)==len(selected) and tree.completed_scout_pair(node,route,comparison)
         if ((route['status'] not in {'branched', 'finished'} and not measured_scout)
                 or route['confirmation_simulation_identities']):
             raise ValueError('tree_routing_unfinished: ' + node_id)

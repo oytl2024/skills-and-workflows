@@ -55,7 +55,9 @@ class ResearchGroupTests(unittest.TestCase):
             from tests.test_expression_tools import call,field,literal
             baseline=call('rank',field()); treatment=call('trade_when',
                 dict(kind='binary',operator='>',left=field(),right=literal(0)),baseline,literal(-1))
-            fake_attachment=dict(tree=dict(nodes=[dict(pair_receipt=dict(experiment=dict(arms=[
+            fake_attachment=dict(tree=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,reverse={},fallback=[],
+                targets=dict(baseline=[],treatment=[]),expected=dict(baseline=dict(simulation_identity='a'*64),treatment=dict(simulation_identity='b'*64)),
+                pair_receipt=dict(experiment=dict(arms=[
                 dict(arm_id='baseline',feature=baseline),dict(arm_id='treatment',feature=treatment)])))]))
             with patch('wqb.research_tree._load',return_value=(fake_attachment,{})):
                 with ThreadPoolExecutor(max_workers=2) as pool:

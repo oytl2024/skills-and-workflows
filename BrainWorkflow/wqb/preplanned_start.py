@@ -625,6 +625,12 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                 from wqb.llm_executor import require_adapter
                 identity['ai_executor']=require_adapter(config).name
             identity['scout_fork_limit'] = fork_limit
+            from wqb.scout_implementation import bounded_width
+            if 'scout_implementation_width' in config:
+                width=bounded_width(task_cap//policy['parallel_workflows'],fork_limit,initial=True,
+                                    maximum=config['scout_implementation_width'])
+                if width<1:raise ValueError('Scout initial fork needs a shared baseline and one treatment')
+                identity['scout_implementation_width']=width
             if launch is not None:
                 identity['scout_launch'] = launch
             if not config.get('retrieval_owner'):
@@ -675,6 +681,8 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                                            retrieval_excluded_selections=deepcopy(excluded))
                         if incremental:
                             task_config['scout_fork_limit'] = fork_limit
+                            if 'scout_implementation_width' in identity:
+                                task_config['scout_implementation_width']=identity['scout_implementation_width']
 
                         def retrieve(brief, owner=task_directory):
                             """Input: saved compact brief. Output: original caller's one bounded design answer."""
@@ -802,7 +810,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
                     planning = prepare_initial_research(run, root, resource,
                         model_runner=bound_runner, template_receipts=state['receipts'],
                         tree_policy=dict(schema_version=1, plan_depth=policy['plan_depth'],
-                                         initial_hypotheses=policy['initial_hypotheses']))
+                                         initial_hypotheses=identity.get('scout_implementation_width',policy['initial_hypotheses'])))
                     if planning['status'] == 'completed':
                         state['planning_results'].append(planning)
                         _save(path, state)

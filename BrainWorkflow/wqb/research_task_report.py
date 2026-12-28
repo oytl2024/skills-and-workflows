@@ -473,17 +473,24 @@ def render_report(task: dict) -> str:
                         ('forks_completed','stop_reason','incumbent_identity','round_record_sha256','independent_confirmation','same_window_selection')},
                         cumulative_checked=len(archived['original_checked_rows'])),
                         adaptive_round_decisions=[dict(round=index,comparison=row['comparison'],
+                            **(dict(implementation_comparisons=[r['comparison'] for r in row['implementations']],selected_implementation=row['selected_implementation']) if row.get('implementations') else {}),
                             observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'])
                             for index,row in enumerate(archived['round_decisions'],2)]))
                     continue
                 _, view = verify_adaptive_import(lane, require_publication=False)
                 if research_evidence_blocker(lane):
                     raise ValueError('incremental Scout publication is unresolved')
+                from wqb.historical_exploration import _verified_unretired_rounds
+                decisions=_verified_unretired_rounds(lane)
                 routing.append(dict(lane=lane.name, adaptive_scout=dict(
-                    forks_completed=len(view['rows'])-1, stop_reason=view['stop_reason'],
+                    forks_completed=1+len(view['rounds']), stop_reason=view['stop_reason'],
                     incumbent_identity=view['incumbent']['expression_hash'],
                     round_record_sha256=view['rounds'], cumulative_checked=len(view['rows']),
-                    independent_confirmation='untested', same_window_selection=True)))
+                    independent_confirmation='untested', same_window_selection=True),
+                    adaptive_round_decisions=[dict(round=index,comparison=row['comparison'],
+                        **(dict(implementation_comparisons=[r['comparison'] for r in row['implementations']],selected_implementation=row['selected_implementation']) if row.get('implementations') else {}),
+                        observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'])
+                        for index,row in enumerate(decisions,2)]))
             except (OSError, ValueError, TypeError, KeyError, StopIteration, RuntimeError):
                 errors.append(dict(code='unverified_incremental_scout', lane=lane.name))
     metadata = {key: task[key] for key in ('task_id', 'selection', 'status', 'reason', 'created_at', 'ended_at')}

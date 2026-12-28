@@ -261,7 +261,7 @@ class TreeRuntimeTests(unittest.TestCase):
                           for row in config['scheduled_hypotheses']},
                          set(self.fixture.identities('fallback').values()))
 
-    def _task_lane(self, cap=8, sibling=False, fork_limit=2, adaptive_repair=False, terminal=False):
+    def _task_lane(self, cap=8, sibling=False, fork_limit=2, adaptive_repair=False, terminal=False, implementation_width=1):
         from wqb.research_tasks import create_task, update_task
         from wqb.research_group import create_group, resume_group
         from wqb.daily_simulation_budget import ensure_daily_policy
@@ -329,7 +329,7 @@ class TreeRuntimeTests(unittest.TestCase):
                 ai_executor='codex', retrieval_max_queries=4,
                 expression_tool_version=1, live_mcp_version=1, direct_knowledge_version=1,
                 independent_tasks_version=1, neutralization='NONE',
-                plan_depth=fork_limit, pause_after_seal=True,
+                plan_depth=fork_limit, pause_after_seal=True,scout_implementation_width=implementation_width,
                 **({'repair_search_policy':dict(rules=[])} if adaptive_repair else {}))))
         return lane
 
@@ -343,17 +343,18 @@ class TreeRuntimeTests(unittest.TestCase):
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import scout_wire_answer
         resume_cases=('resume_child','retire_resume','resume_foreign','resume_invalid_location','resume_expired')
-        terminal=case in ('retire_weak','retire_resume','retire_recovered','retire_repair','retire_no_rule','retire_recovered_repair','retire_qualified')
-        weak_terminal=case in ('retire_weak','retire_resume','retire_recovered')
+        multi=case in ('multi_implementation','multi_resume','multi_feedback','multi_retire')
+        terminal=case in ('multi_retire','retire_weak','retire_resume','retire_recovered','retire_repair','retire_no_rule','retire_recovered_repair','retire_qualified')
+        weak_terminal=case in ('multi_retire','retire_weak','retire_resume','retire_recovered')
         new_field=case in ('new_field_repair','new_field_no_rule','new_field_bad_window','new_field_bad_identity','retire_repair','retire_no_rule','retire_recovered_repair')
-        self._task_lane( adaptive_repair=new_field or terminal, terminal=terminal, cap=2 if case=='budget' else 3 if (case=='exact_cap' or case in resume_cases) else 5, fork_limit=1 if case=='depth1' else 2)
+        self._task_lane( adaptive_repair=new_field or terminal, terminal=terminal, cap=2 if case=='budget' else 3 if (case=='exact_cap' or case in resume_cases) else 6 if case=='multi_feedback' else 5, fork_limit=1 if case=='depth1' else 3 if case=='multi_feedback' else 2,implementation_width=3 if multi else 1)
         from wqb.console_start import read_start_request
         config = read_start_request(self.run.parent)['preplanned_config']
         scope = {key:self.fixture.scope[key] for key in ('region','delay','universe')}
         recover_case=case in ('deferred_recovery','deferred_changed_metrics','deferred_stop','deferred_interruption','deferred_missing_window','deferred_foreign','deferred_timeout','deferred_mid_stop')
         deferred=['SELF_CORRELATION'] if case in ('deferred_checks','retire_recovered','retire_recovered_repair','retire_qualified') or recover_case else []
         initial_deferred=[] if recover_case or terminal else deferred
-        repairable=['LOW_SHARPE'] if weak_terminal else ['CONCENTRATED_WEIGHT'] if case=='repairable' or new_field else []
+        repairable=['LOW_SHARPE'] if weak_terminal or case=='multi_feedback' else ['CONCENTRATED_WEIGHT'] if case=='repairable' or new_field else []
         parent = self.fixture.checked(arm='treatment', sharpe=1.1, fitness=.7, failed=repairable, pending=initial_deferred, measurement_scope=scope)
         source_calls, model_calls, posts = [], [], []
         child_polls=[]
@@ -393,6 +394,14 @@ class TreeRuntimeTests(unittest.TestCase):
                 codex_ai_worker.run_worker(Path(argv[-2]), Path(argv[-1]))
                 return subprocess.CompletedProcess(argv, 0, '', '')
             model_calls.append(argv)
+            if case=='multi_feedback' and len(model_calls)==2:
+                directory=self.run/'scout_rounds/round-3'
+                claim=json.loads((directory/'claim.json').read_text())
+                self.assertEqual(claim['feedback']['parent']['identity'],claim['parent']['row']['expression_hash'])
+                self.assertEqual(claim['parent']['row']['alpha_id'],'child-alpha2')
+                self.assertEqual(len(claim['feedback']['attempts']),4)
+                Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(dict(action='stop',hypothesis='No further supported hypothesis.',graph=None,repair_recipe=None)))
+                return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
             self.assertIn(parent['expression'], argv[-1])
             directory = self.run / 'scout_rounds/round-2'
             node = field('pulse_field','other' if case in ('wrong_dataset','wrong_dataset_model') else 'fictional')
@@ -422,6 +431,10 @@ class TreeRuntimeTests(unittest.TestCase):
                 source.write_bytes(source.read_bytes()+b' ')
             schema = planning.read_design_task(directory)['brief']['output_schema']
             wire=scout_wire_answer(schema,proposed,incremental=True)
+            if multi:
+                from tests.scout_graph_fixtures import graph_from_ir
+                wire['graph']=graph_from_ir(dict(roles=dict(pulse=dict(meaning='observed positive state',proxies=[['fictional','pulse_field']],projection='level')),
+                    base=None,treatment=['state_amplify',['parent'],['peer_high',['role','pulse']],['scale','moderate']]))
             if case in ('bad_parent','wrong_dataset_model') and wire['graph'] is not None:
                 wire['graph']['base']=0  # feedback cannot replace its measured parent
             Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire))
@@ -436,34 +449,35 @@ class TreeRuntimeTests(unittest.TestCase):
                     rows.append(dict(id='other_field',dataset=dict(id='fictional'),type='MATRIX'))
                 return dict(results=rows,count=len(rows))
             if path == '/operators':
-                return [dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='add',definition='add(x,y)')] if new_field else [])
+                return [dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='rank',definition='rank(x)')] if multi else [])+([dict(name='add',definition='add(x,y)')] if new_field else [])
             self.fail('unexpected resource '+path)
         resources.get_json.side_effect=resource
-        client=WQBClient(max_retries=0) if case in resume_cases else WQBClient();client.authenticated=True
+        client=WQBClient(max_retries=0) if case in resume_cases or case=='multi_resume' else WQBClient();client.authenticated=True
         def dispatch(method,url,**kw):
             if method=='POST':
                 posts.append(kw['json'])
                 if case=='unknown':
                     import requests
                     raise requests.Timeout()
-                return Mock(status_code=201,headers={'Location':'https://api.worldquantbrain.com/simulations/child'})
+                return Mock(status_code=201,headers={'Location':'https://api.worldquantbrain.com/simulations/child'+(str(len(posts)) if multi else '')})
             response=Mock(status_code=200,headers={})
             if '/simulations/' in url:
                 child_polls.append(url)
-                if case in resume_cases and len(child_polls)==1:
+                if case in resume_cases and len(child_polls)==1 or case=='multi_resume' and len(child_polls)==2:
                     import requests
                     raise requests.ReadTimeout('fictional accepted child progress temporarily unavailable')
                 if case=='slow_child' and len(child_polls)==1:
                     response.headers={'Retry-After':'180'}
                     response.json.return_value=dict(status='RUNNING')
                 else:
-                    response.json.return_value=dict(status='COMPLETE',alpha=None if case=='partial' else 'child-alpha')
+                    response.json.return_value=dict(status='COMPLETE',alpha=None if case=='partial' else 'child-alpha'+(url[-1] if multi else ''))
             elif case=='retire_qualified' and url.endswith('/recordsets/pnl'):
                 response.json.return_value=dict(schema=dict(name='pnl',properties=[dict(name='date',type='date'),dict(name='pnl',type='double')]),
                     records=[[self.fixture.period['start'],0.],[self.fixture.period['end'],1.]])
                 response.content=json.dumps(response.json.return_value).encode()
             else:
-                response.json.return_value=dict(id='child-alpha',regular=dict(code=posts[0]['regular']),settings=posts[0]['settings'])
+                idx=int(url[-1])-1 if multi else 0
+                response.json.return_value=dict(id='child-alpha'+(str(idx+1) if multi else ''),regular=dict(code=posts[idx]['regular']),settings=posts[idx]['settings'])
                 if case=='retire_qualified':
                     response.json.return_value['is']={key:value for key,value in summary.metrics.items() if key not in ('endDate','measurement_window_evidence','candidate_evidence')}
                     response.json.return_value['is']['checks']=[dict(name='LOW_SHARPE',result='PASS'),
@@ -472,6 +486,16 @@ class TreeRuntimeTests(unittest.TestCase):
         from types import SimpleNamespace
         child_failed=[] if case in ('retire_recovered','retire_recovered_repair','retire_qualified') else repairable
         summary=Mock(hard_pass=not (deferred or child_failed),pending=[SimpleNamespace(name=x) for x in deferred],failed=[SimpleNamespace(name=x) for x in child_failed],warnings=[],metrics=dict(sharpe=1.2 if weak_terminal else 1.5,fitness=1.2,turnover=.2,returns=.15,startDate=self.fixture.period['start'],endDate=self.fixture.period['end']))
+        def multi_check(client,alpha_id,*,alpha_detail):
+            value=deepcopy(summary)
+            value.metrics=dict(summary.metrics)
+            if alpha_id=='child-alpha2':value.metrics.update(sharpe=1.7,fitness=1.4)
+            if case in ('multi_feedback','multi_retire'):
+                value.hard_pass=False
+                value.failed=[SimpleNamespace(name='LOW_SHARPE')]
+                # Keep both implementations below hard gate but make second better.
+                value.metrics.update(sharpe=1.15 if alpha_id=='child-alpha2' else 1.12,fitness=.92 if alpha_id=='child-alpha2' else .85)
+            return value
         def check_with_window(client,alpha_id,*,alpha_detail):
             from wqb.measurement_window import fetch_window_evidence,EVIDENCE_KEY
             result=Mock(hard_pass=False,pending=[SimpleNamespace(name='SELF_CORRELATION')],failed=[],warnings=[],
@@ -489,7 +513,7 @@ class TreeRuntimeTests(unittest.TestCase):
               patch.object(codex_ai_worker,'scoped_research_mcp',side_effect=scope_probe),
               patch('wqb.cli.build_client',return_value=client),patch.object(client,'_dispatch',side_effect=dispatch),
               patch('wqb.simulator.cooperative_sleep',side_effect=bounded_wait) if case=='slow_child' else patch('wqb.simulator.cooperative_sleep',wraps=__import__('wqb.simulator',fromlist=['cooperative_sleep']).cooperative_sleep),
-              patch('wqb.checker.fetch_check_summary',side_effect=check_with_window) if case=='retire_qualified' else patch('wqb.checker.fetch_check_summary',return_value=summary)):
+              patch('wqb.checker.fetch_check_summary',side_effect=check_with_window) if case=='retire_qualified' else patch('wqb.checker.fetch_check_summary',side_effect=multi_check) if multi else patch('wqb.checker.fetch_check_summary',return_value=summary)):
             for i in range(4):
                 result=subject.continue_tree(self.run,config,f'2026-10-23T00:00:0{i}Z',enable_live_api=True,source_batch_runner=initial)
                 directory=self.run/'scout_rounds/round-2'
@@ -513,9 +537,31 @@ class TreeRuntimeTests(unittest.TestCase):
                 with patch('wqb.scout_rounds._allowance',return_value=5):
                     result=subject.continue_tree(self.run,config,'2026-10-24T00:00:00Z',enable_live_api=True,source_batch_runner=initial)
         self.assertEqual(len(source_calls),1)
-        self.assertEqual(len(model_calls),0 if case in ('budget','depth1','wrong_dataset') else 1,result)
+        self.assertEqual(len(model_calls),2 if case=='multi_feedback' else 0 if case in ('budget','depth1','wrong_dataset') else 1,result)
         if case=='wrong_dataset':
             self.assertIn('parent field',planning.read_design_task(self.run/'scout_rounds/round-2')['reason'])
+        if multi:
+            self.assertEqual(len(posts),2,result)
+            self.assertEqual(read_daily_budget(self.run)['task_used'],4)
+            self.assertEqual(result['adaptive_scout']['status'],'finished',result)
+            self.assertEqual(len(result['adaptive_scout']['rows']),4)
+            self.assertEqual(len(result['adaptive_scout']['rounds']),1)
+            self.assertEqual(result['adaptive_scout']['incumbent']['alpha_id'],'child-alpha2')
+            record=json.loads((self.run/'scout_rounds/round-2/results.json').read_text())
+            self.assertEqual(len(record['implementations']),2)
+            self.assertEqual(record['selected_implementation'],1)
+            if case=='multi_resume':
+                self.assertEqual(child_polls[-1],child_polls[-2])
+                self.assertTrue((self.run/'scout_rounds/round-2/implementations/slot-2/reconciled.json').is_file())
+            subject.verify_tree_results(self.run)
+            # A tampered non-winning measured sibling cannot silently disappear.
+            path=self.run/'scout_rounds/round-2/implementations/slot-1/results.json'
+            raw=path.read_bytes();damaged=json.loads(raw);damaged['child']['row']['metrics']['fitness']=99
+            path.write_text(json.dumps(damaged))
+            with self.assertRaises(ValueError):subject.verify_tree_results(self.run)
+            path.write_bytes(raw);verified=subject.verify_tree_results(self.run)
+            if case=='multi_retire':self._finish_adaptive_retirement(config,verified,case)
+            return
         self.assertEqual(len(posts),1 if case in ('ok','slow_child','resume_child','unknown','partial','exact_cap','deferred_checks','repairable') or case in resume_cases or new_field or recover_case or terminal else 0,result)
         if case not in ('ok','slow_child','resume_child','exact_cap','deferred_checks','repairable') and not new_field and not recover_case and not terminal:
             self.assertEqual(read_daily_budget(self.run)['task_used'],3 if case in ('unknown','partial') or case in resume_cases else 2)
@@ -1088,7 +1134,7 @@ class TreeRuntimeTests(unittest.TestCase):
         self.assertEqual(proof['record_evidence']['mode'],'independent_task_lane_record')
         self.assertEqual(proof['summary']['adaptive_scout']['incumbent_identity'],verified['adaptive_scout']['incumbent']['expression_hash'])
         self.assertEqual(proof['summary']['adaptive_scout']['independent_confirmation'],'untested')
-        self.assertEqual(len(proof['summary']['checked_rows']),4 if case=='retire_repair' else 3)
+        self.assertEqual(len(proof['summary']['checked_rows']),4 if case in ('retire_repair','multi_retire') else 3)
         if case in ('retire_repair','retire_no_rule','retire_recovered_repair'):
             self.assertEqual(len(proof['summary']['seed']['selected']),1)
             self.assertEqual(len(proof['summary']['repair']['attempts']),1)
@@ -1182,8 +1228,17 @@ class TreeRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 terminal_retirement_proof(self.run)
             checked_path.write_bytes(prefix)
+        if case=='multi_retire':
+            from wqb.historical_exploration import _resource_comparisons
+            from wqb.console_api import _lane
+            multi_history=list(_resource_comparisons(self.run,_lane(self.run)))
+            self.assertEqual(len(multi_history),3)
+            for i in (1,2):
+                self.assertIn(str(self.run/f'scout_rounds/round-2/implementations/slot-{i}/results.json'),{r['path'] for r in proof['evidence_refs']})
         retired=retire_execution_package(self.run,now)
         self.assertEqual(retired['status'],'retired')
+        if case=='multi_retire':
+            self.assertEqual(list(_resource_comparisons(self.run,_lane(self.run))),multi_history)
         self.assertEqual(load_retired_summary(self.run)['adaptive_scout'],proof['summary']['adaptive_scout'])
         if case=='retire_weak':
             history_after=list(_resource_comparisons(self.run,_lane(self.run)))
@@ -1197,10 +1252,22 @@ class TreeRuntimeTests(unittest.TestCase):
         self.assertIn('"adaptive_round_decisions"',report)
         self.assertFalse((self.run/'runtime/experiment_tree.json').exists())
         self.assertNotIn('unverified_incremental_scout',report)
-        self.assertEqual(read_daily_budget(self.run)['task_used'],4 if case=='retire_repair' else 3)
+        self.assertEqual(read_daily_budget(self.run)['task_used'],4 if case in ('retire_repair','multi_retire') else 3)
 
     def test_reconciled_accepted_feedback_child_retires_with_preserved_failure_and_resume_proof(self):
         self._incremental_case('retire_resume')
+
+    def test_incremental_one_model_executes_all_sealed_implementations(self):
+        self._incremental_case('multi_implementation')
+
+    def test_incremental_family_reconciles_accepted_sibling_without_repost(self):
+        self._incremental_case('multi_resume')
+
+    def test_incremental_family_feedback_uses_winning_sibling_and_all_results(self):
+        self._incremental_case('multi_feedback')
+
+    def test_incremental_family_retirement_keeps_every_implementation_evidence(self):
+        self._incremental_case('multi_retire')
 
     def test_incremental_terminal_retirement_archives_actual_sealed_workflow(self):
         self._incremental_case('retire_weak')

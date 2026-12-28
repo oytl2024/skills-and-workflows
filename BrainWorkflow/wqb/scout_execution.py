@@ -5,23 +5,32 @@ from wqb.semantic_compilation import _safe
 from wqb.tree_runtime import measured_row
 
 
-def _node(run, package, claim, *, directory):
+def _nodes(run, package, claim, *, directory):
     from wqb.retrieval_research_planning import read_design_task
     task = read_design_task(directory)
     outcome = _read(_safe(directory, 'outcome.json'))
     output = task['result']
     tree = validate_tree(output['review_tree'], output['review_resources'])['tree']
-    node, = tree['nodes']
+    from wqb.scout_implementation import current_nodes
+    nodes=current_nodes(tree,claim['limits'].get('simulations',1))
     if (claim['feedback_sha256'] != _digest(claim['feedback']) or outcome['claim_sha256'] != _digest(claim)
             or claim['run_id'] != run.name
             or package['claim_sha256'] != _digest(claim) or outcome['status'] != 'sealed'
             or outcome['record_sha256'] != _digest(package) or task['status'] != 'completed'
             or task['state_sha256'] != package['task_sha256'] or package['tree'] != output['review_tree']
             or tree['scope'] != claim['scope'] or tree['period'] != claim['period']
-            or sorted(package['identities']) != tree['simulation_identities'] or len(set(package['identities'])) != 2
-            or any(v['settings'] != claim['settings'] for v in node['expected'].values())):
+            or sorted(package['identities']) != tree['simulation_identities'] or len(set(package['identities'])) != 1+len(nodes)
+            or any(v['settings'] != claim['settings'] for n in nodes for v in n['expected'].values())):
         raise ValueError('review seal changed')
-    return node
+    return nodes
+
+
+def _node(run,package,claim,*,directory,identity=None):
+    nodes=_nodes(run,package,claim,directory=directory)
+    if identity is not None:
+        nodes=[n for n in nodes if n['expected']['treatment']['simulation_identity']==identity]
+    if len(nodes)!=1:raise ValueError('Scout treatment selection is not unique')
+    return nodes[0]
 
 
 def fetch_measured_arm(client, alpha_id, arm, scope, lane_id):

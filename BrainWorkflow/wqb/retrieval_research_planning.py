@@ -33,7 +33,7 @@ CONFIG_KEYS = ('ai_executor', 'scout_reasoning_effort', 'planning_field_focus', 
     'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',
     'retrieval_max_validations', 'retrieval_max_returned_bytes', 'expression_tool_version', 'independent_tasks_version',
-    'live_mcp_version', 'correction_excluded_identities', 'retrieval_correction_owner', 'retrieval_review_owner', 'scout_fork_limit')
+    'live_mcp_version', 'correction_excluded_identities', 'retrieval_correction_owner', 'retrieval_review_owner', 'scout_fork_limit', 'scout_implementation_width')
 TOOL_CONTRACTS = {
     'compile': dict(arguments=dict(expression='structural AST object, not a formula string'),
         purpose='Build/type-check a scoped expression and return its receipt/diagnostics. '
@@ -406,20 +406,14 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
         return (dict(valid=True,validated_kind='scout_stop',authority='offline_only',diagnostics=[]) if draft
                 else dict(scout_stop_reason=answer['summary'].strip()))
     if identity['config'].get('scout_fork_limit') is not None:
-        graph = answer['tree']
-        nodes = graph['nodes']
-        if (len(answer['designs']) != 1 or len(nodes) != 1 or graph['roots'] != [nodes[0]['node_id']]
-                or nodes[0]['parent_id'] is not None or nodes[0]['parent_arm_id'] is not None
-                or nodes[0]['design_index'] != 0 or nodes[0]['fallback'] or nodes[0]['reverse']
-                or any(nodes[0]['targets'].values())):
-            raise ValueError('design only the current Scout fork; no future targets, fallback or reverse')
-        if not answer['designs'][0]['hypothesis'].strip():
-            raise ValueError('current Scout fork requires an explicit hypothesis')
+        from wqb.scout_implementation import validate_design_family
+        validate_design_family(answer,identity['config'].get('scout_implementation_width',1))
         from wqb.scout_field_contract import required_fields, verify_required_fields, preregistered_answer
         declared=preregistered_answer(identity['config'])
         if declared is not None and answer!=declared:
             raise ValueError('typed preregistered answer differs from frozen research contrast')
-        verify_required_fields(required_fields(identity['config']),answer['designs'][0])
+        for design in answer['designs']:
+            verify_required_fields(required_fields(identity['config']),design)
     from wqb.expression_planning import expression_mode, selected_fields
     generic=expression_mode(identity['config'])
     expansion = None
@@ -430,6 +424,8 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
         # plans remain readable, not an alternative submission path.
         if identity['config'].get('scout_fork_limit') is not None and task.get('status') != 'completed':
             from wqb.scout_hypothesis import require_economic_extension, exact_fields
+            for design in answer['designs']:
+                require_economic_extension(design['baseline'],design['treatment'])
             design = answer['designs'][0]
             kind = require_economic_extension(design['baseline'], design['treatment'])
             added = sorted(exact_fields(design['treatment']) - exact_fields(design['baseline']))
@@ -455,7 +451,7 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
             _mechanism_summary(group) for group in selected_context['groups']]
     identity = task['identity']
     brief = dict(scope=identity['scope'], plan_depth=identity['policy']['plan_depth'],
-        max_width=identity['policy']['initial_hypotheses'],
+        max_width=identity['config'].get('scout_implementation_width',identity['policy']['initial_hypotheses']),
         measurement_period=identity['config']['measurement_period'],
         output_schema={key: deepcopy(value) for key, value in task['brief']['output_schema'].items()},
         compatible_template_receipts=[], annotation_context=annotation)
@@ -467,9 +463,11 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     brief['output_schema']['required'].remove('history_selection')
     tree, tree_resources, receipts, _ = _compiled_graph(actual_answer, resources, identity['scope'], brief)
     _check_correction_identities(identity['config'], receipts)
-    if identity['config'].get('scout_fork_limit') is not None and len(set(
-            tree['nodes'][0]['expected_simulation_identities'].values())) != 2:
-        raise ValueError('current Scout fork requires two distinct identities')
+    if identity['config'].get('scout_fork_limit') is not None:
+        bases={n['expected_simulation_identities']['baseline'] for n in tree['nodes']}
+        treatments={n['expected_simulation_identities']['treatment'] for n in tree['nodes']}
+        if len(bases)!=1 or len(treatments)!=len(tree['nodes']) or bases&treatments:
+            raise ValueError('current Scout fork requires one shared control and distinct treatment identities')
     used = {(b['dataset_id'], b['field_id']) for item in receipts
             for b in item['compiled']['experiment']['context_bindings'].values()}
     used.update((b['dataset_id'], b['field_id']) for item in receipts
@@ -480,10 +478,10 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
     review = identity['config'].get('retrieval_review_owner')
     reusable_baseline = None
     if review:
-        if (len(receipts) != 1 or len(tree['nodes']) != 1 or len(tree['roots']) != 1
-                or tree['nodes'][0]['reverse'] or resources['settings'] != review['settings']):
-            raise ValueError('review requires one root pair with unchanged settings')
-        ids = set(tree['nodes'][0]['expected_simulation_identities'].values())
+        if (len(receipts)!=len(tree['nodes']) or len(tree['roots'])!=len(tree['nodes'])
+                or any(n['reverse'] for n in tree['nodes']) or resources['settings'] != review['settings']):
+            raise ValueError('review requires one current fork family with unchanged settings')
+        ids = {value for node in tree['nodes'] for value in node['expected_simulation_identities'].values()}
         from wqb.cli import run_root_expression_hashes
         from wqb.scout_rounds import validate_parent_plan
         reusable_baseline = validate_parent_plan(task, tree, tree_resources)
@@ -810,7 +808,8 @@ def normalize_task_scout_wire(task,proposed):
         parent_ast=parent_ast,
         mean_projection=lambda field:resolve_scout_mean_projection(task,field),
         role_projection=lambda field,mode='mean':resolve_scout_role_projection(task,field,mode),
-        candidate_validator=lambda answer:_resolve_answer(task,answer,draft=True))
+        candidate_validator=lambda answer:_resolve_answer(task,answer,draft=True),
+        implementation_width=config.get('scout_implementation_width',1))
 
 
 def _task_contract(task: dict, arguments: dict) -> dict:

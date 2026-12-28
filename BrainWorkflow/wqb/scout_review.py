@@ -21,6 +21,8 @@ def seal_review(run, claim, config, directory, owner, objective, verify_source):
                       ('nan_handling', 'nanHandling'), ('language', 'language')]:
         bounded[key] = settings[wire]
     bounded['scout_fork_limit'] = claim['fork_limit']
+    if 'scout_implementation_width' in config:
+        bounded['scout_implementation_width']=limits['simulations']
     bounded.update({key: claim['scope'][key] for key in ('instrument_type','region','delay','universe')})
     bounded.pop('planning_contrast', None)
     bounded.pop('planning_hypothesis', None)
@@ -53,8 +55,7 @@ def seal_review(run, claim, config, directory, owner, objective, verify_source):
                 detail = dict(task_sha256=task['state_sha256'],tools=progress,stop_reason=resolved['scout_stop_reason'])
                 status = 'stopped'
             else:
-                node = resolved['review_tree']['nodes'][0]
-                ids = list(node['expected_simulation_identities'].values())
+                ids=sorted({value for node in resolved['review_tree']['nodes'] for value in node['expected_simulation_identities'].values()})
                 detail = dict(identities=ids, task_sha256=task['state_sha256'], tools=progress,
                               tree=resolved['review_tree'], independent_confirmation='untested',
                               platform_qualification='untested', observed_uplift=None)
