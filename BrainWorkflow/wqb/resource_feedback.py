@@ -176,6 +176,28 @@ def resource_order(keys, feedback, kind):
     return result
 
 
+def supplemental_dataset(page, scope, existing, feedback):
+    """Select one observed source from a different category when available.
+
+    Only prioritize a supplementary sample; no resource is excluded from model
+    discovery. Category IDs are catalog observations, not inferred economics.
+    """
+    if page.get('scope')!=scope or not isinstance(page.get('items'),list):
+        return None
+    categories={}
+    for row in page['items']:
+        if not isinstance(row,dict) or not _key_ok('datasets',row.get('id')):
+            continue
+        category=row.get('category')
+        if isinstance(category,dict):
+            category=category.get('id') or category.get('name')
+        categories[row['id']]=category if isinstance(category,str) and category else None
+    observed={categories[key] for key in existing if categories.get(key) is not None}
+    choices=resource_order([key for key in categories if key not in existing],feedback,'datasets')
+    return next((key for key in choices if categories[key] is not None and categories[key] not in observed),
+                choices[0] if choices else None)
+
+
 def order_field_buckets(bucket,feedback):
     """Round-robin source groups, ranked exact fields within each source."""
     result={}
@@ -205,7 +227,7 @@ def _valid_page(page):
 
 
 def _valid_pages(pages):
-    return type(pages) is dict and set(pages)<= {'fields','operators'} and all(_valid_page(p) for p in pages.values())
+    return type(pages) is dict and set(pages)<= set(KINDS) and all(_valid_page(p) for p in pages.values())
 
 
 def observed_page(page,args):
@@ -300,7 +322,7 @@ def previous_catalog_pages(run_root,scope,*,review_directory=None):
                     and valid_allocation(allocation) and _same(allocation['scope'],_scope(scope))):
                 for kind,page in allocation['pages'].items():
                     pages.setdefault(kind,page)
-                if set(pages)=={'fields','operators'}:
+                if set(pages)==set(KINDS):
                     break
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):
             continue

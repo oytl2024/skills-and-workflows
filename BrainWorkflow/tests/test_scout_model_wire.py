@@ -71,6 +71,29 @@ class ScoutWireTests(unittest.TestCase):
         self.assertEqual(result['designs'][0]['repair_recipe']['rules'][0]['template']['args'][0],dict(kind='parent'))
         with self.assertRaises(ValueError):normalize_scout_wire(self.canonical,wire,incremental=False)
 
+    def test_optional_invalid_repair_never_blocks_valid_scout_pair(self):
+        for value in (None, 'null', '[]', '{"rules":null}', 'not JSON', '{"rules":["bad"]}'):
+            with self.subTest(recipe=value):
+                result=normalize_scout_wire(self.canonical,dict(self.fork,repair_recipe=value),incremental=False)
+                self.assertEqual(result['designs'][0]['baseline'],self.base)
+                self.assertEqual(result['designs'][0]['treatment'],self.child)
+                self.assertEqual(result['designs'][0]['repair_recipe'],{})
+        missing=dict(self.fork);missing.pop('repair_recipe')
+        self.assertEqual(normalize_scout_wire(self.canonical,missing,incremental=False)['designs'][0]['repair_recipe'],{})
+
+    def test_optional_repair_policy_rejection_preserves_economic_pair(self):
+        wire=wire_graph(self.hypothesis,self.base,self.child,recipe=dict(rules=[dict(edit='wrap',template=['ts_mean',['parent'],['parameter']])]))
+        seen=[]
+        def validate(candidate):
+            seen.append(candidate['designs'][0]['repair_recipe'])
+            if seen[-1]:
+                raise ValueError('fictional invalid optional technical rule')
+        result=normalize_scout_wire(self.canonical,wire,incremental=False,candidate_validator=validate)
+        self.assertEqual(result['designs'][0]['repair_recipe'],{})
+        self.assertEqual(result['designs'][0]['treatment'],self.child)
+        self.assertEqual(len(seen),2)
+        self.assertIn('Optional Repair proposal omitted',result['summary'])
+
     def test_stop_is_late_only_and_requires_no_graph(self):
         stop=dict(action='stop',hypothesis='No supported novel hypothesis.',graph=None,repair_recipe='{}')
         self.assertEqual(normalize_scout_wire(self.canonical,stop,incremental=True)['tree'],dict(roots=[],nodes=[]))

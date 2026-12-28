@@ -97,7 +97,9 @@ def scout_wire_schema(canonical: dict, *, incremental=None) -> dict:
     properties=dict(action=dict(type='string',enum=['fork','stop']),
         hypothesis=dict(anyOf=[economic_hypothesis_schema(),dict(type='string')]),
         graph=dict(anyOf=[graph_schema(incremental),dict(type='null')]),repair_recipe={})
-    return dict(type='object',properties=properties,required=list(properties),additionalProperties=False)
+    # Provider wire exposes an explicitly nullable optional hint. The graph
+    # alone is the economic contract; an absent/bad hint cannot veto it.
+    return dict(type='object',properties=properties,required=['action','hypothesis','graph'],additionalProperties=False)
 
 
 def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None) -> dict:
@@ -113,7 +115,22 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     ir=None
     if proposed.get('action')=='fork' and isinstance(proposed.get('graph'),dict):
         ir=lower_graph(proposed['graph'],incremental=incremental)
-    value=normalize_worker_answer(scout_wire_schema(canonical,incremental=incremental),proposed)
+    core=scout_wire_schema(canonical,incremental=incremental)
+    core['properties'].pop('repair_recipe')
+    value=normalize_worker_answer(core,{key:item for key,item in proposed.items() if key!='repair_recipe'})
+    # This is advice for a later, measured Repair, not part of Scout validity.
+    # Preserve valid finite proposals, but never guess a malformed rule.
+    raw_recipe=proposed.get('repair_recipe')
+    recipe={}; invalid_recipe=False
+    if raw_recipe is not None:
+        try:
+            recipe=json.loads(raw_recipe) if isinstance(raw_recipe,str) else raw_recipe
+            if (not isinstance(recipe,dict) or set(recipe)-{'rules'} or
+                    not isinstance(recipe.get('rules',[]),list) or
+                    any(not isinstance(rule,dict) for rule in recipe.get('rules',[]))):
+                raise ValueError('invalid optional Repair rules')
+        except (ValueError,TypeError,RecursionError):
+            recipe={};invalid_recipe=True
     if value['action']=='stop':
         hypothesis=value['hypothesis']
         if not isinstance(hypothesis,str) or not hypothesis.strip():
@@ -125,7 +142,7 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     if value['action']=='stop':
         if not incremental:
             raise ValueError('initial_scout_no_plan: '+hypothesis[:400])
-        if value['graph'] is not None or value['repair_recipe']!={}:
+        if value['graph'] is not None or recipe:
             raise ValueError('Scout stop requires an actual measured parent and no proposed contrast')
         return result
     if value['graph'] is None:
@@ -149,12 +166,26 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
             candidate=deepcopy(result)
             candidate['summary']=hypothesis+note
             candidate['designs']=[dict(design_version=DESIGN_VERSION,hypothesis=hypothesis+note,
-                baseline=prior,treatment=child,repair_recipe=value['repair_recipe'])]
+                baseline=prior,treatment=child,repair_recipe={})]
             candidate['tree']=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,
                 design_index=0,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})])
             candidate=expand_answer(candidate,[])
             if candidate_validator is not None:
                 candidate_validator(candidate)
+            if recipe:
+                try:
+                    with_recipe=deepcopy(candidate)
+                    with_recipe['designs'][0]['repair_recipe']=deepcopy(recipe)
+                    with_recipe=expand_answer(with_recipe,[])
+                    if candidate_validator is not None:
+                        candidate_validator(with_recipe)
+                    return with_recipe
+                except (ValueError,TypeError,KeyError,AttributeError,RecursionError):
+                    # Base has already passed the independent local evaluator;
+                    # an optional technical proposal cannot change its validity.
+                    candidate['summary']+=' Optional Repair proposal omitted after local validation.'
+            elif invalid_recipe:
+                candidate['summary']+=' Optional Repair proposal omitted: invalid finite rule shape.'
             return candidate
         except ValueError as error:
             # A measured rejected economic form cannot be disguised as
@@ -245,7 +276,7 @@ def _review_operator_sample(page, limit=8, feedback=None):
 def planning_context(task: dict, query) -> tuple[str, list]:
     """Input: authenticated task and budgeted broker. Output: compact facts and exact aliases for this call."""
     brief = task['brief']
-    from wqb.resource_feedback import valid_feedback,observed_page,next_page_offset
+    from wqb.resource_feedback import valid_feedback,observed_page,next_page_offset,supplemental_dataset
     resource_feedback=brief.get('resource_feedback')
     if not valid_feedback(resource_feedback):
         resource_feedback=None
@@ -460,6 +491,49 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                 catalog_pages['fields' if op=='get_datafields' else 'operators']=observed
         if op == 'get_datafields':
             field_scope = page.get('scope')
+            # A global alphabetical page can expose only one accounting source
+            # for many consecutive forks. Spend at most two extra owner-budgeted
+            # reads on a different observed dataset, only if the existing page
+            # is concentrated and there is room for parent binding, model lookup
+            # and independent validation. The ordinary page remains available.
+            if ((seed_sample or wide_review) and resource_feedback is not None
+                    and field_scope==brief.get('scope') and set(args)<={'offset','limit'}
+                    and catalog_pages.get('fields',{}).get('next_offset') is not None
+                    and isinstance(page.get('items'),list) and page['items']
+                    and brief['tool_limits']['max_queries']>=8
+                    and preload_calls+len(preloads)-1+len(parents)+4<=brief['tool_limits']['max_queries']
+                    and remaining_response_bytes is not None
+                    and remaining_response_bytes>=16000+1000*len(parents)):
+                existing={d for d,_ in parents}
+                existing.update(row['dataset']['id'] for row in page['items'] if isinstance(row,dict)
+                    and isinstance(row.get('dataset'),dict) and isinstance(row['dataset'].get('id'),str))
+                if 0<len(existing)<3:
+                    dataset_args=dict(limit=24)
+                    offset=next_page_offset(resource_feedback,'datasets')
+                    if offset:
+                        dataset_args['offset']=offset
+                    preload_calls+=1
+                    try:
+                        dataset_page=preload_query('get_datasets',dataset_args)
+                        if dataset_page.get('scope')==field_scope:
+                            observed=observed_page(dataset_page,dataset_args)
+                            if observed is not None:
+                                catalog_pages['datasets']=observed
+                        source=supplemental_dataset(dataset_page,field_scope,existing,resource_feedback)
+                        if source and remaining_response_bytes is not None and remaining_response_bytes>=14000+1000*len(parents):
+                            preload_calls+=1
+                            extra=preload_query('get_datafields',dict(dataset_id=source,limit=6))
+                            if extra.get('scope')==field_scope and isinstance(extra.get('items'),list):
+                                rows=[row for row in extra['items'] if isinstance(row,dict) and
+                                    isinstance(row.get('dataset'),dict) and row['dataset'].get('id')==source]
+                                # Source/count evidence describes original pages; the combined
+                                # rows are a model-facing sample, not a new catalog page.
+                                page=dict(page,items=rows+page['items'])
+                    except InterruptedError:
+                        raise
+                    except (ValueError,OSError):
+                        # Optional diversity never blocks exact baseline/parent retrieval.
+                        pass
             if seed_sample:
                 from wqb.historical_exploration import initial_root_sample
                 sample,hints=initial_root_sample(task,page,FIELD_PAGE)
@@ -624,8 +698,8 @@ def instructions_for(task: dict) -> str:
         + relation_reference() + '. '
         'positive_part is numeric; is_positive is x>0. For relative high/low state use peer_high/peer_low (cross-sectional rank) or history_high/history_low (own time-series rank, specify window). Local compiler picks threshold. above/below compare explicit numeric scores. Role node is direct signal; reverse_score negates. when requires predicate, not strength. increase/decrease additive vs amplify/attenuate magnitude. Explicit nonnegative strength and justified coefficient: raw 1–100 differs from 0–1; qualitative raw scale uncalibrated. window days/weeks/months, scale small/moderate. '
         'Open relation {kind:"operator",name:exact operator,args:[indexes],kwargs:[{name,ref}]} uses scoped signature checks; for known parent subexpression {kind:"parent_part",path:[child indexes]} (left/right, args then sorted kwargs). No unused nodes or roles. treatment=index. '
-        'Repair recipe "{}" or finite edit/grid/target_metric/target_direction; wrapper ["parent"], optional ["parameter"]. '
-        'If model_preview_validation_available preview once via brain_research.query operation=validate arguments_json={"scout_draft":YOUR_COMPLETE_FINAL_OBJECT}, correct diagnostic before final. Stop action=stop,hypothesis=reason,graph=null,repair_recipe="{}". No calls at zero lookups. '
+        'Repair is separate and runs only after measurement. Set repair_recipe=null normally; optionally give a finite JSON rule hint if justified. Invalid hints are omitted, never used to block Scout. '
+        'If model_preview_validation_available preview once via brain_research.query operation=validate arguments_json={"scout_draft":YOUR_COMPLETE_FINAL_OBJECT}, correct diagnostic before final. Stop only for an economic reason: action=stop,hypothesis=reason,graph=null,repair_recipe=null. Fix technical diagnostics instead of treating them as economic evidence. No calls at zero lookups. '
         + ('Measured immutable control; treatment may reuse parent_part or exact original operands for changed economic measurement. Distinct mechanism from feedback; do not swap fields in a rejected edit. Raw/vec_avg level same shape. Missing metrics unknown; same-window not proof of economic causation. ' if incremental else
            'Both initial arms must be novel; avoid_exact_initial_arms, redesign the contrast on duplicate. ')
         + 'Task facts:\n')

@@ -160,7 +160,7 @@ def compact_worker_preload(operation: str, result: dict) -> dict:
     """
     from wqb.compact_tree import DESCRIPTION_CHARS, observed_field_card_facts
     rows = result.get('items')
-    if operation not in ('get_datafields', 'get_operators') or not isinstance(rows, list):
+    if operation not in ('get_datafields', 'get_operators', 'get_datasets') or not isinstance(rows, list):
         return result
     projected = []
     for row in rows:
@@ -179,6 +179,10 @@ def compact_worker_preload(operation: str, result: dict) -> dict:
             card.update(observed_field_card_facts(row))
             card['observation_sha256'] = hashlib.sha256(json.dumps(row, ensure_ascii=False,
                 allow_nan=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+        elif operation=='get_datasets':
+            card={key:row[key] for key in ('id','category') if key in row}
+            if isinstance(card.get('category'),dict):
+                card['category']={key:card['category'][key] for key in ('id','name') if key in card['category']}
         else:
             card = {key:row[key] for key in ('name','operator','definition','scope','category') if key in row}
         projected.append(card)

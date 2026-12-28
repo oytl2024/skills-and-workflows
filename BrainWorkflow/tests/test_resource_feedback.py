@@ -261,6 +261,45 @@ class ResourceFeedbackTests(unittest.TestCase):
         self.assertEqual(data['resource_allocation']['pages']['operators']['next_offset'],70)
         self.assertEqual(data['remaining_model_lookups'],2)
 
+    def test_concentrated_feedback_page_gets_one_budgeted_distinct_dataset_sample(self):
+        import json
+        from wqb.compact_tree import planning_context
+        from wqb.resource_feedback import summarize
+        from wqb.research_tool_service import ToolBudget, compact_worker_preload
+        profile=summarize([],SCOPE,SETTINGS,PERIOD,0,pages={
+            'datasets':dict(offset=0,limit=24,returned=24,count=70,next_offset=24)})
+        # The current global page is all from one source, just like the observed EUR page.
+        parent=dict(id='signal',dataset=dict(id='old'),type='MATRIX',description='parent')
+        fields=[dict(id='same'+str(i),dataset=dict(id='old'),type='MATRIX',description='same') for i in range(23)]+[parent]
+        datasets=[dict(id='old',category=dict(id='fundamental')),dict(id='fresh',category=dict(id='news'))]
+        extra=[dict(id='event'+str(i),dataset=dict(id='fresh'),type='MATRIX',description='New event measure') for i in range(6)]
+        limits=dict(max_queries=12,max_validations=4,max_returned_bytes=32768)
+        budget=ToolBudget(limits,scout_preview_only=True)
+        brief=dict(scope=SCOPE,objective=dict(scout_review=dict(parent=dict(fields=[['old','signal','MATRIX']]))),
+            scout_fork_limit=5,tool_limits=limits,resource_feedback=profile)
+        calls=[]
+        def get(op,args):
+            calls.append((op,args.copy()))
+            if op=='get_datasets':
+                return dict(scope=SCOPE,items=datasets,count=26,next_offset=None)
+            if op=='get_operators':
+                return dict(scope=SCOPE,items=[dict(name='rank',definition='rank(x)',scope=['REGULAR'])],count=1,next_offset=None)
+            if args.get('dataset_id')=='fresh':
+                return dict(scope=SCOPE,items=extra,count=6,next_offset=None)
+            return dict(scope=SCOPE,items=fields,count=10000,next_offset=24)
+        def query(op,args):
+            return budget.execute(op,args,lambda op,args:compact_worker_preload(op,get(op,args)),origin='worker_preload')
+        raw,aliases=planning_context(dict(brief=brief,identity=dict(config=dict(retrieval_review_owner=dict(mode='incremental_scout')),scope=SCOPE)),query)
+        data=json.loads(raw)
+        self.assertIn(['old','signal'],aliases)
+        self.assertTrue(any(dataset=='fresh' for dataset,_ in aliases))
+        self.assertEqual(len(aliases),4)
+        self.assertIn(('get_datasets',dict(limit=24,offset=24)),calls)
+        self.assertIn(('get_datafields',dict(dataset_id='fresh',limit=6)),calls)
+        self.assertEqual(data['resource_allocation']['pages']['datasets']['next_offset'],None)
+        self.assertEqual(data['remaining_model_lookups'],limits['max_queries']-1-len(calls))
+        self.assertEqual(data['remaining_model_returned_bytes'],32768-512-budget.returned_bytes)
+
     def test_rotated_catalog_page_drift_recovers_within_existing_preload_budget(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
