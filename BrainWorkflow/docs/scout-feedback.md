@@ -132,50 +132,33 @@ not get alternative execution, resource, validation, budget or research rules.
 No other provider is implicitly selected, and a configured arbitrary command
 cannot become a live research adapter.
 
-Scout models author their own hypothesis and one typed economic edit. The
-closed provider contract has five keys: `action`, `hypothesis`, `baseline`,
-`extension`, `repair_recipe`. For continuation the baseline can reference
-the exact measured parent. A fork hypothesis is a closed economic prediction:
-state the omitted mechanism (respond to measured feedback when available),
-economic channel, two distinct observable states, whether expected return in
-A is higher or lower than B, competing explanation and falsifier. The model's
-own claims are rendered into the canonical hypothesis, with the predicted
-contrast first so bounded future feedback keeps the most important content.
-A claim about better Sharpe alone is not this prediction, and the structured
-text does not prove economic correctness. The extension gives one local
-child-index path, an AST template, and an optional new_feature. The compiler derives the economic category from the
-constructed AST; the model need not label variable/decision/interaction. For
-a variable extension, the model must provide a separate exact scoped
-`new_feature`; the template must use both `["local"]` and `["new"]`.
-A decision edit retains the prior local signal while inserting a genuine
-dynamic condition; an interaction can use the original local signal or two
-exact prior relation operands through `["operand", i]`. The compiler constructs
-the treatment deterministically from these chosen inputs, then independently
-checks field-set expansion or new decision/interaction logic, prior operands,
-and ordinary scoped compiler rules. No freely authored second formula is
-accepted. Obvious cancellation or self-signal rescaling does not establish a
-new economic variable. When a measured single-variable edit is rejected and
-the exact same measured parent is retained, its same local economic form cannot
-be repeated merely by swapping the new field (including direct arithmetic
-aliases or cosmetic rank/normalization on the new field). This narrow gate
-uses the previous verified pair and applies before sealing and execution;
-it does not ban multiplication globally or reject different data-dependent
-gates, interactions or genuinely different transformations. It never changes
-historical measurements. These are structural and prediction-completeness
-checks, not economic or causal proof. For a stop, baseline is the JSON null string, extension is null, and
-Repair is empty.
+Scout models author their own economic hypothesis and one typed relation graph.
+The closed provider keys are `action`, `hypothesis`, `graph`, `repair_recipe`.
+The hypothesis states the omitted mechanism (respond to measured feedback),
+economic channel, two distinct observable states, expected relative return or
+signal magnitude, competitor and falsifier. The model's own claims remain
+proposed, not proven. The graph uses indexed roles with exact returned
+proxies and topologically ordered typed nodes. Initial base indexes an
+observed prediction; feedback uses base=null and exact measured parent
+references. Relation primitives, bounded local choices and explicit open
+operator nodes use one deterministic scoped compilation path. See
+[Scout economic relation IR](scout-relation-ir.md).
 
-Only necessary current-fork cards/feedback are presented; the model can preview
-its exact constructive draft with the existing broker in the same invocation.
-Baseline and new_feature accept compact AST or scoped FASTEXPR without guessed
-field IDs or injected economic content; edit templates are structured AST.
-Schema/prompt byte counts are not provider token counts. The scope-bound parser,
-compiler and validation gate are common to the preview and independent final
-worker validation. The existing `brain_research.query` tool
-(`operation=validate`, `arguments_json={"scout_draft": ...}`) accepts exactly
-the final draft object, emitting compact diagnostics without echoing resource
-annotations. The measured parent is resolved from its owned receipt, not
-reconstructed by another agent.
+Structural checks derive the economic category from the actual constructed
+AST. An extension needs a substantive new variable, a changed data-dependent
+decision or changed interaction preserving prior economic operands. Cosmetic
+rank/window tuning belongs to Repair. Obvious cancellation does not count.
+A measured rejected single-variable economic form cannot be repeated merely
+by swapping a field on the same parent; the narrow check does not ban
+multiplication or new decision/interaction logic. No model-supplied label
+overrides these checks. A stop has graph=null and empty Repair.
+
+The same `brain_research.query` preview (`operation=validate`,
+`arguments_json={"scout_draft": ...}`) and independent final validation apply
+the exact same graph and resource binding. No additional LLM translation,
+free-form formula or automatic economic rewrite; any unresolved domain/units
+remain explicitly unverified. Schema/prompt bytes are not provider token
+counts. The measured parent is resolved from its owned receipt.
 
 For Scout model field discovery, `get_datafields` defaults to compact rows
 retaining exact dataset/field IDs, full field descriptions, types, coverage and

@@ -198,41 +198,6 @@ class LiveResearchPlanningTests(unittest.TestCase):
             verify_resources(result['resources'], SCOPE)
             self.assertEqual(client.get_json.call_count, 2)
 
-    def test_formula_normalization_uses_only_unambiguous_task_returned_fields_and_operators(self):
-        from wqb.live_research_resources import LiveResearchResources
-        from wqb.retrieval_research_planning import LIVE_RESPONSES_PATH, resolve_scout_formula
-        from copy import deepcopy
-        with TemporaryDirectory() as temporary:
-            directory=Path(temporary)
-            client=Mock()
-            client.get_json.side_effect=[dict(results=[dict(id='signal',dataset=dict(id='d'),type='MATRIX'),
-                dict(id='news',dataset=dict(id='n'),type='MATRIX')],count=2),
-                [dict(name='rank',definition='rank(x)'),dict(name='add',definition='add(x,y)')]]
-            reader=LiveResearchResources(client,SCOPE)
-            reader.query('get_datafields',{});reader.query('get_operators',{})
-            task=dict(identity=dict(scope=SCOPE,task_directory=str(directory),config=dict(live_mcp_version=1)),input_sha256='a'*64)
-            path=directory/LIVE_RESPONSES_PATH;path.parent.mkdir(parents=True,exist_ok=True)
-            evidence=dict(input_sha256=task['input_sha256'],responses=list(reader.cache.values()))
-            path.write_text(json.dumps(evidence))
-            node=resolve_scout_formula(task,'add(rank(signal),news)')
-            self.assertEqual(node['args'][1],dict(kind='field',dataset_id='n',field_id='news'))
-            for formula in ('add(rank(signal),invented)','unknown(signal)','signal.real','rank(signal);rank(news)'):
-                with self.subTest(formula=formula),self.assertRaises(ValueError):
-                    resolve_scout_formula(task,formula)
-            from hashlib import sha256
-            ambiguous=deepcopy(evidence)
-            response=ambiguous['responses'][0];response['payload']['results'].append(dict(id='news',dataset=dict(id='n2'),type='MATRIX'))
-            response['payload']['count']=3
-            raw=json.dumps(response['payload'],ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
-            response['source']['sha256']=sha256(raw).hexdigest()
-            path.write_text(json.dumps(ambiguous))
-            with self.assertRaisesRegex(ValueError,'ambiguous'):
-                resolve_scout_formula(task,'add(rank(signal),news)')
-            path.write_text(json.dumps(dict(evidence,input_sha256='b'*64)))
-            with self.assertRaises(ValueError):
-                resolve_scout_formula(task,'rank(signal)')
-            self.assertEqual(client.get_json.call_count,2)
-
     def test_initial_scout_rejects_pure_function_tuning_but_accepts_a_new_condition(self):
         from copy import deepcopy
         from wqb.config import DEFAULT_CONFIG
@@ -293,8 +258,12 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 from wqb.retrieval_research_planning import read_design_task
                 from tests.test_model_schema_transport import scout_wire_answer
                 wire=scout_wire_answer(read_design_task(directory)['brief']['output_schema'],answer)
-                wire.update(baseline='rank(add(a,b))',extension=dict(path=[0],template=json.dumps(['multiply',['operand',0],['operand',1]])))
-                invalid=query_design_task(directory,'validate',dict(scout_draft=dict(wire,treatment='rank(multiply(a,invented))')))
+                from tests.scout_graph_fixtures import graph_from_asts
+                from wqb.compact_tree import _node
+                wire['graph']=graph_from_asts(_node(['rank',['add',['$','d','a'],['$','d','b']]],[]),_node(['rank',['multiply',['$','d','a'],['$','d','b']]],[]))
+                from copy import deepcopy
+                bad=deepcopy(wire);bad['graph']['roles'][0]['proxies'][0]['field']='invented'
+                invalid=query_design_task(directory,'validate',dict(scout_draft=bad))
                 self.assertFalse(invalid['valid'],invalid)
                 self.assertIn('field',invalid['diagnostics'][0]['message'])
                 same_wire=query_design_task(directory,'validate',dict(scout_draft=wire))
@@ -516,7 +485,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
             from wqb.compact_tree import scout_wire_schema
             from wqb.full_semantic_model_worker import strict_worker_schema
             actual_schema=json.loads(Path(argv[argv.index('--output-schema')+1]).read_text())
-            self.assertEqual(actual_schema,strict_worker_schema(scout_wire_schema(brief['output_schema'])))
+            self.assertEqual(actual_schema,strict_worker_schema(scout_wire_schema(brief['output_schema'],incremental=False)))
             self.assertNotIn('tree',actual_schema['properties'])
             self.assertIn('--disable',argv)
             self.assertIn('plugins',argv)
@@ -542,7 +511,8 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 role=['role','a']
                 ir=dict(roles=dict(a=dict(meaning='Fictional observed signal',proxies=[['d','signal'],['noise','noise1']] if root_hint else [['d','signal']],projection='level')),
                     base=['peer_level',role],treatment=['hold_until',['above',role,['grid',0,1]],['parent'],['below',role,-1]])
-                wire.update(baseline='null',extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
+                from tests.scout_graph_fixtures import graph_from_ir
+                wire.update(graph=graph_from_ir(ir),repair_recipe='{}')
                 wire['hypothesis']['expected_return_a_vs_b']='conditional'
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
@@ -550,12 +520,15 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 ir=dict(roles=dict(a=dict(meaning='Fictional signal',proxies=[['d','signal']],projection='level'),
                     b=dict(meaning='Fictional quality score',proxies=[['noise','noise1'],['new','novel']],projection='level')),
                     base=['role','a'],treatment=['increase',['parent'],['role','b'],0.1])
-                wire.update(baseline='null',extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
+                from tests.scout_graph_fixtures import graph_from_ir
+                wire.update(graph=graph_from_ir(ir),repair_recipe='{}')
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
             if field_object_wire:
                 left={'$':'d','field':'signal'}; right={'$':'new','field':'novel'}
-                wire.update(baseline=json.dumps(left),extension=dict(path=[],template=json.dumps(['multiply',['local'],['new']]),new_feature=json.dumps(right)),repair_recipe='{}')
+                from tests.scout_graph_fixtures import graph_from_asts
+                from wqb.compact_tree import _node
+                wire.update(graph=graph_from_asts(_node(left,[]),_node(['multiply',left,right],[])),repair_recipe='{}')
             if research_conflict in ('sent','unknown') and not already_called:
                 from wqb.cli import simulation_identity_hash
                 from wqb.generator import build_settings
@@ -565,9 +538,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 ledger.parent.mkdir(parents=True,exist_ok=True)
                 ledger.write_text(json.dumps({digest:dict(submission_status=research_conflict)}))
             if research_conflict=='economic':
-                wire['extension']=dict(path=[],template=json.dumps(['rank',['local']]))
+                # Keep only the baseline and cosmetic wrap, not the prior contrast.
+                from tests.scout_graph_fixtures import graph_from_asts
+                root=planned['designs'][0]['baseline'];wire['graph']=graph_from_asts(root,dict(kind='call',operator='rank',args=[root],kwargs={}))
             if initial_retry and not already_called:
-                wire['baseline']='rank(invented_field)'
+                wire['graph']['roles'][0]['proxies'][0]['field']='invented_field'
             if initial_retry and already_called:
                 self.assertIn('Correct only technical expression errors',argv[-1])
                 self.assertIn('invented_field',argv[-1])
@@ -753,7 +728,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(node['expected']['baseline']['expression'],'signal')
         self.assertEqual(node['expected']['treatment']['expression'],'signal + 0.1 * novel')
 
-    def test_normal_start_accepts_exact_field_objects_in_one_model_response(self):
+    def test_normal_start_accepts_exact_graph_field_pairs_in_one_model_response(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,
             parent_case='field_object_fixture',field_object_wire=True)
         self.assertEqual(len(models),1)
@@ -1213,35 +1188,32 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
             if invalid_feedback:
                 proposed['designs'][0]['treatment']=call('ts_mean',base,literal(5))
-            wire=scout_wire_answer(schema,proposed)
+            wire=scout_wire_answer(schema,proposed,incremental=True)
             if ir_wire:
                 role=['role','a']
                 ir=dict(roles=dict(a=dict(meaning='Fictional observed signal',proxies=[[dataset,name]],projection='level')),
                     base=None,treatment=['when',['below',role,['grid',0,-1]],['parent'],0])
-                wire.update(baseline=json.dumps(['parent']),extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
+                from tests.scout_graph_fixtures import graph_from_ir
+                wire.update(graph=graph_from_ir(ir),repair_recipe='{}')
                 wire['hypothesis']['expected_return_a_vs_b']='conditional'
                 from wqb.retrieval_research_planning import query_design_task
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
             if invalid_feedback:
-                wire['baseline']=json.dumps(parent)
-                wire['extension']=dict(path=[],template=json.dumps(['ts_mean',['local'],5]))
+                pass  # invalid_feedback already supplies cosmetic change through the graph
             if raw_feedback:
                 self.assertEqual(parent_case,'hidden')
-                wire['baseline']=json.dumps(parent)
-                wire['extension']=dict(path=[],template=json.dumps(['add',['local'],['new']]),new_feature='novel')
+                pass  # exact parent and field now represented explicitly by the graph
             if preview_stop:
                 from wqb.retrieval_research_planning import query_design_task
-                wire['extension']=dict(path=[],template=json.dumps(['ts_mean',['local'],5]))
+                wire['graph']=dict(roles=[],nodes=[dict(kind='parent'),dict(kind='literal',value=5),dict(kind='operator',name='ts_mean',args=[0,1],kwargs=[])],base=None,treatment=2)
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertFalse(preview['valid'],preview)
                 wire=dict(action='stop',hypothesis='The draft did not pass structural validation.',
-                          baseline='null',extension=None,repair_recipe='{}')
+                          graph=None,repair_recipe='{}')
             if scalar_feedback:
                 self.assertEqual(parent_case,'hidden')
-                wire['baseline']=json.dumps(['parent'])
-                wire['extension']=dict(path=[],template=json.dumps(['add',['local'],['new']]),
-                    new_feature=json.dumps(['@mean',['$','new','novel']]))
+                wire['graph']=dict(roles=[dict(meaning='Fictional observed field',proxies=[dict(dataset='new',field='novel')],projection='mean')],nodes=[dict(kind='parent'),dict(kind='role',index=0),dict(kind='operator',name='add',args=[0,1],kwargs=[])],base=None,treatment=2)
                 from wqb.retrieval_research_planning import query_design_task
                 preview=query_design_task(directory,'validate',{'scout_draft':wire},origin='mcp')
                 self.assertTrue(preview['valid'],preview)
@@ -1610,7 +1582,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_late_parent_outside_sample_is_fetched_and_new_factor_remains_searchable(self):
         self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden')
 
-    def test_explicit_encoded_formula_draft_from_actual_feedback_uses_returned_new_field(self):
+    def test_open_graph_feedback_uses_returned_new_field(self):
         self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden',raw_feedback=True)
 
     def test_explicit_typed_matrix_projection_survives_feedback_preview_and_dispatch(self):

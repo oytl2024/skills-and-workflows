@@ -510,62 +510,6 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
 
 
 
-def resolve_scout_formula(task: dict, formula: str) -> dict:
-    """Normalize explicit formula syntax using only returned, exact, scoped resources.
-
-    This is a read-only input adapter to the same AST compiler, not an
-    alternative execution route. No resource lookup, alias guessing, evaluation
-    or inferred dataset binding is permitted.
-    """
-    import ast
-    from wqb.expression_tools import expression_ast
-    from wqb.template_binding import parse_kernel
-    from wqb.brain_expression_syntax import protect_literal_braces
-    from wqb.live_research_resources import live_mode, selected_resources
-    from wqb.data_catalog import _payload_rows_and_count
-    identity=task['identity']
-    if not live_mode(identity['config']) or not isinstance(formula,str) or len(formula.encode('utf-8'))>4096:
-        raise ValueError('formula normalization requires a bounded live Scout expression')
-    root,_=parse_kernel(protect_literal_braces(formula),set())
-    calls={id(node.func):node.func.id for node in ast.walk(root) if isinstance(node,ast.Call)}
-    names={node.id for node in ast.walk(root) if isinstance(node,ast.Name) and id(node) not in calls}
-    if not names:
-        raise ValueError('formula must reference actual scoped data fields')
-    saved=json.loads(_safe(Path(identity['task_directory']),LIVE_RESPONSES_PATH).read_text(encoding='utf-8'))
-    if saved['input_sha256']!=task['input_sha256']:
-        raise ValueError('formula resource owner changed')
-    pairs=set()
-    for response in saved['responses']:
-        if response['tool']=='get_datafields':
-            for row in _payload_rows_and_count(response['payload'])[0]:
-                ds=row.get('dataset',{})
-                if row.get('id') in names and isinstance(ds,dict) and isinstance(ds.get('id'),str):
-                    pairs.add((ds['id'], row['id']))
-    # A previously measured parent supplies an independently authenticated
-    # exact binding for its own identifiers. Its names cannot be repurposed
-    # as new same-name variables in formula syntax; that requires explicit AST.
-    if (identity['config'].get('retrieval_review_owner') or {}).get('mode')=='incremental_scout':
-        parent_pairs={}
-        for dataset,field,_ in identity['objective']['scout_review']['parent']['fields']:
-            if field in parent_pairs and parent_pairs[field]!=dataset:
-                raise ValueError('ambiguous measured parent field binding')
-            parent_pairs[field]=dataset
-        for field in names & parent_pairs.keys():
-            expected=(parent_pairs[field],field)
-            if expected not in pairs:
-                raise ValueError('measured parent formula field not returned in its exact scope')
-            pairs={pair for pair in pairs if pair[1]!=field or pair==expected}
-    if {field for _,field in pairs}!=names or len(pairs)!=len(names):
-        raise ValueError('formula has missing or ambiguous task-returned field identity')
-    # Recheck source hashes, exact scope and potentially conflicting observations
-    # before any binding. Only requested actual catalog operators are accepted.
-    operators=set(calls.values())
-    resources=selected_resources(saved['responses'],sorted(pairs),identity['scope'],{},operators=operators)
-    if {row['operator'] for row in resources['operator_rows']}!=operators:
-        raise ValueError('formula contains an operator not returned by the owning task')
-    return expression_ast(formula,resources)
-
-
 def _operator_names(value) -> set:
     """Input: structural designs/recipes. Output: operator-name set, including finite Repair wrappers."""
     found = set()
@@ -780,7 +724,7 @@ def query_design_task(directory: Path, operation: str, arguments: dict, *, origi
     return request_tool(directory, operation, arguments, origin=origin)
 
 
-def _resolve_scout_projection(task, field):
+def _resolve_scout_projection(task, field, *, raw=False):
     """Resolve an explicitly requested mean/level projection from owned facts.
 
     No additional resource call, type guess, alias substitution or engine
@@ -808,7 +752,7 @@ def _resolve_scout_projection(task, field):
     if len(rows)!=1:
         raise ValueError('@mean projection requires one exact field observation')
     kind=rows[0]['field_type']
-    if kind=='MATRIX':
+    if raw or kind=='MATRIX':
         return deepcopy(field),rows[0]
     if kind!='VECTOR':
         raise ValueError('@mean projection accepts MATRIX or VECTOR field, got '+str(kind))
@@ -826,12 +770,12 @@ def resolve_scout_mean_projection(task, field):
     return _resolve_scout_projection(task,field)[0]
 
 
-def resolve_scout_role_projection(task, field):
+def resolve_scout_role_projection(task, field, mode='mean'):
     from wqb.scout_relation_ir import documented_strength_kind
-    node,row=_resolve_scout_projection(task,field)
+    node,row=_resolve_scout_projection(task,field,raw=mode=='raw')
     # Only the original MATRIX field has the documented value domain.
     # Do not infer the output domain for VECTOR reductions or other transforms.
-    kind=documented_strength_kind(row['field_description']) if node==field else 'scalar'
+    kind=documented_strength_kind(row['field_description']) if node==field and row['field_type']=='MATRIX' else 'scalar'
     return node,kind
 
 
@@ -849,9 +793,9 @@ def normalize_task_scout_wire(task,proposed):
         parent_ast=expression_ast(parent['expression'],dict(field_rows=[
             dict(dataset_id=dataset,field_id=field) for dataset,field,_ in parent['fields']]))
     return normalize_scout_wire(task['brief']['output_schema'],proposed,incremental=incremental,
-        parent_ast=parent_ast,formula_resolver=lambda text:resolve_scout_formula(task,text),
+        parent_ast=parent_ast,
         mean_projection=lambda field:resolve_scout_mean_projection(task,field),
-        role_projection=lambda field:resolve_scout_role_projection(task,field),
+        role_projection=lambda field,mode='mean':resolve_scout_role_projection(task,field,mode),
         candidate_validator=lambda answer:_resolve_answer(task,answer,draft=True))
 
 
@@ -873,7 +817,7 @@ def _task_contract(task: dict, arguments: dict) -> dict:
         from wqb.compact_tree import scout_wire_schema, instructions_for
         from wqb.full_semantic_model_worker import strict_worker_schema
         if section=='output_schema':
-            value=strict_worker_schema(scout_wire_schema(brief['output_schema']))
+            value=strict_worker_schema(scout_wire_schema(brief['output_schema'],incremental=(task['identity']['config'].get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'))
         elif section=='composition_contract':
             value=instructions_for(task).removesuffix('Task facts:\n')
         elif section=='tool_contracts':

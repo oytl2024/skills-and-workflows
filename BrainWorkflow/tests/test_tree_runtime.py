@@ -421,7 +421,10 @@ class TreeRuntimeTests(unittest.TestCase):
                 source=next(self.run.parent.glob('source-*/all_alphas.jsonl'))
                 source.write_bytes(source.read_bytes()+b' ')
             schema = planning.read_design_task(directory)['brief']['output_schema']
-            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(scout_wire_answer(schema,proposed)))
+            wire=scout_wire_answer(schema,proposed,incremental=True)
+            if case in ('bad_parent','wrong_dataset_model') and wire['graph'] is not None:
+                wire['graph']['base']=0  # feedback cannot replace its measured parent
+            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
         resources = Mock()
         def resource(path):

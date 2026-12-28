@@ -23,6 +23,13 @@ PARAMETER_CHOICES = {
 }
 
 
+# One authoritative signature table used by both the wire schema and compiler.
+UNARY_RELATIONS={'higher':None,'lower':None,'magnitude':'abs','positive':'max','peer_level':'rank'}
+TEMPORAL_RELATIONS={'change':'ts_delta','lag':'ts_delay','smooth':'ts_mean','history_level':'ts_rank'}
+RELATION_ARITY={**{k:1 for k in UNARY_RELATIONS},**{k:2 for k in TEMPORAL_RELATIONS},
+    'difference':2,'above':2,'below':2,'all':2,'any':2,'when':3,'hold_until':3,
+    'increase':3,'decrease':3,'amplify':3,'attenuate':3}
+
 class _SkipCandidate(ValueError):
     """An implementation choice collapses the intended relation."""
 
@@ -47,9 +54,13 @@ def documented_strength_kind(description):
 
 def _parameters(value, category):
     if isinstance(value,list) and value and value[0]==category:
-        if len(value)!=2 or not isinstance(value[1],str) or value[1] not in PARAMETER_CHOICES[category]:
+        if len(value) not in (2,3) or not isinstance(value[1],str) or value[1] not in PARAMETER_CHOICES[category]:
             raise ValueError('IR unknown qualitative parameter')
-        return PARAMETER_CHOICES[category][value[1]]
+        choices=PARAMETER_CHOICES[category][value[1]]
+        if len(value)==3:
+            if value[2] not in choices:raise ValueError('IR invalid selected qualitative parameter')
+            return (value[2],)
+        return choices
     return _numeric_grid(value,positive=category=='scale',window=category=='window')
 
 
@@ -68,7 +79,8 @@ def _check_ast(node):
 def _parent_score(value):
     if not isinstance(value,list) or not value:return False
     op=value[0]
-    if op=='parent':return True
+    if op in ('parent','parent_part'):return True
+    if op=='open':return any(_parent_score(x) for x in [*value[2],*value[3].values()])
     if op in ('above','below','all','any','role','grid','window','cutoff','scale'):return False
     parts=value[2:] if op=='when' else value[2:3] if op=='hold_until' else value[1:]
     return any(_parent_score(child) for child in parts)
@@ -109,6 +121,8 @@ def _references(value, roles, depth=0):
     """Check the finite grammar's structural budget before expanding any choices."""
     if depth > MAX_RELATION_DEPTH:
         raise ValueError('IR relation too deep')
+    if type(value) in (bool,str):
+        return
     if type(value) in (int,float):
         _numeric_grid(value)
         return
@@ -122,6 +136,13 @@ def _references(value, roles, depth=0):
         if len(value)!=1:
             raise ValueError('IR parent reference takes no arguments')
         roles.add(None)
+    elif value[0]=='parent_part':
+        if len(value)!=2 or not isinstance(value[1],list) or any(type(i) is not int or i<0 for i in value[1]):
+            raise ValueError('IR parent part requires a nonnegative child path')
+        roles.add(None)
+    elif value[0]=='open':
+        for child in value[2]:_references(child,roles,depth+1)
+        for child in value[3].values():_references(child,roles,depth+1)
     elif value[0]=='grid':
         _numeric_grid(value)
     elif value[0] in PARAMETER_CHOICES:
@@ -135,6 +156,8 @@ def _references(value, roles, depth=0):
 
 def _compile(value, bindings, parent):
     """Return finite (AST, semantic category) variants; no implicit sign/magnitude."""
+    if type(value) in (bool,str):
+        return [(_literal(value),'condition' if type(value) is bool else 'scalar')]
     if type(value) in (int,float):
         return [(_literal(value),'nonnegative' if value>=0 else 'scalar')]
     op,args=value[0],value[1:]
@@ -144,14 +167,40 @@ def _compile(value, bindings, parent):
         if parent is None:
             raise ValueError('IR initial base cannot refer to a parent')
         return [(parent,'scalar')]
+    if op=='parent_part':
+        if parent is None:raise ValueError('IR parent part requires measured or constructed base')
+        part=parent
+        for i in args[0]:
+            children_list=children(part)
+            if i>=len(children_list):raise ValueError('IR parent part path is outside exact parent')
+            part=children_list[i][1]
+        return [(part,'scalar')]
+    if op=='open':
+        from wqb.expression_tools import BINARY, COMPARISONS, UNARY
+        name,pos,kw=args
+        keys=sorted(kw)
+        inputs=[_compile(x,bindings,parent) for x in [*pos,*(kw[k] for k in keys)]]
+        out=[]
+        for combo in _combine(inputs):
+            nodes=[n for n,_ in combo]
+            if not keys and name in UNARY and len(pos)==1:
+                node=dict(kind='unary',operator=name,input=nodes[0])
+            elif not keys and (name in BINARY or name in COMPARISONS) and len(pos)==2:
+                node=_binary(name,*nodes)
+            else:
+                node=dict(kind='call',operator=name,args=nodes[:len(pos)],kwargs=dict(zip(keys,nodes[len(pos):])))
+            _check_ast(node)
+            out.append((node,'condition' if name in COMPARISONS or name in ('greater','less','greater_equal','less_equal','equal','not_equal','is_nan','and','or','not') else 'scalar'))
+        return out
     if op=='grid':
         return [(_literal(x),'nonnegative' if x>=0 else 'scalar') for x in _numeric_grid(value)]
-    unary={'higher':None,'lower':None,'magnitude':'abs','positive':'max','peer_level':'rank'}
-    temporal={'change':'ts_delta','lag':'ts_delay','smooth':'ts_mean','history_level':'ts_rank'}
-    shapes={**{k:1 for k in unary},**{k:2 for k in temporal},'difference':2,
-            'above':2,'below':2,'all':2,'any':2,'when':3,'hold_until':3,
-            'increase':3,'decrease':3,'amplify':3,'attenuate':3}
-    if op not in shapes or len(args)!=shapes[op]:
+    unary=UNARY_RELATIONS
+    temporal=TEMPORAL_RELATIONS
+    effect_variant=None
+    if op in ('increase','decrease','amplify','attenuate') and len(args)==4:
+        *args,effect_variant=args
+        if effect_variant not in ('linear','quadratic'):raise ValueError('IR invalid selected directional variant')
+    if op not in RELATION_ARITY or len(args)!=RELATION_ARITY[op]:
         raise ValueError('unsupported IR relation/arity; use explicit validated AST for novel relations')
     if op in temporal:
         parts=[_compile(args[0],bindings,parent),
@@ -218,8 +267,8 @@ def _compile(value, bindings, parent):
                 if op in ('increase','decrease'):
                     return _binary('+' if op=='increase' else '-',nodes[0],strength)
                 return _binary('*' if op=='amplify' else '/',nodes[0],_binary('+',_literal(1),strength))
-            weights=[nodes[1]]
-            if kinds[1]=='relative':
+            weights=[] if effect_variant=='quadratic' else [nodes[1]]
+            if kinds[1]=='relative' and effect_variant!='linear':
                 weights.append(_binary('*',nodes[1],nodes[1]))
             for weight in weights:
                 node=effect(weight)
@@ -257,9 +306,9 @@ def local_semantic_note(ir):
     walk(ir['treatment'])
     notes=[]
     if ops & {'amplify','attenuate'}:
-        notes.append('finite modulation preserves input sign; magnitude change is not proof of return direction')
+        notes.append('finite modulation preserves input sign; magnitude change is not proof of return direction; qualitative coefficient is uncalibrated for raw strength')
     if ops & {'increase','decrease'}:
-        notes.append('additive score contribution, not a change in parent sensitivity; scale/units not verified')
+        notes.append('additive score contribution, not a change in parent sensitivity; scale/units not verified; qualitative coefficient is uncalibrated for raw strength')
     if 'magnitude' in ops:
         notes.append('absolute strength includes negative values; field sign interpretation unverified')
     return ' IR local semantics: '+'; '.join(notes)+'.' if notes else ''
@@ -275,8 +324,8 @@ def generate_pairs(ir, parent, projection, *, role_projection=None):
     _keys(ir,('roles','base','treatment'),'roles/base/treatment')
     if len(json.dumps(ir,ensure_ascii=False,allow_nan=False).encode())>MAX_RELATION_BYTES:
         raise ValueError('IR exceeds byte bound')
-    if not isinstance(ir['roles'],dict) or not 1<=len(ir['roles'])<=MAX_ROLES:
-        raise ValueError('IR needs one to four economic roles')
+    if not isinstance(ir['roles'],dict) or not (0 if parent is not None else 1)<=len(ir['roles'])<=MAX_ROLES:
+        raise ValueError('IR economic role limit exceeded')
     if (parent is None)!=(ir['base'] is not None):
         raise ValueError('IR must preserve the measured parent or construct an initial base')
     base_refs,treatment_refs=set(),set()
@@ -304,7 +353,7 @@ def generate_pairs(ir, parent, projection, *, role_projection=None):
         if not isinstance(role['meaning'],str) or not role['meaning'].strip() or len(role['meaning'].encode())>400:
             raise ValueError('IR role requires concise economic meaning')
         mode=role['projection']
-        if mode not in ('level','mean') or not isinstance(role['proxies'],list) or not 1<=len(role['proxies'])<=MAX_PROXIES:
+        if mode not in ('level','mean','raw') or not isinstance(role['proxies'],list) or not 1<=len(role['proxies'])<=MAX_PROXIES:
             raise ValueError('IR role requires level/mean projection and bounded exact proxies')
         choices=[]; errors=[]
         for pair in role['proxies']:
@@ -312,10 +361,11 @@ def generate_pairs(ir, parent, projection, *, role_projection=None):
                 raise ValueError('IR proxy requires exact dataset/field pair')
             leaf=dict(kind='field',dataset_id=pair[0],field_id=pair[1])
             try:
-                resolved,kind=(role_projection(leaf) if role_projection is not None else (projection(leaf),'scalar'))
+                resolved,kind=(role_projection(leaf,mode) if mode=='raw' and role_projection is not None else
+                               role_projection(leaf) if role_projection is not None else (projection(leaf),'scalar'))
                 if kind not in ('nonnegative','scalar'):
                     raise ValueError('IR unrecognized field strength evidence')
-                if mode=='level' and resolved!=leaf:
+                if mode in ('level','raw') and resolved!=leaf:
                     raise ValueError('IR level requires MATRIX; explicit mean needed for VECTOR')
                 if resolved!=leaf and resolved!=_call('vec_avg',leaf):
                     raise ValueError('IR proxy projection changed identity')

@@ -634,7 +634,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
         schema = retrieval_task['brief']['output_schema']
         if scout_wire:
             from wqb.compact_tree import scout_wire_schema
-            schema = scout_wire_schema(schema)
+            schema = scout_wire_schema(schema,incremental=(retrieval_config.get("retrieval_review_owner") or {}).get("mode")=="incremental_scout")
     if initial or retrieval:
         from wqb.full_semantic_model_worker import strict_worker_schema
         schema = strict_worker_schema(schema)

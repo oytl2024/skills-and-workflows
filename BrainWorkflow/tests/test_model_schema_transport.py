@@ -54,53 +54,14 @@ def rendered_fictional_hypothesis(text):
     return render_economic_hypothesis(fictional_scout_hypothesis(text))
 
 
-def scout_wire_answer(canonical, answer):
-    """Fake current provider proposes a local edit derived from fictional test fixtures only."""
-    from wqb.compact_tree import scout_wire_schema
-    from wqb.scout_hypothesis import (children,contains,same,walk,exact_fields,
-        require_economic_extension,_relation)
+def scout_wire_answer(canonical, answer, *, incremental=False):
+    """Fake provider proposes one graph from fictional test fixtures only."""
+    from tests.scout_graph_fixtures import wire_graph
     if not answer['designs']:
-        value=dict(action='stop',hypothesis=answer['summary'],baseline='null',extension=None,repair_recipe={})
-    else:
-        design,=answer['designs']
-        base,child=design['baseline'],design['treatment']
-        try:
-            semantic=require_economic_extension(base,child)
-            kind={'new_economic_variable':'variable','new_economic_decision_logic':'decision','new_economic_interaction':'interaction'}[semantic]
-        except ValueError:
-            kind='decision'
-        a,b=base,child; path=[]
-        while True:
-            if any(contains(part,a) for _,part in children(b)):
-                break
-            ac,bc=children(a),children(b)
-            if not ac or [k for k,_ in ac]!=[k for k,_ in bc]:break
-            shape=lambda n:{k:v for k,v in n.items() if k not in ('args','kwargs','input','left','right')}
-            if not same(shape(a),shape(b)):break
-            diffs=[(i,x,y) for i,((_,x),(_,y)) in enumerate(zip(ac,bc)) if not same(x,y)]
-            if len(diffs)!=1:break
-            i,a,b=diffs[0];path.append(i)
-        feature=next((part for part in walk(b) if part.get('kind')=='field' and
-                      (part['dataset_id'],part['field_id']) not in exact_fields(base)),None) if kind=='variable' else None
-        relation=_relation(a) if kind=='interaction' else None
-        def template(n):
-            if same(n,a):return dict(kind='local')
-            if feature is not None and same(n,feature):return dict(kind='new')
-            if relation is not None:
-                for i,arg in enumerate(relation[1]):
-                    if same(n,arg):return dict(kind='operand',index=i)
-            from copy import deepcopy
-            target=deepcopy(n)
-            for keys,part in children(n):
-                slot=target
-                for k in keys[:-1]:slot=slot[k]
-                slot[keys[-1]]=template(part)
-            return target
-        edit=dict(path=path,template=json.dumps(template(b),ensure_ascii=False))
-        if kind=='variable':edit['new_feature']=json.dumps(feature,ensure_ascii=False)
-        value=dict(action='fork',hypothesis=fictional_scout_hypothesis(design['hypothesis']),
-                   baseline=json.dumps(base,ensure_ascii=False),extension=edit,repair_recipe=design['repair_recipe'])
-    return wire_answer(scout_wire_schema(canonical),value)
+        return dict(action='stop',hypothesis=answer['summary'],graph=None,repair_recipe='{}')
+    design,=answer['designs']
+    return wire_graph(fictional_scout_hypothesis(design['hypothesis']),design['baseline'],
+        design['treatment'],incremental=incremental,recipe=design['repair_recipe'])
 
 
 class ModelSchemaTransportTests(unittest.TestCase):

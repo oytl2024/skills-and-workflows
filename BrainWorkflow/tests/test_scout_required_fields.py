@@ -122,7 +122,6 @@ class RequiredFieldTests(unittest.TestCase):
 
     def test_positional_alias_is_not_scout_wire(self):
         canonical=design_schema(expression_tool=True)
-        wire=wire_answer(scout_wire_schema(canonical),dict(action='fork',hypothesis='test',
-            baseline=['rank',['$',0]],treatment=['rank',['$','pv','volume']],repair_recipe={}))
+        wire=dict(action='fork',hypothesis='test',baseline=['rank',['$',0]],treatment=['rank',['$','pv','volume']],repair_recipe='{}')
         with self.assertRaises(ValueError):
             normalize_scout_wire(canonical,wire,incremental=False)

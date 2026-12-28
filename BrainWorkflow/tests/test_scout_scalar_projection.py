@@ -29,6 +29,10 @@ class ScoutScalarProjectionTests(unittest.TestCase):
             objective=dict(scout_review=dict(parent=dict(expression='vec_avg(old)',fields=[['old_d','old','VECTOR']])))),
             brief=dict(output_schema=design_schema(expression_tool=True)))
         self.save()
+        # Projection unit tests use a minimal owned-resource fixture, not the full runner.
+        from unittest.mock import patch
+        patcher=patch("wqb.retrieval_research_planning._resolve_answer")
+        patcher.start();self.addCleanup(patcher.stop)
 
     def save(self):
         self.client.get_json.side_effect=lambda path: self.operators if path=='/operators' else dict(results=self.fields,count=len(self.fields))
@@ -39,9 +43,11 @@ class ScoutScalarProjectionTests(unittest.TestCase):
         path.write_text(json.dumps(dict(input_sha256=self.task['input_sha256'],responses=self.responses)),encoding='utf-8')
 
     def wire(self,feature):
-        return dict(action='fork',hypothesis=fictional_scout_hypothesis('Add a distinct economic variable.'),
-            baseline=json.dumps(['parent']),extension=dict(path=[],template=json.dumps(['add',['local'],['new']]),
-            new_feature=json.dumps(feature)),repair_recipe='{}')
+        from tests.scout_graph_fixtures import wire_graph
+        from wqb.compact_tree import _node
+        prior=call('vec_avg',field('old','old_d'))
+        return wire_graph(fictional_scout_hypothesis('Add a distinct economic variable.'),prior,
+                          call('add',prior,_node(feature,[])),incremental=True)
 
     def test_explicit_mean_projection_uses_matrix_direct_and_vector_average(self):
         prior=call('vec_avg',field('old','old_d'))
@@ -83,8 +89,8 @@ class ScoutScalarProjectionTests(unittest.TestCase):
 
     def test_scope_mismatch_and_template_projection_refused(self):
         wire=self.wire(['$','new_d','scalar'])
-        wire['extension']['template']=json.dumps(['add',['local'],['@mean',['new']]])
-        with self.assertRaisesRegex(ValueError,'new_feature.*template'):
+        wire['graph']['roles'][0]['projection']='unknown'
+        with self.assertRaises(ValueError):
             normalize_task_scout_wire(self.task,wire)
         for row in self.fields:
             if row['id']=='scalar':row['region']='OTHER'

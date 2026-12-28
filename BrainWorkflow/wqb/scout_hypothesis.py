@@ -4,7 +4,7 @@ AST checks certify structural evidence only, never the model's economic claim.
 """
 from copy import deepcopy
 
-from wqb.expression_tools import expression_digest, MAX_AST_DEPTH, MAX_AST_NODES
+from wqb.expression_tools import expression_digest
 
 # Explicit state/conditional signal selection, not an arbitrary list of new
 # operators. New documented decision constructs can be added with their roles.
@@ -332,121 +332,6 @@ def require_economic_extension(base, child):
     except (AttributeError,KeyError,TypeError,RecursionError) as error:
         raise ValueError('Scout requires valid structural AST nodes before economic extension') from error
     raise ScoutEconomicExtensionRejected('Scout structural extension must preserve prior economic operands and add a new exact field, data-dependent decision gate or distinct cross-variable interaction; same-hypothesis function/operator/parameter tuning belongs to Repair')
-
-
-def construct_economic_extension(base, path, template, feature=None):
-    """Construct one local edit from exact prior AST and explicit economic operands.
-
-    The output is a normal canonical AST, never a new execution route. Neither
-    predicted returns nor the actual platform meaning are established here.
-    """
-    if not isinstance(path,list) or len(path)>MAX_AST_DEPTH:
-        raise ValueError('invalid Scout edit path')
-    if any(type(i) is not int or i<0 for i in path):
-        raise ValueError('Scout edit path requires nonnegative child indexes')
-    def stats(node):
-        count=0; height=0; pending=[(node,0)]
-        while pending:
-            part,depth=pending.pop()
-            count+=1; height=max(height,depth)
-            if count>MAX_AST_NODES or height>MAX_AST_DEPTH:
-                raise ValueError('Scout expression exceeds structural resource bound')
-            pending.extend((child,depth+1) for _,child in children(part))
-        return count,height
-
-    original_count,_=stats(base)
-    stats(template)
-    result=deepcopy(base)
-    local=result; parent=None; key=None
-    for i in path:
-        options=children(local)
-        if i>=len(options):
-            raise ValueError('Scout edit path exceeds prior AST children')
-        parent=local
-        key,local=options[i]
-    retained=deepcopy(local)
-    capacity=MAX_AST_NODES-original_count+stats(retained)[0]
-    constructed_count=0
-    old_fields=exact_fields(base)
-    novel_fields=set()
-    if feature is not None:
-        if not isinstance(feature,dict):
-            raise ScoutEconomicExtensionRejected('variable extension requires a new explicit feature')
-        stats(feature)
-        novel_fields=exact_fields(feature)-old_fields
-        if not novel_fields or not novel_fields<=_substantive_fields(feature):
-            raise ScoutEconomicExtensionRejected('variable extension must introduce a substantive new exact field')
-    relation=_relation(retained)
-    uses={'local':0,'new':0,'operands':set()}
-
-    def reserve(source,depth):
-        nonlocal constructed_count
-        count,height=stats(source)
-        constructed_count+=count
-        if constructed_count>capacity or len(path)+depth+height>MAX_AST_DEPTH:
-            raise ValueError('constructed Scout expression exceeds structural resource bound')
-        return deepcopy(source)
-
-    def substitute(node, depth=0):
-        nonlocal constructed_count
-        if depth>MAX_AST_DEPTH or not isinstance(node,dict):
-            raise ValueError('invalid Scout edit template')
-        role=node.get('kind')
-        if role in ('local','root','new','operand'):
-            if role=='operand':
-                idx=node.get('index')
-                if (set(node)!={'kind','index'} or feature is not None or relation is None
-                        or type(idx) is not int or not 0<=idx<len(relation[1])):
-                    raise ValueError('Scout operand hole requires an exact prior relation operand')
-                uses['operands'].add(idx)
-                return reserve(relation[1][idx],depth)
-            if set(node)!={'kind'}:
-                raise ValueError('invalid Scout edit hole')
-            if role=='local' or (role=='root' and not path):
-                # At the root, both holes resolve to the identical retained AST.
-                uses['local']+=1
-                return reserve(retained,depth)
-            if role=='root':
-                return reserve(base,depth)
-            if feature is None:
-                raise ScoutEconomicExtensionRejected('new hole requires declared new_feature')
-            uses['new']+=1
-            return reserve(feature,depth)
-        if role in ('parent','parameter'):
-            raise ValueError('Scout edit uses local/root/new/operand holes, not parent or Repair parameter')
-        constructed_count+=1
-        if constructed_count>capacity or len(path)+depth>MAX_AST_DEPTH:
-            raise ValueError('constructed Scout expression exceeds structural resource bound')
-        part=deepcopy(node)
-        for keys, child in children(node):
-            slot=part
-            for k in keys[:-1]:slot=slot[k]
-            slot[keys[-1]]=substitute(child,depth+1)
-        return part
-
-    replacement=substitute(template)
-    if feature is not None and (not uses['local'] or not uses['new']):
-        raise ScoutEconomicExtensionRejected('variable extension must use both prior local and new feature')
-    if feature is None and not uses['local'] and len(uses['operands'])<2:
-        raise ScoutEconomicExtensionRejected('extension must retain local signal or two original relation operands')
-    if parent is None:
-        result=replacement
-    else:
-        slot=parent
-        for k in key[:-1]:slot=slot[k]
-        slot[key[-1]]=replacement
-    actual_kind=require_economic_extension(base,result)
-    # The economic category is a derived fact of the structural edit, not
-    # a second model prediction. Novel fields still require explicit feature
-    # declaration and exact local/new-hole use.
-    if feature is not None:
-        if actual_kind!='new_economic_variable' or exact_fields(result)-old_fields!=novel_fields:
-            raise ScoutEconomicExtensionRejected('variable extension must use exactly the declared new feature fields')
-    elif actual_kind=='new_economic_variable':
-        raise ScoutEconomicExtensionRejected('variable extension requires a new explicit feature')
-    elif actual_kind=='new_economic_decision_logic' and not uses['local']:
-        raise ScoutEconomicExtensionRejected('decision extension must retain its prior local signal')
-    return result
 
 
 def repeats_rejected_single_variable_edit(base, rejected, proposed):

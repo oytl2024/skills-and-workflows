@@ -4,6 +4,7 @@ import unittest
 from copy import deepcopy
 
 from tests.test_expression_tools import field, call, literal
+from tests.scout_graph_fixtures import graph_from_ir
 
 def role(*pairs, projection='level'):
     return dict(meaning='Observed economic proxy',proxies=[list(p) for p in pairs],projection=projection)
@@ -206,8 +207,7 @@ class ScoutIRWireTests(unittest.TestCase):
     def wire(self,ir,incremental=False):
         from tests.test_model_schema_transport import fictional_scout_hypothesis
         return dict(action='fork',hypothesis=fictional_scout_hypothesis('Explicit conditional relation'),
-            baseline=json.dumps(['parent'] if incremental else None),
-            extension=dict(ir=json.dumps(ir)),repair_recipe='{}')
+            graph=graph_from_ir(ir),repair_recipe='{}')
 
     def normalize(self,wire,**kwargs):
         from wqb.compact_tree import normalize_scout_wire
@@ -278,8 +278,8 @@ class ScoutIRWireTests(unittest.TestCase):
         parent=call('rank',field('a','d'))
         result=self.normalize(self.wire(ir,True),incremental=True,parent_ast=parent)
         self.assertEqual(result['designs'][0]['baseline'],parent)
-        with self.assertRaisesRegex(ValueError,'parent'):
-            self.normalize(dict(self.wire(ir,True),baseline=json.dumps(['$','d','different'])),
+        with self.assertRaises(ValueError):
+            self.normalize(dict(self.wire(ir,True),graph=dict(self.wire(ir,True)['graph'],base=0)),
                            incremental=True,parent_ast=parent)
         def reject(answer):
             raise ValueError('all duplicate')

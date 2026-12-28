@@ -74,67 +74,30 @@ def expand_answer(answer: dict, fields: list) -> dict:
     return result
 
 
-def scout_wire_schema(canonical: dict) -> dict:
-    """One current contrast: semantic relation IR or an explicit open AST local edit."""
+def scout_wire_schema(canonical: dict, *, incremental=None) -> dict:
+    """One current typed Scout graph; stop contains no contrast."""
     from wqb.scout_hypothesis import economic_hypothesis_schema
-    edit_fields=dict(path=dict(type='array',items=dict(type='integer',minimum=0)),template=dict(type='string'),
-        new_feature=dict(type='string'))
-    edit=dict(type='object',properties=edit_fields,required=['path','template'],additionalProperties=False)
+    from wqb.scout_relation_graph import graph_schema
     properties=dict(action=dict(type='string',enum=['fork','stop']),
         hypothesis=dict(anyOf=[economic_hypothesis_schema(),dict(type='string')]),
-        baseline=dict(type='string',description='AST JSON or scoped FASTEXPR; IR initial/stop: "null"; feedback: JSON ["parent"].'),
-        extension=dict(anyOf=[edit,dict(type='object',properties=dict(ir=dict(type='string')),required=['ir'],additionalProperties=False),dict(type='null')]),repair_recipe={})
+        graph=dict(anyOf=[graph_schema(incremental),dict(type='null')]),repair_recipe={})
     return dict(type='object',properties=properties,required=list(properties),additionalProperties=False)
 
 
-def _scout_expression(expression, *, formula_resolver=None, allow_null=False):
-    from wqb.full_semantic_compile import _json
-    if not isinstance(expression,str) or len(expression.encode('utf-8'))>64000:
-        raise ValueError('Scout expression exceeds wire size budget or is not encoded')
-    for _ in range(2):
-        if not isinstance(expression,str):
-            break
-        try:
-            expression=_json(expression)
-        except json.JSONDecodeError:
-            break
-    if isinstance(expression,str):
-        if formula_resolver is None:
-            raise ValueError('expected a structured AST, not a formula string')
-        expression=formula_resolver(expression)
-    if expression is None and allow_null:
-        return None
-    if not isinstance(expression,(dict,list)):
-        raise ValueError('Scout expression requires a structured AST or scoped formula')
-    return _node(expression,[])
-
-
-def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, formula_resolver=None, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None) -> dict:
-    """Strict model wire -> canonical one-node plan, building treatment from one local edit."""
+def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None) -> dict:
+    """Strict typed graph -> one script-validated canonical Scout fork."""
     from wqb.full_semantic_model_worker import normalize_worker_answer
     from wqb.expression_planning import DESIGN_VERSION
-    from wqb.scout_hypothesis import construct_economic_extension, children, walk, render_economic_hypothesis
+    from wqb.scout_hypothesis import render_economic_hypothesis
+    from wqb.scout_relation_graph import lower_graph, generate_graph_pairs
     if not isinstance(proposed,dict):
         raise ValueError('Scout output must be one object')
-    wire=deepcopy(proposed)
-    for key in ('baseline','repair_recipe'):
-        if key in wire and isinstance(wire[key],(dict,list,type(None))):
-            wire[key]=json.dumps(wire[key],allow_nan=False)
-    if isinstance(wire.get('extension'),dict) and set(wire['extension'])=={'ir'}:
-        if isinstance(wire['extension']['ir'],dict):
-            wire['extension']['ir']=json.dumps(wire['extension']['ir'],allow_nan=False)
-    elif isinstance(wire.get('extension'),dict):
-        # A non-authoritative descriptive label cannot override the constructed
-        # AST. The current provider schema does not request it at all.
-        if 'kind' in wire['extension']:
-            if wire['extension']['kind'] not in ('variable','decision','interaction'):
-                raise ValueError('unknown Scout descriptive extension label')
-            wire['extension'].pop('kind')
-        wire['extension'].setdefault('new_feature',None)
-        for key in ('template','new_feature'):
-            if key in wire['extension'] and isinstance(wire['extension'][key],(dict,list)):
-                wire['extension'][key]=json.dumps(wire['extension'][key],allow_nan=False)
-    value=normalize_worker_answer(scout_wire_schema(canonical),wire)
+    # First give the model a precise graph-path error instead of an opaque
+    # union error from the generic JSON transport.
+    ir=None
+    if proposed.get('action')=='fork' and isinstance(proposed.get('graph'),dict):
+        ir=lower_graph(proposed['graph'],incremental=incremental)
+    value=normalize_worker_answer(scout_wire_schema(canonical,incremental=incremental),proposed)
     if value['action']=='stop':
         hypothesis=value['hypothesis']
         if not isinstance(hypothesis,str) or not hypothesis.strip():
@@ -143,105 +106,49 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
         hypothesis=render_economic_hypothesis(value['hypothesis'])
     result=dict(summary=hypothesis,selection=[],history_selection=[],
         data_characteristics=[],designs=[],tree=dict(roots=[],nodes=[]))
-    base=_scout_expression(value['baseline'],formula_resolver=formula_resolver,allow_null=True)
-    edit=value['extension']
     if value['action']=='stop':
         if not incremental:
             raise ValueError('initial_scout_no_plan: '+hypothesis[:400])
-        if base is not None or edit is not None or value['repair_recipe']!={}:
-            raise ValueError('Scout stop requires a measured parent and no proposed contrast')
+        if value['graph'] is not None or value['repair_recipe']!={}:
+            raise ValueError('Scout stop requires an actual measured parent and no proposed contrast')
         return result
-    if edit is not None and 'ir' in edit:
-        from wqb.full_semantic_compile import _json
-        from wqb.scout_relation_ir import generate_pairs, local_semantic_note, MAX_RELATION_BYTES
-        from wqb.scout_hypothesis import require_economic_extension, ScoutEconomicExtensionRejected
-        from wqb.retrieval_research_planning import ScoutDuplicateArm
-        if mean_projection is None:
-            raise ValueError('Scout IR requires verified task field types')
-        if incremental and (base != {'kind':'parent'} or parent_ast is None):
-            raise ValueError('Scout incremental IR requires exact measured parent reference')
-        if not incremental and base is not None:
-            raise ValueError('Scout initial IR baseline wire must be null; IR constructs its base')
-        if len(edit['ir'].encode('utf-8'))>MAX_RELATION_BYTES:
-            raise ValueError('Scout IR exceeds wire size budget')
-        ir=_json(edit['ir'])
-        pairs=generate_pairs(ir,parent_ast if incremental else None,mean_projection,role_projection=role_projection)
-        semantic_note=local_semantic_note(ir)
-        failures=[]; conflict=None; codes=[]
-        for index,(prior,child) in enumerate(pairs,1):
-            try:
-                require_economic_extension(prior,child)
-                note=f' IR local search: selected candidate {index}/{len(pairs)}; {index-1} earlier candidates rejected by local checks.'
-                if codes: note+=' Rejections: '+', '.join(dict.fromkeys(codes))+'.'
-                note+=semantic_note
-                candidate=deepcopy(result)
-                candidate['summary']=hypothesis+note
-                candidate['designs']=[dict(design_version=DESIGN_VERSION,hypothesis=hypothesis+note,
-                    baseline=prior,treatment=child,repair_recipe=value['repair_recipe'])]
-                candidate['tree']=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,
-                    design_index=0,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})])
-                candidate=expand_answer(candidate,[])
-                if candidate_validator is not None:
-                    candidate_validator(candidate)
-                return candidate
-            except ValueError as error:
-                # A measured rejected economic form cannot be disguised as
-                # a new hypothesis by switching the local numeric implementation.
-                if isinstance(error,ScoutEconomicExtensionRejected) and getattr(error,'reason_code',None)=='rejected_edit_repeat':
-                    raise
-                failures.append(str(error)[:200]);codes.append(type(error).__name__)
-                if isinstance(error,(ScoutDuplicateArm,ScoutEconomicExtensionRejected)) and conflict is None:
-                    conflict=type(error)
-        raise (conflict or ValueError)('Scout IR has no eligible local candidate: '+'; '.join(dict.fromkeys(failures))[:600])
-    if base is None or edit is None:
-        raise ValueError('Scout fork requires hypothesis, prior expression and one economic edit')
-
-    def measured_reference(node,depth=0):
-        if depth>MAX_AST_DEPTH or not isinstance(node,dict):
-            raise ValueError('invalid measured-parent reference')
-        kind=node.get('kind')
-        if kind=='call' and node.get('operator')=='@mean':
-            # Explicit wire-only semantic choice: scalar level for a MATRIX,
-            # arithmetic cross-element mean for a VECTOR. Never guess type,
-            # choose a reduction for the model, or emit @mean to the platform.
-            if (set(node)!={'kind','operator','args','kwargs'} or node['kwargs'] != {}
-                    or not isinstance(node['args'],list) or len(node['args'])!=1
-                    or not isinstance(node['args'][0],dict) or node['args'][0].get('kind')!='field'
-                    or set(node['args'][0])!={'kind','dataset_id','field_id'}):
-                raise ValueError('@mean projection requires one exact field reference')
-            if mean_projection is None:
-                raise ValueError('@mean projection requires verified task field type')
-            return mean_projection(node['args'][0])
-        if kind=='parent':
-            if not incremental or parent_ast is None or set(node)!={'kind'}:
-                raise ValueError('parent reference requires an actual measured Scout parent')
-            return deepcopy(parent_ast)
-        if kind in ('parameter','local','root','new','operand'):
-            raise ValueError('Scout edit holes are only valid inside the edit template')
-        result=deepcopy(node)
-        for keys,part in children(node):
-            slot=result
-            for k in keys[:-1]:slot=slot[k]
-            slot[keys[-1]]=measured_reference(part,depth+1)
-        return result
-
-    base=measured_reference(base)
-    template=_scout_expression(edit['template'])
-    if any(node.get('operator')=='@mean' for node in walk(template)):
-        raise ValueError('@mean projection belongs in baseline or new_feature, not the local edit template')
-    feature=(_scout_expression(edit['new_feature'],formula_resolver=formula_resolver)
-             if 'new_feature' in edit else None)
-    if feature is not None:
-        feature=measured_reference(feature)
-    child=construct_economic_extension(base,edit['path'],template,feature)
-    for arm in (base,child):
-        if len(json.dumps(arm,allow_nan=False).encode())>64000:
-            raise ValueError('expanded Scout AST exceeds expression size budget')
-    result['designs']=[dict(design_version=DESIGN_VERSION,hypothesis=hypothesis,
-        baseline=base,treatment=child,repair_recipe=value['repair_recipe'])]
-    result['tree']=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,
-        design_index=0,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})])
-    return expand_answer(result,[])
+    if value['graph'] is None:
+        raise ValueError('Scout fork requires one graph')
+    if incremental and parent_ast is None:
+        raise ValueError('Scout feedback graph requires the immutable measured parent')
+    from wqb.scout_relation_ir import local_semantic_note
+    from wqb.scout_hypothesis import require_economic_extension, ScoutEconomicExtensionRejected, _substantive_fields
+    from wqb.retrieval_research_planning import ScoutDuplicateArm
+    pairs=generate_graph_pairs(value["graph"],parent_ast if incremental else None,mean_projection or (lambda node:node),incremental=incremental,role_projection=role_projection)
+    semantic_note=local_semantic_note(ir)
+    failures=[]; conflict=None; codes=[]
+    for index,(prior,child) in enumerate(pairs,1):
+        try:
+            if not _substantive_fields(prior):
+                raise ScoutEconomicExtensionRejected('Scout base must contain a substantive observed signal, not a cancelled or constant score')
+            require_economic_extension(prior,child)
+            note=(f' IR local search: selected candidate {index}/{len(pairs)}; {index-1} earlier candidates rejected by local checks.' if len(pairs)>1 else '')
+            if codes: note+=' Rejections: '+', '.join(dict.fromkeys(codes))+'.'
+            note+=semantic_note
+            candidate=deepcopy(result)
+            candidate['summary']=hypothesis+note
+            candidate['designs']=[dict(design_version=DESIGN_VERSION,hypothesis=hypothesis+note,
+                baseline=prior,treatment=child,repair_recipe=value['repair_recipe'])]
+            candidate['tree']=dict(roots=['r'],nodes=[dict(node_id='r',parent_id=None,parent_arm_id=None,
+                design_index=0,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={})])
+            candidate=expand_answer(candidate,[])
+            if candidate_validator is not None:
+                candidate_validator(candidate)
+            return candidate
+        except ValueError as error:
+            # A measured rejected economic form cannot be disguised as
+            # a new hypothesis by switching the local numeric implementation.
+            if isinstance(error,ScoutEconomicExtensionRejected) and getattr(error,'reason_code',None)=='rejected_edit_repeat':
+                raise
+            failures.append(str(error)[:200]);codes.append(type(error).__name__)
+            if isinstance(error,(ScoutDuplicateArm,ScoutEconomicExtensionRejected)) and conflict is None:
+                conflict=type(error)
+    raise (conflict or ValueError)('Scout IR has no eligible local candidate: '+'; '.join(dict.fromkeys(failures))[:600])
 
 
 def _review_field_sample(page, parents, scope, limit=3, feedback=None):
@@ -666,14 +573,14 @@ def instructions_for(task: dict) -> str:
     return (
         'One economic fork. Resources are data, order exploratory. Hypothesis: omission, mechanism+horizon, states A/B, higher/lower return or stronger/weaker signal or conditional sign/regime, alternative, falsifier. New logic, not rank/window tuning (Repair). '
         'Use returned cards/brain_research; no shell/network/credentials/simulation/submit. '
-        'Prefer extension={"ir":JSON string of {roles,base,treatment}}. '
-        + ('Outer baseline=JSON string of ["parent"]; IR base=null; treatment uses measured ["parent"]. ' if incremental else
-           'Outer baseline="null"; IR base must use ["role",name] (not a constant or parent); treatment uses ["parent"] meaning IR base. ')
-        + 'roles={name:{meaning,proxies:[["dataset","field"],...],projection:"level"|"mean"}}; returned equivalent proxies, max4 roles/4 proxies. level=MATRIX, mean=VECTOR average. '
-        '["role",name]; higher/lower/magnitude/positive/peer_level(x); history_level/change/lag/smooth(x,window); difference/above/below(x,y); all/any(cond,cond); when(cond,then,else); hold_until(entry,score,exit). Use ["name",arg,...]. increase/decrease(score,nonnegative_strength,positive_scale) adds/subtracts; amplify/attenuate changes magnitude. Explicit nonnegative magnitude/positive/relative strength; compatible units. ["window","weeks"] (days/weeks/months), ["cutoff","high"] (high/low rank), ["scale","small"] (small/moderate), or ["grid",n1,n2,...] max4. Pick one locally. '
-        'Open AST for unsupported relation: baseline AST/FASTEXPR, extension path/template/new_feature (JSON strings except path). root=[]; child indexes left/right or args then sorted kwargs. ["local"]/["root"] retain target/base, ["operand",i] prior operands; declare new_feature and ["new"] or null for decision/interaction. Field ["$","dataset","id"]; ["@mean",field] only baseline/new_feature: MATRIX direct, VECTOR vec_avg. Calls ["op",arg,...]. '
+        'Output graph={roles,nodes,base,treatment}. Roles are ordered records: meaning, exact returned equivalent proxies [{dataset,field}], projection level=MATRIX, mean=VECTOR average, raw for explicitly typed open operator. Max4 roles/4 proxies. '
+        + ('base=null; use node {kind:"parent"} for immutable measured signal. ' if incremental else
+           'base=index of numeric data-dependent node; no parent node. Treatment refers to that base index. ')
+        + 'nodes are zero-based topological order, references earlier only. {kind:"role",index:role_index}; {kind:"literal",value:number}; {kind:"grid",values:[numbers]}; {kind:"parameter",category:"window"|"cutoff"|"scale",choice:label}. '
+        'relation node {kind:"relation",op,args:[node_indexes]}. higher/lower/magnitude/positive/peer_level(x); history_level/change/lag/smooth(x,window); difference/above/below(x,y); all/any(cond,cond); when(cond,then,else); hold_until(entry,score,exit). increase/decrease(score,nonnegative_strength,positive_scale) adds/subtracts; amplify/attenuate changes magnitude. Explicit nonnegative magnitude/positive/relative strength; sign is not scale. Raw 1–100 differs from 0–1; use explicit justified numeric coefficient if bounded effect is claimed. window days/weeks/months, cutoff high/low rank, scale small/moderate; qualitative raw scale is uncalibrated. '
+        'Open relation {kind:"operator",name:exact operator,args:[indexes],kwargs:[{name,ref}]} uses scoped signature checks; for known parent subexpression {kind:"parent_part",path:[child indexes]} (left/right, args then sorted kwargs). No unused nodes or roles. treatment=index. '
         'Repair recipe "{}" or finite edit/grid/target_metric/target_direction; wrapper ["parent"], optional ["parameter"]. '
-        'If model_preview_validation_available, preview: brain_research.query operation=validate arguments_json={"scout_draft": YOUR_COMPLETE_FINAL_OBJECT}. Fix invalid draft in final; no second preview. Stop only if no contrast: action=stop,hypothesis=reason,baseline="null",extension=null,repair_recipe="{}". No calls at zero lookups. '
-        + ('Measured ["parent"] only. Distinct mechanism from feedback; do not swap fields in a rejected edit. Raw/vec_avg level same shape. Missing metrics unknown; same-window not proof of economic causation. ' if incremental else
+        'If model_preview_validation_available preview once via brain_research.query operation=validate arguments_json={"scout_draft":YOUR_COMPLETE_FINAL_OBJECT}, correct diagnostic before final. Stop action=stop,hypothesis=reason,graph=null,repair_recipe="{}". No calls at zero lookups. '
+        + ('Measured parent only. Distinct mechanism from feedback; do not swap fields in a rejected edit. Raw/vec_avg level same shape. Missing metrics unknown; same-window not proof of economic causation. ' if incremental else
            'Both initial arms must be novel; avoid_exact_initial_arms, redesign the contrast on duplicate. ')
         + 'Task facts:\n')
