@@ -106,6 +106,33 @@ def _checked(workdir, claim, location):
     return record['rows']
 
 
+def _rejection_binding(run,claim,batch):
+    """Only positive HTTP 400 ledger evidence; never infer it from timeout."""
+    from wqb.scout_rounds import _ledger
+    from wqb.research_group import group_for_run
+    ledger=_ledger(run)
+    group=group_for_run(run)
+    entries=[]
+    for candidate in batch:
+        identity=candidate['simulation_identity']
+        entry=ledger.get(identity,{})
+        expected='rejected_batch_400' if len(batch)>1 else 'sent'
+        if (entry.get('group_id')!=group['group_id'] or entry.get('run_id')!=run.name
+                or entry.get('submission_status')!=expected or entry.get('status_code')!=400
+                or entry.get('progress_url')):
+            raise ValueError('probe failure does not have exact terminal HTTP 400 evidence')
+        entries.append(dict(identity=identity,ledger=entry))
+    return dict(claim=claim,status='technical_rejected',http_status=400,ledger_sha256=_digest(entries))
+
+
+def _checked_rejection(run,workdir,claim,batch):
+    saved=_read(_safe(workdir,'technical_rejection.json'))
+    expected=_rejection_binding(run,claim,batch)
+    if saved!=expected:
+        raise ValueError('probe technical rejection receipt changed')
+    return list(claim['candidates'])
+
+
 def verify_probe_dispatch(run, payloads):
     """Reservation-side proof of the exact next sealed descriptive batch.
 
@@ -122,6 +149,7 @@ def verify_probe_dispatch(run, payloads):
     root = _safe(run, 'probe_runtime')
     actual = payloads if isinstance(payloads, list) else [payloads]
     rows = []
+    rejected=[]
     for offset in range(0, len(plan['candidates']), CONSERVATIVE_BATCH_CEILING):
         batch = plan['candidates'][offset:offset + CONSERVATIVE_BATCH_CEILING]
         workdir = _safe(root, f'batch-{offset}')
@@ -130,6 +158,9 @@ def verify_probe_dispatch(run, payloads):
         seal = _safe(workdir, 'execution.json')
         if not seal.is_file() or _read(seal) != claim:
             raise ValueError('no exact sealed probe reservation')
+        if _safe(workdir,'technical_rejection.json').is_file():
+            rejected.extend(_checked_rejection(run,workdir,claim,batch))
+            continue
         if _safe(workdir, 'checked.json').is_file():
             rows.extend(_checked(workdir, claim, _batch_location(run, batch)))
             continue
@@ -138,8 +169,8 @@ def verify_probe_dispatch(run, payloads):
         expected = [simulation_payload(c['settings'], c['expression']) for c in batch]
         if actual != expected:
             raise ValueError('probe reservation differs from exact frozen batch')
-        if rows:
-            select_probe_anchor(plan, rows, plan['measurement_period'], run_dir=run)
+        if rows or rejected:
+            select_probe_anchor(plan, rows, plan['measurement_period'], run_dir=run,technical_rejections=rejected)
         return True
     raise ValueError('probe has no further sealed simulation reservations')
 
@@ -161,6 +192,7 @@ def execute_probe_step(run, config):
         period = plan['measurement_period']
         candidates = plan['candidates']
         rows = []
+        rejected=[]
         for offset in range(0, len(candidates), CONSERVATIVE_BATCH_CEILING):
             batch = candidates[offset:offset + CONSERVATIVE_BATCH_CEILING]
             workdir = _safe(root, f'batch-{offset}')
@@ -168,6 +200,10 @@ def execute_probe_step(run, config):
                          candidates=[c['simulation_identity'] for c in batch])
             seal = _safe(workdir, 'execution.json')
             done = _safe(workdir, 'checked.json')
+            if _safe(workdir,'technical_rejection.json').is_file():
+                if _read(seal)!=claim:raise ValueError('probe rejected execution binding changed')
+                rejected.extend(_checked_rejection(run,workdir,claim,batch))
+                continue
             if done.exists():
                 if _read(seal) != claim:
                     raise ValueError('probe execution binding changed')
@@ -212,7 +248,7 @@ def execute_probe_step(run, config):
                 if _authority(run) != bundle:
                     raise ValueError('probe preparation changed during measurement')
                 # Validate exact full evidence before publishing terminal receipt.
-                result = select_probe_anchor(plan, rows + measured, period, run_dir=run)
+                result = select_probe_anchor(plan, rows + measured, period, run_dir=run,technical_rejections=rejected)
                 if {r['expression_hash'] for r in measured} != set(claim['candidates']):
                     raise ValueError('probe checked batch incomplete')
                 record = dict(claim=claim, location_sha256=_digest(location), rows=measured)
@@ -222,10 +258,23 @@ def execute_probe_step(run, config):
                     return result
                 return dict(status='checked_batch', measured_count=len(rows)+len(measured))
             except Exception as error:
+                from requests import HTTPError
+                response=getattr(error,'response',None)
+                if not resuming and isinstance(error,HTTPError) and response is not None and response.status_code==400:
+                    try:
+                        binding=_rejection_binding(run,claim,batch)
+                    except (OSError,ValueError,KeyError,TypeError):
+                        pass # no proven outcome; retain the unresolved fence
+                    else:
+                        _write(_safe(workdir,'technical_rejection.json'),binding)
+                        rejected.extend(claim['candidates'])
+                        result=select_probe_anchor(plan,rows,period,run_dir=run,technical_rejections=rejected)
+                        if result['status']!='awaiting_evidence':return result
+                        return dict(status='checked_batch',measured_count=len(rows),technical_rejected_count=len(rejected))
                 _write(_safe(workdir, 'resume_failure.json' if resuming else 'unresolved.json'),
                        {'error_type': type(error).__name__})
                 return {'status': 'unresolved' if resuming else 'awaiting_recovery'}
-        return select_probe_anchor(plan, rows, period, run_dir=run)
+        return select_probe_anchor(plan, rows, period, run_dir=run,technical_rejections=rejected)
 
 
 def read_measured_probe(run):
@@ -237,7 +286,7 @@ def read_measured_probe(run):
     run=Path(run).absolute()
     bundle=_authority(run,readonly=True)
     plan=bundle['plan']
-    rows=[]; evidence=[]
+    rows=[]; evidence=[]; rejected=[]
     root=_safe(run,'probe_runtime')
     for offset in range(0,len(plan['candidates']),CONSERVATIVE_BATCH_CEILING):
         batch=plan['candidates'][offset:offset+CONSERVATIVE_BATCH_CEILING]
@@ -246,13 +295,33 @@ def read_measured_probe(run):
                    candidates=[c['simulation_identity'] for c in batch])
         if _read(_safe(workdir,'execution.json'))!=claim:
             raise ValueError('probe execution binding changed')
+        if _safe(workdir,'technical_rejection.json').is_file():
+            rejected.extend(_checked_rejection(run,workdir,claim,batch))
+            evidence.append(dict(offset=offset,technical_rejection_sha256=_digest(_read(
+                _safe(workdir,'technical_rejection.json')))))
+            continue
         location=_batch_location(run,batch)
         measured=_checked(workdir,claim,location)
         if {r['expression_hash'] for r in measured}!=set(claim['candidates']):
             raise ValueError('probe checked batch incomplete')
         rows.extend(measured)
         evidence.append(dict(offset=offset,results_sha256=_read(_safe(workdir,'checked.json'))['results_sha256']))
-    result=select_probe_anchor(plan,rows,plan['measurement_period'],run_dir=run)
+    result=select_probe_anchor(plan,rows,plan['measurement_period'],run_dir=run,technical_rejections=rejected)
     if result['status'] not in ('anchor_selected','no_promising_signal'):
         raise ValueError('probe evidence incomplete')
-    return dict(preparation_sha256=bundle['receipt_sha256'],evidence=evidence,rows=rows,result=result)
+    proof=dict(preparation_sha256=bundle['receipt_sha256'],evidence=evidence,rows=rows,result=result)
+    if rejected:proof['technical_rejections']=rejected
+    return proof
+
+
+def verified_probe_observations(run):
+    """Descriptive memory facts with exact compiler bindings, never fake pairs."""
+    from copy import deepcopy
+    run=Path(run).absolute()
+    proof=read_measured_probe(run)
+    bundle=_authority(run,readonly=True)
+    if bundle['receipt_sha256']!=proof['preparation_sha256']:
+        raise ValueError('probe resource memory preparation changed')
+    by_identity={c['simulation_identity']:c for c in bundle['plan']['candidates']}
+    return [dict(deepcopy(row),bindings=deepcopy(by_identity[row['expression_hash']]
+                     ['compiler_receipt']['binding']['bindings'])) for row in proof['rows']]

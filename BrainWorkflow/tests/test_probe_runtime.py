@@ -304,3 +304,44 @@ class ProbeRuntimeTests(unittest.TestCase):
             (sub/'simulation_events.jsonl').write_text(json.dumps(dict(event='SUBMIT_INTENT',**variant))+'\n')
             self.assertTrue(verify_probe_repair_dispatch(self.run,payload))
             with self.assertRaises(ValueError):verify_probe_repair_dispatch(self.run,simulation_payload(settings,'close'))
+
+    def test_probe_resource_memory_uses_exact_compiled_binding_and_verified_rows(self):
+        from wqb.probe_runtime import verified_probe_observations
+        proof=dict(preparation_sha256=self.bundle['receipt_sha256'],rows=self.rows,
+                   result=dict(status='anchor_selected'))
+        with (patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.read_measured_probe',return_value=proof)):
+            rows=verified_probe_observations(self.run)
+            self.assertEqual(len(rows),len(self.rows))
+            for row,candidate in zip(rows,self.plan['candidates']):
+                self.assertEqual(row['bindings'],candidate['compiler_receipt']['binding']['bindings'])
+                self.assertEqual(row['expression_hash'],candidate['simulation_identity'])
+            self.assertFalse(any('bindings' in row for row in self.rows))
+
+    def test_confirmed_http400_is_technical_rejection_not_unknown_or_weak_measurement(self):
+        from wqb.probe_runtime import execute_probe_step,read_measured_probe
+        from requests import HTTPError,Response
+        response=Response();response.status_code=400
+        group={'group_id':'g','lanes':[{'run_id':self.run.name}]}
+        ledger={c['simulation_identity']:dict(group_id='g',run_id=self.run.name,
+                   submission_status='rejected_batch_400',status_code=400,progress_url=None)
+                for c in self.plan['candidates']}
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed'),
+              patch('wqb.probe_runtime._allowance',return_value=10),
+              patch('wqb.scout_rounds._ledger',return_value=ledger),
+              patch('wqb.research_group.group_for_run',return_value=group),
+              patch('wqb.cli.build_client',return_value=self.client),
+              patch('wqb.simulator.submit_multisimulation',side_effect=HTTPError('fictional 400',response=response)) as post):
+            result=execute_probe_step(self.run,{})
+            self.assertEqual(result['status'],'no_promising_signal')
+            self.assertEqual(result['technical_rejected_count'],len(self.plan['candidates']))
+            self.assertEqual(result['measured_count'],0)
+            proof=read_measured_probe(self.run)
+            self.assertEqual(proof['rows'],[])
+            self.assertEqual(proof['result'],result)
+            self.assertEqual(execute_probe_step(self.run,{}),result)
+            self.assertEqual(post.call_count,1)
+            ledger[self.plan['candidates'][0]['simulation_identity']]['submission_status']='unknown'
+            with self.assertRaises(ValueError):read_measured_probe(self.run)

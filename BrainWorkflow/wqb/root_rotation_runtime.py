@@ -100,8 +100,16 @@ def make_rotation_receipt(root, task_id, *, now=None):
     # must still stop the whole campaign, rather than hide it behind a new root.
     path=_safe(root/'research_groups/simulation_reservations.json')
     reservations=_read(path) if path.exists() else {}
-    if any(row.get('group_id')==group['group_id'] and row.get('submission_status') not in ('sent','not_sent','rejected_429')
-           for row in reservations.values()):
+    proven_rejections=set()
+    if config.get('deterministic_probe') is True:
+        from wqb.probe_runtime import read_measured_probe
+        for lane in lanes:
+            try:proven_rejections.update(read_measured_probe(lane).get('technical_rejections',[]))
+            except (OSError,ValueError,KeyError,TypeError,RuntimeError):return None
+    if any(row.get('group_id')==group['group_id']
+           and row.get('submission_status') not in ('sent','not_sent','rejected_429')
+           and not (key in proven_rejections and row.get('submission_status')=='rejected_batch_400')
+           for key,row in reservations.items()):
         return None
     evidence=[_completed_root(lane) for lane in lanes]
     if not all(evidence):

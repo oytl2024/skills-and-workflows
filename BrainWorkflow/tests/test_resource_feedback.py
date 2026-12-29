@@ -528,3 +528,79 @@ class ResourceFeedbackTests(unittest.TestCase):
                 _,profile=workspace_scout_feedback(root,SCOPE,PERIOD,SETTINGS)
             self.assertEqual(profile['pairs'],0)
             self.assertEqual(next_page_offset(profile,'fields'),48)
+
+
+class DescriptiveProbeFeedbackTests(unittest.TestCase):
+    def test_scoped_descriptive_probes_rank_resources_without_faking_comparisons(self):
+        from wqb.resource_feedback import summarize,resource_order,valid_feedback,preferred_quality_field
+        a=arm('rank(a)', [('quality','a')],1.1,.65)
+        b=arm('ts_delta(a,5)', [('quality','a')],1.2,.8)
+        c=arm('rank(c)', [('weak','c')],-.5,-.2)
+        invalid=arm('rank(x)', [('other','x')],2.,1.)
+        invalid['measurement_period']={'start':'2015-01-01','end':'2024-01-01'}
+        f=summarize([],SCOPE,SETTINGS,PERIOD,0,probes=[a,b,c,a,invalid])
+        self.assertTrue(valid_feedback(f))
+        self.assertEqual(f['pairs'],0)
+        self.assertEqual(f['fields'],[])
+        self.assertEqual(f['probe_observations'],3)
+        stats={row[0]:row[1:] for row in f['probe_stats']['fields']}
+        self.assertEqual(stats['quality/a'],[2,0,145])
+        self.assertNotIn('other/x',stats)
+        order=resource_order(['weak','quality','new'],f,'datasets')
+        self.assertEqual(order[:2],['quality','new'])
+        self.assertEqual(set(order),{'quality','new','weak'})
+        self.assertEqual(preferred_quality_field(f,[]),('quality','a'))
+
+    def test_reused_probe_parent_does_not_double_count_as_resource_quality(self):
+        from wqb.resource_feedback import summarize,valid_feedback
+        a=arm('rank(a)', [('quality','a')],.9,.5)
+        b=arm('ts_delta(a,5)', [('quality','a')],1.1,.7)
+        f=summarize([pair(a,b)],SCOPE,SETTINGS,PERIOD,0,probes=[a])
+        self.assertTrue(valid_feedback(f))
+        self.assertEqual(f['pairs'],1)
+        self.assertEqual(f['probe_observations'],1)
+        self.assertEqual(f['probe_stats']['fields'],[])
+
+    def test_workspace_feedback_includes_verified_descriptive_observations(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        from wqb.historical_exploration import workspace_scout_feedback
+        a=arm('rank(a)', [('quality','a')],1.1,.65)
+        b=arm('ts_delta(a, 5)', [('quality','a')],1.2,.8)
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with patch('wqb.historical_exploration._recent_probe_observations',return_value=[a,b]) as reader:
+                _,f=workspace_scout_feedback(root,SCOPE,PERIOD,SETTINGS)
+                self.assertEqual(f['probe_observations'],2)
+                self.assertEqual(f['pairs'],0)
+                reader.assert_called_once()
+
+    def test_probe_exposure_counts_are_distinct_and_scope_bound_not_quality(self):
+        from wqb.resource_feedback import probe_exposure_counts
+        a=arm('rank(a)', [('d','a')],-1.1,-.65)
+        b=arm('ts_delta(a,5)', [('d','a')],1.2,.8)
+        c=arm('rank(b)', [('d','b')],.3,.2)
+        c['scope']=dict(SCOPE,region='EUR')
+        self.assertEqual(probe_exposure_counts([a,a,b,c],SCOPE,SETTINGS,PERIOD),{'d/a':2})
+
+    def test_probe_first_economic_round_advances_measured_catalog_rotation(self):
+        import hashlib,json
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        from wqb.resource_feedback import previous_catalog_pages,allocation_snapshot,summarize
+        with TemporaryDirectory() as tmp:
+            run=Path(tmp); lane=run/'lane-fixture';directory=lane/'scout_rounds'/'round-1'/'stages/ai/ai_checkpoint_runs/checkpoint/attempt'
+            directory.mkdir(parents=True)
+            page=dict(offset=0,limit=24,returned=24,count=100,next_offset=24)
+            data=dict(scope=SCOPE,fields=[['d','signal','MATRIX','description']],signatures=['rank(x)'],
+                      resource_allocation=dict(pages={'fields':page}))
+            profile=summarize([],SCOPE,SETTINGS,PERIOD,1)
+            source=directory/'input.json';source.write_text(json.dumps(dict(checkpoint_type='retrieval_research_plan')))
+            (directory/'planning_token_usage.json').write_text(json.dumps(dict(checkpoint_type='retrieval_research_plan',
+                input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                resource_allocation=allocation_snapshot(data,profile),attempts=[dict(status='measured')])))
+            (lane/'run_manifest.json').write_text(json.dumps(dict(start_snapshot=dict(probe_preparation_sha256='fixture'))))
+            with patch('wqb.console_start.read_start_request',return_value=dict(preplanned_config=dict(deterministic_probe=True))):
+                self.assertEqual(previous_catalog_pages(run,SCOPE,review_directory=lane/'scout_rounds'/'round-2'),{'fields':page})

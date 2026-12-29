@@ -618,7 +618,9 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
                 exact_settings=review_owner.get('settings') if incremental else build_settings({**config,**scope})
             except (KeyError,TypeError,ValueError):
                 exact_settings=None
-            recent,feedback=workspace_scout_feedback(workspace,scope,config['measurement_period'],exact_settings)
+            current_probe_run=directory.parent.parent if incremental and config.get('deterministic_probe') is True else None
+            recent,feedback=workspace_scout_feedback(workspace,scope,config['measurement_period'],exact_settings,
+                                                     current_probe_run=current_probe_run)
             if feedback is not None:
                 # Deterministic rotation also advances across feedback rounds,
                 # independent of economic performance and with no added lookup.

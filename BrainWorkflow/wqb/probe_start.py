@@ -183,6 +183,11 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
         reservations=canonical/'research_groups'/'simulation_reservations.json'
         if reservations.exists():
             exclusions.update(_read(reservations))
+        from wqb.historical_exploration import _recent_probe_observations
+        from wqb.research_tasks import list_tasks
+        from wqb.resource_feedback import probe_exposure_counts
+        exposure=probe_exposure_counts(_recent_probe_observations(canonical,list_tasks(canonical),scope),
+                                       scope,build_settings(config),period)
         # Rotate between independent ordinary tasks and lanes deterministically.
         cursor=int(_digest(owner)[:8],16)
         bundles=[]
@@ -195,7 +200,7 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                 client=WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory)
                 reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=24)
                 bundle=collect_probe_preparation(reader,scope,build_settings(config),period=period,
-                    limit=allowance,cursor=cursor+index,excluded=exclusions)
+                    limit=allowance,cursor=cursor+index,excluded=exclusions,exposure=exposure)
                 check_cancelled()
                 _write(receipt,bundle)
             bundles.append(bundle)
@@ -272,7 +277,7 @@ def project_probe_rows(run,manifest):
     from types import SimpleNamespace
     from wqb.console_start import read_start_request
     from wqb.research_group import group_for_run
-    from wqb.probe_runtime import _batch_location,_checked
+    from wqb.probe_runtime import _batch_location,_checked,_checked_rejection
     from wqb.probe_plan import select_probe_anchor
     from wqb.simulation_request_policy import CONSERVATIVE_BATCH_CEILING
     from wqb.scout_rounds import _history
@@ -282,7 +287,7 @@ def project_probe_rows(run,manifest):
     paths=SimpleNamespace(run_root=run.parent,knowledge_root=Path(manifest['knowledge_root']))
     bundle=verify_prepared_probe_lane(paths,run,manifest,group,config)
     plan=bundle['plan']
-    rows=[];checked=[]
+    rows=[];checked=[];rejected=[]
     for offset in range(0,len(plan['candidates']),CONSERVATIVE_BATCH_CEILING):
         batch=plan['candidates'][offset:offset+CONSERVATIVE_BATCH_CEILING]
         workdir=_safe(run,f'probe_runtime/batch-{offset}')
@@ -294,7 +299,10 @@ def project_probe_rows(run,manifest):
         if seal.exists():
             if _read(seal)!=claim:raise ValueError('probe Console execution seal changed')
             status='UNRESOLVED' if _safe(workdir,'unresolved.json').exists() else 'RUNNING'
-            if _safe(workdir,'checked.json').exists():
+            if _safe(workdir,'technical_rejection.json').exists():
+                rejected.extend(_checked_rejection(run,workdir,claim,batch))
+                status='TECHNICAL_REJECTED'
+            elif _safe(workdir,'checked.json').exists():
                 items=_checked(workdir,claim,_batch_location(run,batch))
                 if {r['expression_hash'] for r in items}!=set(claim['candidates']):
                     raise ValueError('probe Console checked batch incomplete')
@@ -306,7 +314,7 @@ def project_probe_rows(run,manifest):
             if c['simulation_identity'] in measured:
                 base.update(measured[c['simulation_identity']],state='CHECKED')
             rows.append(base)
-    select_probe_anchor(plan,checked,plan['measurement_period'],run_dir=run)
+    select_probe_anchor(plan,checked,plan['measurement_period'],run_dir=run,technical_rejections=rejected)
     # Display only verified measured economic children. Pending model/POST
     # evidence is represented by ordinary driver status, not a guessed node.
     index=1

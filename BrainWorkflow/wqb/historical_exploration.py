@@ -328,7 +328,45 @@ def _recent_catalog_exposures(root,tasks,scope):
     return pages or None
 
 
-def workspace_scout_feedback(root: Path,scope: dict,measurement_period: dict,settings: dict | None):
+def _recent_probe_observations(root,tasks,scope,current_probe_run=None):
+    """Verified descriptive evidence, separate from measured economic pairs.
+
+    Prefer the current measured parent search and then bounded same-scope
+    terminal task receipts. The validator later checks exact settings/period;
+    no external source, model call, or simulation occurs here.
+    """
+    from itertools import islice
+    from wqb.research_tasks import TERMINAL
+    from wqb.research_group import read_group
+    from wqb.resource_feedback import MAX_PROBES
+    runs=[]
+    if current_probe_run is not None:
+        try:
+            run=_safe(Path(current_probe_run))
+            if canonical_runs_root(run.parent)==root:
+                runs.append(run)
+        except (OSError,ValueError,TypeError,KeyError):pass
+    for task in islice((t for t in _scope_task_rows(tasks,scope) if t.get('status') in TERMINAL),MAX_RESOURCE_TASKS):
+        try:
+            run_root=_safe(Path(task['runs_root']))
+            if run_root.name!='runs' or run_root.parent.parent!=root/'research_tasks':continue
+            group=read_group(_safe(Path(task['group_dir'])))
+            if Path(group['group_dir']).parent.parent!=run_root:continue
+            runs.extend(_safe(run_root/lane['run_id']) for lane in group['lanes'])
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError):continue
+    observations=[]
+    for run in dict.fromkeys(runs):
+        if len(observations)>=MAX_PROBES:break
+        try:
+            if not _safe(run/'runtime/probe_preparation.json').is_file():continue
+            from wqb.probe_runtime import verified_probe_observations
+            observations.extend(islice(verified_probe_observations(run),MAX_PROBES-len(observations)))
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError,RecursionError):
+            continue
+    return observations
+
+
+def workspace_scout_feedback(root: Path,scope: dict,measurement_period: dict,settings: dict | None,*,current_probe_run=None):
     """One bounded local scan for recent contrasts and card-allocation history."""
     from wqb.research_tasks import list_tasks
     from wqb.resource_feedback import summarize,MAX_PAIRS
@@ -371,7 +409,9 @@ def workspace_scout_feedback(root: Path,scope: dict,measurement_period: dict,set
                 profile=candidate
             if len(profile['pairs'])>=MAX_RECENT_PAIRS:break
         if settings is None and len(profile['pairs'])>=MAX_RECENT_PAIRS:break
-    priority=summarize(comparisons,scope,settings,measurement_period,min(len(tasks),1_000_000),pages=pages) if settings is not None else None
+    probes=_recent_probe_observations(root,tasks,scope,current_probe_run) if settings is not None else []
+    priority=summarize(comparisons,scope,settings,measurement_period,min(len(tasks),1_000_000),pages=pages,
+                       probes=probes) if settings is not None else None
     return profile if valid_recent_scout_outcomes(profile) else None,priority
 
 

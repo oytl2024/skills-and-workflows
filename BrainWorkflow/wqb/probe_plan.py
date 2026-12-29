@@ -122,7 +122,7 @@ def verify_probe_plan(plan,rows,operator_rows,resources,scope,settings,**kwargs)
     return expected
 
 
-def select_probe_anchor(plan,rows,period,*,run_dir=None):
+def select_probe_anchor(plan,rows,period,*,run_dir=None,technical_rejections=()):
     """Select one descriptive measured anchor after the owner verifies receipts.
 
     The caller must independently authenticate its WQ submission/terminal
@@ -148,9 +148,15 @@ def select_probe_anchor(plan,rows,period,*,run_dir=None):
                 or row.get('test_period')!=period):
             raise ValueError('probe measurement differs from its exact frozen candidate')
         seen[identity]=row;alphas.add(row['alpha_id'])
+    rejected=set(technical_rejections)
+    if (len(rejected)!=len(technical_rejections) or not rejected<=expected.keys()
+            or rejected & seen.keys()):
+        raise ValueError('technical probe rejection identity conflicts with measurements')
     result=dict(plan_sha256=plan['plan_sha256'],hypothesis_status='not_proposed',
                 measured_count=len(seen),expected_count=len(expected))
-    if len(seen)!=len(expected):
+    if rejected:
+        result['technical_rejected_count']=len(rejected)
+    if len(seen)+len(rejected)!=len(expected):
         return dict(result,status='awaiting_evidence')
     promising=[]
     for key,row in seen.items():

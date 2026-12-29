@@ -385,7 +385,10 @@ class ProbeStartTests(unittest.TestCase):
             answer=dict(summary='Fictional measurement-change hypothesis.',designs=[dict(
                 hypothesis='The change of the observed signal reflects repricing rather than the absolute level.',
                 baseline=base,treatment=call('ts_delta',base,literal(5)),repair_recipe={})])
-            wire=scout_wire_answer(read_design_task(directory)['brief']['output_schema'],answer,incremental=True)
+            brief=read_design_task(directory)['brief']
+            self.assertEqual(brief['resource_feedback']['probe_observations'],len(candidates))
+            self.assertEqual(brief['resource_feedback']['pairs'],0)
+            wire=scout_wire_answer(brief['output_schema'],answer,incremental=True)
             Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
                 usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')

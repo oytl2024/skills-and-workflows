@@ -732,9 +732,12 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         data['resource_allocation']=dict(
             comparable_pairs=resource_feedback['pairs'],pages=catalog_pages,
             policy='Measured positive pair and absolute quality associations + low-observation rotation; not a whitelist or causal effect. Query beyond sample if needed.')
+        if resource_feedback.get('probe_observations'):
+            data['resource_allocation']['descriptive_probe_observations']=resource_feedback['probe_observations']
         if quality_field and list(quality_field) in fields:
-            row=next(r for r in resource_feedback['fields'] if r[0]=='/'.join(quality_field))
-            data['resource_allocation']['measured_quality_card']=[*quality_field,row[1],row[5]]
+            from wqb.resource_feedback import combined_counts
+            counts=combined_counts(resource_feedback,'fields')['/'.join(quality_field)]
+            data['resource_allocation']['measured_quality_card']=[*quality_field,counts[0],counts[4]]
             data['resource_allocation']['quality_card_note']='[dataset,field,distinct measured arms,sum positive quality points (0-100 per arm)]; association only, not a qualification.'
             if len(encode().encode('utf-8'))>MAX_BRIEF_BYTES:
                 del data['resource_allocation']['measured_quality_card'], data['resource_allocation']['quality_card_note']

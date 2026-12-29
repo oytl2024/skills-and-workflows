@@ -8,6 +8,7 @@ import re
 KINDS = ('datasets', 'fields', 'operators')
 MAX_ROWS = 64
 MAX_PAIRS = 128
+MAX_PROBES = 128
 MAX_BYTES = 28_000
 ID = re.compile(r'[A-Za-z0-9_.-]{1,120}\Z')
 NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,239}\Z')
@@ -24,7 +25,8 @@ def _key_ok(kind, key):
 
 
 def valid_feedback(value):
-    if (type(value) is not dict or set(value)!= {'cursor','pairs','interpretation','pages',*KINDS}
+    required={'cursor','pairs','interpretation','pages',*KINDS}
+    if (type(value) is not dict or set(value) not in (required,required|{'probe_observations','probe_stats'})
             or value['interpretation'] != INTERPRETATION
             or type(value['cursor']) is not int or not 0<=value['cursor']<=1_000_000
             or type(value['pairs']) is not int or not 0<=value['pairs']<=MAX_PAIRS):
@@ -44,6 +46,21 @@ def valid_feedback(value):
                     or row[4]>row[1]):
                 return False
             seen.add(row[0])
+    if 'probe_stats' in value:
+        total=value['probe_observations']
+        stats=value['probe_stats']
+        if (type(total) is not int or not 1<=total<=MAX_PROBES
+                or not isinstance(stats,dict) or set(stats)!=set(KINDS)):
+            return False
+        for kind,rows in stats.items():
+            if not isinstance(rows,list) or len(rows)>MAX_ROWS:return False
+            seen=set()
+            for row in rows:
+                if (not isinstance(row,list) or len(row)!=4 or not _key_ok(kind,row[0]) or row[0] in seen
+                        or any(type(n) is not int for n in row[1:])
+                        or not 1<=row[1]<=total or not 0<=row[2]<=row[1] or not 0<=row[3]<=100*row[1]):
+                    return False
+                seen.add(row[0])
     return len(json.dumps(value,ensure_ascii=False,separators=(',',':')).encode())<=MAX_BYTES
 
 
@@ -94,7 +111,7 @@ def _valid_arm(row,scope,settings,period):
                     for k in ('sharpe','fitness')))
 
 
-def summarize(comparisons, scope, settings, period, cursor, *, pages=None):
+def summarize(comparisons, scope, settings, period, cursor, *, pages=None, probes=()):
     """Do not count incomplete/technical outcomes or repeated measured children."""
     stats={kind:defaultdict(lambda:[0,0,0,0,0]) for kind in KINDS}
     seen=set()
@@ -144,11 +161,47 @@ def summarize(comparisons, scope, settings, period, cursor, *, pages=None):
     for kind in KINDS:
         result[kind]=[[key,*counts] for key,counts in sorted(stats[kind].items(),
             key=lambda x:(-x[1][3],-x[1][4]/x[1][0],-x[1][2],-x[1][0],x[0]))[:MAX_ROWS]]
+    # Descriptive measurements are not paired economic experiments. Keep
+    # their frequency and absolute-quality association explicitly separate;
+    # measurements already represented as a pair arm are not scored twice.
+    probe_stats={kind:defaultdict(lambda:[0,0,0]) for kind in KINDS}
+    probe_identities=set()
+    for row in probes:
+        if len(probe_identities)>=MAX_PROBES:break
+        try:
+            if not _valid_arm(row,scope,settings,period):continue
+            identity=row['expression_hash']
+            if identity in probe_identities:continue
+            resources=_resources(row)
+            probe_identities.add(identity)
+            for kind in KINDS:
+                for key in resources[kind]:
+                    if (identity,kind,key) in seen:continue
+                    values=probe_stats[kind][key]
+                    values[0]+=1
+                    values[1]+=int(row.get('hard_pass') is True and row.get('failed')==[] and row.get('pending')==[])
+                    values[2]+=round(100*max(0,min(1,row['metrics']['sharpe'],row['metrics']['fitness'])))
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError,SyntaxError):
+            continue
+    if probe_identities:
+        result['probe_observations']=len(probe_identities)
+        result['probe_stats']={kind:[[key,*counts] for key,counts in sorted(table.items(),
+            key=lambda x:(-x[1][1],-x[1][2]/x[1][0],-x[1][0],x[0]))[:MAX_ROWS]]
+            for kind,table in probe_stats.items()}
     # Bounded historical hints are optional if unusual identifiers exhaust bytes.
-    while not valid_feedback(result) and any(result[kind] for kind in KINDS):
-        kind=max(KINDS,key=lambda k:len(json.dumps(result[k])))
-        result[kind].pop()
+    tables=[result[kind] for kind in KINDS]+list(result.get('probe_stats',{}).values())
+    while not valid_feedback(result) and any(tables):
+        max(tables,key=lambda rows:len(json.dumps(rows))).pop()
     return result if valid_feedback(result) else None
+
+
+def combined_counts(feedback,kind):
+    """Unique observed arms, novel/accepted pairs, passes, quality points."""
+    combined={row[0]:row[1:] for row in feedback[kind]}
+    for key,n,passes,points in feedback.get('probe_stats',{}).get(kind,[]):
+        count=combined.setdefault(key,[0,0,0,0,0])
+        count[0]+=n;count[3]+=passes;count[4]+=points
+    return combined
 
 
 def resource_order(keys, feedback, kind):
@@ -160,7 +213,7 @@ def resource_order(keys, feedback, kind):
     keys=list(dict.fromkeys(keys))
     if not valid_feedback(feedback) or kind not in KINDS or not keys:
         return keys
-    stats={row[0]:row[1:] for row in feedback[kind]}
+    stats=combined_counts(feedback,kind)
     ordered=sorted(keys)
     offset=feedback['cursor']%len(ordered)
     tie={key:i for i,key in enumerate(ordered[offset:]+ordered[:offset])}
@@ -190,8 +243,8 @@ def preferred_quality_field(feedback, offered):
     if not valid_feedback(feedback) or feedback['cursor']%2:
         return None
     offered=set(offered)
-    choices=[row[0] for row in feedback['fields'] if row[1]>=2 and row[5]>0
-             and tuple(row[0].split('/')) not in offered]
+    choices=[key for key,counts in combined_counts(feedback,'fields').items()
+             if counts[0]>=2 and counts[4]>0 and tuple(key.split('/')) not in offered]
     order=resource_order(choices,feedback,'fields')
     return tuple(order[0].split('/')) if order else None
 
@@ -327,19 +380,32 @@ def previous_catalog_pages(run_root,scope,*,review_directory=None):
     if len(initial)>16:
         return None
     pattern='stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json'
+    from wqb.console_start import read_start_request
+    probe=read_start_request(run_root).get('preplanned_config',{}).get('deterministic_probe') is True
+    def first_round(lane):
+        manifest=_safe(lane/'run_manifest.json')
+        if probe and manifest.is_file() and 'probe_preparation_sha256' in json.loads(
+                manifest.read_text(encoding='utf-8')).get('start_snapshot',{}):
+            return 1
+        return 2
     if review_directory is not None:
         review=_safe(review_directory)
-        match=re.fullmatch(r'round-([2-9]|1[0-6])',review.name)
+        match=re.fullmatch(r'round-([1-9]|1[0-6])',review.name)
         if (not match or review.parent.name!='scout_rounds'
                 or review.parent.parent.parent!=run_root
-                or not review.parent.parent.name.startswith('lane-')):
+                or not review.parent.parent.name.startswith('lane-')
+                or int(match.group(1))<first_round(review.parent.parent)):
             return None
         paths=[]
-        for number in range(2,int(match.group(1))):
+        for number in range(first_round(review.parent.parent),int(match.group(1))):
             paths.extend(_safe(review.parent/f'round-{number}').glob(pattern))
     else:
-        paths=[path for path in run_root.glob('lane-*/scout_rounds/round-*/'+pattern)
-               if re.fullmatch(r'round-([2-9]|1[0-6])',path.relative_to(run_root).parts[2])]
+        paths=[]
+        for path in run_root.glob('lane-*/scout_rounds/round-*/'+pattern):
+            parts=path.relative_to(run_root).parts
+            match=re.fullmatch(r'round-([1-9]|1[0-6])',parts[2])
+            if match and int(match.group(1))>=first_round(run_root/parts[0]):
+                paths.append(path)
     if len(paths)>256:
         return None
     pages={}
@@ -362,3 +428,19 @@ def previous_catalog_pages(run_root,scope,*,review_directory=None):
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):
             continue
     return pages or None
+
+
+def probe_exposure_counts(rows,scope,settings,period):
+    """Distinct measured descriptive fields, independent of performance sign."""
+    counts=defaultdict(int)
+    seen=set()
+    for row in rows:
+        if len(seen)>=MAX_PROBES:break
+        try:
+            if not _valid_arm(row,scope,settings,period) or row['expression_hash'] in seen:continue
+            resources=_resources(row)
+            seen.add(row['expression_hash'])
+            for field in resources['fields']:counts[field]+=1
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError,SyntaxError):
+            continue
+    return dict(sorted(counts.items()))
