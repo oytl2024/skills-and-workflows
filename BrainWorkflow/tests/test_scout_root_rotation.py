@@ -9,8 +9,18 @@ def history():
                     benchmark_label='weak_discard',failed=['LOW_SHARPE','LOW_FITNESS'],pending=[],
                     metrics=dict(sharpe=.2,fitness=.1,returns=.01,turnover=.2))
     rows=[row(i) for i in range(5)]
-    forks=[dict(round=1,baseline_identity=rows[0]['expression_hash'],treatment_identity=rows[1]['expression_hash'],outcome='rejected'),
-           dict(round=2,baseline_identity=rows[0]['expression_hash'],treatment_identity=rows[3]['expression_hash'],outcome='rejected')]
+    from tests.test_expression_tools import field,call,literal
+    from wqb.scout_rounds import _hypothesis_fork
+    def fork(i, child_index, treatment, rationale):
+        node=dict(expected=dict(baseline=dict(simulation_identity=rows[0]['expression_hash']),
+                                treatment=dict(simulation_identity=rows[child_index]['expression_hash'])),
+                  pair_receipt=dict(experiment=dict(arms=[
+                      dict(arm_id='baseline',feature=field('a'),rationale=rationale),
+                      dict(arm_id='treatment',feature=treatment,rationale=rationale)])))
+        return _hypothesis_fork(node,dict(outcome='rejected'),i)
+    gate=lambda threshold:call('if_else',dict(kind='binary',operator='>',left=call('rank',field('b')),right=literal(threshold)),field('a'),literal(0))
+    forks=[fork(1,1,gate(.75),'A positive signal only in high B state.'),
+           fork(2,3,call('ts_corr',field('a'),field('b'),literal(20)),'Covariation of A with B is informative.')]
     return dict(parent=dict(row=rows[0]),rows=rows),forks
 
 
@@ -28,6 +38,25 @@ class RootExhaustionTests(unittest.TestCase):
         # the actual measurements using the already-frozen benchmark policy.
         source['rows'][4].pop('benchmark_label')
         self.assertIsNotNone(root_exhaustion(source,forks))
+
+    def test_distinct_simulations_are_not_distinct_economic_contrasts(self):
+        from tests.test_expression_tools import field,call,literal
+        from wqb.scout_rounds import _hypothesis_fork, _bounded_hypothesis
+        from wqb.scout_root_rotation import root_exhaustion
+        h,f=history()
+        def gate(threshold,rationale):
+            node=dict(expected=dict(baseline=dict(simulation_identity=h['rows'][0]['expression_hash']),
+                                treatment=dict(simulation_identity=h['rows'][3]['expression_hash'])),
+                  pair_receipt=dict(experiment=dict(arms=[
+                      dict(arm_id='baseline',feature=field('a'),rationale=rationale),
+                      dict(arm_id='treatment',feature=call('if_else',dict(kind='binary',operator='>',left=call('rank',field('b')),right=literal(threshold)),field('a'),literal(0)),rationale=rationale)])))
+            return _hypothesis_fork(node,dict(outcome='rejected'),2)
+        self.assertIsNone(root_exhaustion(h,[f[0],gate(.85,'Alternate wording for the same high B test.')]))
+        self.assertIsNone(root_exhaustion(h,[f[0],dict(f[1],hypothesis=f[0]['hypothesis'])]))
+        ambiguous=dict(f[1],hypothesis_status='not_available')
+        self.assertIsNone(root_exhaustion(h,[f[0],ambiguous]))
+        self.assertNotIn('contrast_structure_sha256',_bounded_hypothesis(f[0]))
+        self.assertIsNotNone(root_exhaustion(h,f))
 
     def test_never_discard_accepted_or_positive_signal_or_unknown_evidence(self):
         from wqb.scout_root_rotation import root_exhaustion

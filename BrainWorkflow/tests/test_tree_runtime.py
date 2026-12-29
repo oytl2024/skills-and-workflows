@@ -518,6 +518,10 @@ class TreeRuntimeTests(unittest.TestCase):
                 metrics={**alpha_detail['is'],EVIDENCE_KEY:fetch_window_evidence(client,alpha_id,alpha_detail)})
             return result
         from tests.test_codex_research_context import fixture_cli_inventory
+        # Import the real SDK-bound inventory before mocking WQBClient. A
+        # first import inside the patched context otherwise contaminates later
+        # tests' module-level isinstance checks.
+        from wqb import account_identity_inventory
         from functools import partial
         scope_probe=partial(codex_ai_worker.scoped_research_mcp,runner=fixture_cli_inventory)
         original_deadline=time.monotonic()+600

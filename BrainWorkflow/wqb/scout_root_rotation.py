@@ -20,7 +20,7 @@ def root_exhaustion(history, forks, *, run_dir=None):
         if (parent not in identities or len(identities)!=len(rows)
                 or len(rows)<len(forks)+1 or forks[0]['baseline_identity']!=parent):
             return None
-        children=set()
+        children=set(); contrasts=[]
         for index,fork in enumerate(forks,1):
             child=fork['treatment_identity']
             if (fork['round']!=index or fork['outcome']!='rejected'
@@ -28,6 +28,22 @@ def root_exhaustion(history, forks, *, run_dir=None):
                     or child not in identities or child in children):
                 return None
             children.add(child)
+            structure=fork.get('contrast_structure_sha256')
+            hypothesis=fork.get('hypothesis')
+            if (fork.get('hypothesis_status')=='proposed_unverified'
+                    and isinstance(structure,str) and len(structure)==64
+                    and all(c in '0123456789abcdef' for c in structure)
+                    and isinstance(hypothesis,str) and hypothesis.strip()):
+                contrasts.append((index,structure,' '.join(hypothesis.casefold().split())))
+        # A different simulation hash is insufficient: a threshold/window
+        # change alone preserves the measurement fingerprint, and identical
+        # declared predictions are not distinct even if implemented differently.
+        # These are conservative structural/proposed contrasts, not proof of
+        # economic independence, which no syntactic check can establish.
+        distinct=next(((a,b) for i,a in enumerate(contrasts) for b in contrasts[i+1:]
+                       if a[1]!=b[1] and a[2]!=b[2]),None)
+        if distinct is None:
+            return None
         for row in rows:
             metrics=row['metrics']
             failed=_check_names(row['failed'],'FAIL')
@@ -41,7 +57,9 @@ def root_exhaustion(history, forks, *, run_dir=None):
                     or benchmark_alpha_record(row,run_dir=run_dir).label!='weak_discard'):
                 return None
         return dict(reason='all_measured_arms_weak_after_two_rejected_forks',
-                    parent_identity=parent,measured_count=len(rows),forks_completed=len(forks))
+                    parent_identity=parent,measured_count=len(rows),forks_completed=len(forks),
+                    distinct_contrast_rounds=[v[0] for v in distinct],
+                    contrast_structure_sha256=[v[1] for v in distinct])
     except (OSError,TypeError,KeyError,AttributeError,ValueError):
         return None
 

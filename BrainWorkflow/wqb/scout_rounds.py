@@ -250,12 +250,22 @@ def _hypothesis_fork(node, comparison, number):
         outcome=comparison['outcome'], hypothesis_status='not_available')
     if isinstance(rationale, str) and rationale.strip() and rationale == arms['treatment'].get('rationale'):
         item.update(hypothesis_status='proposed_unverified', hypothesis=rationale)
+        try:
+            from wqb.scout_hypothesis import _semantic_shape, require_economic_extension
+            base, child = arms['baseline']['feature'], arms['treatment']['feature']
+            require_economic_extension(base, child)
+            item['contrast_structure_sha256'] = _digest(_semantic_shape(child))
+        except (KeyError, ValueError, TypeError, AttributeError, RecursionError):
+            pass  # missing/ambiguous lineage cannot count as distinct evidence
     return item
 
 
 def _bounded_hypothesis(fork, limit=HYPOTHESIS_TEXT_BYTES):
     """Cap serialized text, including escaped unicode; never label a prefix as complete."""
     result = dict(fork)
+    # Controller-only lineage must not change sealed historical feedback or
+    # inflate the model's prompt. Reconstruct it from the original pair.
+    result.pop('contrast_structure_sha256', None)
     text = result.pop('hypothesis', None)
     if text is not None:
         if _feedback_bytes(text) <= limit:
