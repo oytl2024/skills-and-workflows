@@ -102,3 +102,36 @@ class ProbeRuntimeTests(unittest.TestCase):
             self.assertEqual(execute_probe_step(self.run,{})['status'],'budget_exhausted')
             self.assertFalse(build.called);self.assertFalse(post.called)
             self.assertFalse((self.run/'probe_runtime'/'batch-0'/'execution.json').exists())
+
+    def test_probe_binding_cannot_be_rehashed_outside_frozen_lane(self):
+        from wqb.probe_runtime import verify_probe_binding
+        from wqb.probe_plan import _digest
+        bundle=dict(receipt_sha256='sealed',inputs=dict(scope=SCOPE,limit=2,period=PERIOD))
+        manifest=dict(run_id=self.run.name,start_snapshot=dict(probe_preparation_sha256='sealed',
+                      selected_scope=SCOPE,measurement_period=PERIOD))
+        group=dict(lanes=[dict(run_id=self.run.name,plan_digest='sealed')],task_simulation_cap=10)
+        config=dict(deterministic_probe=True,selected_scope=SCOPE,measurement_period=PERIOD)
+        self.assertIsNone(verify_probe_binding(self.run,bundle,manifest,group,config))
+        edited=deepcopy(bundle);edited['receipt_sha256']='self-rehashed'
+        edited_manifest=deepcopy(manifest);edited_manifest['start_snapshot']['probe_preparation_sha256']='self-rehashed'
+        with self.assertRaises(ValueError):
+            verify_probe_binding(self.run,edited,edited_manifest,group,config)
+        with self.assertRaises(ValueError):
+            verify_probe_binding(self.run,bundle,manifest,group,dict(config,deterministic_probe=False))
+
+    def test_reservation_rebuilds_exact_next_unresolved_batch_from_seal(self):
+        from wqb.probe_runtime import verify_probe_dispatch
+        from wqb.generator import simulation_payload
+        payloads=[simulation_payload(c['settings'],c['expression']) for c in self.plan['candidates']]
+        workdir=self.run/'probe_runtime'/'batch-0';workdir.mkdir(parents=True)
+        claim=dict(preparation_sha256=self.bundle['receipt_sha256'],offset=0,
+                   candidates=[c['simulation_identity'] for c in self.plan['candidates']])
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed')):
+            with self.assertRaises(ValueError):verify_probe_dispatch(self.run,payloads)
+            (workdir/'execution.json').write_text(json.dumps(claim))
+            self.assertTrue(verify_probe_dispatch(self.run,payloads))
+            with self.assertRaises(ValueError):verify_probe_dispatch(self.run,list(reversed(payloads)))
+            (workdir/'unresolved.json').write_text(json.dumps(dict(error_type='ReadTimeout')))
+            with self.assertRaises(ValueError):verify_probe_dispatch(self.run,payloads)

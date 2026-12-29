@@ -19,16 +19,43 @@ from wqb.simulation_request_policy import CONSERVATIVE_BATCH_CEILING
 from wqb.probe_plan import _digest
 
 
+def verify_probe_binding(run, bundle, manifest, group, config):
+    """The immutable lane plan digest must bind the actual probe receipt.
+
+    The mutable snapshot alone is not authority. A self-rehashed replacement
+    cannot become a new submission plan after ordinary Start.
+    """
+    inputs = bundle.get('inputs', {})
+    snapshot = manifest.get('start_snapshot', {})
+    lanes = group.get('lanes', [])
+    owned = [lane for lane in lanes if lane['run_id'] == run.name]
+    receipt = bundle.get('receipt_sha256')
+    limit = inputs.get('limit')
+    if (config.get('deterministic_probe') is not True
+            or manifest.get('run_id') != run.name
+            or len(owned) != 1 or owned[0]['plan_digest'] != receipt
+            or snapshot.get('probe_preparation_sha256') != receipt
+            or not isinstance(receipt, str) or not receipt
+            or inputs.get('scope') != snapshot.get('selected_scope')
+            or inputs.get('scope') != config.get('selected_scope')
+            or inputs.get('period') != snapshot.get('measurement_period')
+            or inputs.get('period') != config.get('measurement_period')
+            or type(limit) is not int or limit < 1
+            or limit > group['task_simulation_cap'] - 2 * len(lanes)):
+        raise ValueError('probe preparation is not bound to the original Start')
+
+
 def _authority(run):
     from wqb.probe_resource_preparation import verify_probe_preparation
+    from wqb.research_group import _digest as group_digest
     group, task, start, config = scout_authority(run)
-    snapshot = _read(_safe(run, 'run_manifest.json'))['start_snapshot']
+    manifest = _read(_safe(run, 'run_manifest.json'))
+    marker = _read(_safe(run, 'runtime/group_initialization.json'))
+    if marker != dict(group_id=group['group_id'], manifest_sha256=group['manifest_sha256'],
+                      start_manifest_sha256=group_digest(manifest)):
+        raise ValueError('probe lane initialization authority changed')
     bundle = _read(_safe(run, 'runtime/probe_preparation.json'), max_bytes=16_000_000)
-    if (config.get('deterministic_probe') is not True
-            or snapshot.get('probe_preparation_sha256') != bundle.get('receipt_sha256')
-            or bundle.get('inputs', {}).get('scope') != config.get('selected_scope')
-            or bundle.get('inputs', {}).get('limit', float('inf')) > group['task_simulation_cap']):
-        raise ValueError('probe preparation is not bound to the original Start')
+    verify_probe_binding(run, bundle, manifest, group, config)
     return verify_probe_preparation(bundle)
 
 
@@ -76,6 +103,44 @@ def _checked(workdir, claim, location):
             or _read(_safe(workdir, 'checked.json')) != {'results_sha256': _digest(record)}):
         raise ValueError('probe checked receipt changed')
     return record['rows']
+
+
+def verify_probe_dispatch(run, payloads):
+    """Reservation-side proof of the exact next sealed descriptive batch.
+
+    This is not a substitute for the account/group budget, identity reserve,
+    or network gate. Reconciliation is strictly read-only.
+    """
+    from wqb.generator import simulation_payload
+    run = Path(run).absolute()
+    if os.environ.get(CONTROL_ENV) != str(run) or not os.environ.get(DEADLINE_ENV):
+        raise ValueError('probe reservation lacks owned runtime')
+    check_submission_allowed()
+    bundle = _authority(run)
+    plan = bundle['plan']
+    root = _safe(run, 'probe_runtime')
+    actual = payloads if isinstance(payloads, list) else [payloads]
+    rows = []
+    for offset in range(0, len(plan['candidates']), CONSERVATIVE_BATCH_CEILING):
+        batch = plan['candidates'][offset:offset + CONSERVATIVE_BATCH_CEILING]
+        workdir = _safe(root, f'batch-{offset}')
+        claim = dict(preparation_sha256=bundle['receipt_sha256'], offset=offset,
+                     candidates=[c['simulation_identity'] for c in batch])
+        seal = _safe(workdir, 'execution.json')
+        if not seal.is_file() or _read(seal) != claim:
+            raise ValueError('no exact sealed probe reservation')
+        if _safe(workdir, 'checked.json').is_file():
+            rows.extend(_checked(workdir, claim, _batch_location(run, batch)))
+            continue
+        if any(_safe(workdir, name).exists() for name in ('unresolved.json', 'resume.json', 'results.json', 'resume_failure.json')):
+            raise ValueError('unresolved probe batch is not submission authority')
+        expected = [simulation_payload(c['settings'], c['expression']) for c in batch]
+        if actual != expected:
+            raise ValueError('probe reservation differs from exact frozen batch')
+        if rows:
+            select_probe_anchor(plan, rows, plan['measurement_period'], run_dir=run)
+        return True
+    raise ValueError('probe has no further sealed simulation reservations')
 
 
 def execute_probe_step(run, config):
