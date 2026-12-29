@@ -891,6 +891,23 @@ class LiveResearchPlanningTests(unittest.TestCase):
     def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
+    def test_completed_lane_waits_for_owned_worker_exit_before_closing_group(self):
+        from wqb.research_task_console import refresh_task
+        from wqb.research_group import read_group
+        from wqb.runtime_control import update_runtime_status
+        host,scoped,task,group,run,worker,_=self._incremental_console_dispatch()
+        update_runtime_status(run,status='completed',reason='')
+        # The execution child has published terminal research but the supervisor
+        # still owns it. Closing the task now cancels that owner and overwrites
+        # terminal evidence with user_paused, preventing the next economic root.
+        mid=refresh_task(host.paths,task['task_id'])
+        self.assertEqual(mid['status'],'running')
+        self.assertEqual(read_group(Path(group['group_dir']))['desired_state'],'running')
+        (run/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')),encoding='utf-8')
+        ended=refresh_task(host.paths,task['task_id'])
+        self.assertEqual(ended['status'],'completed_no_candidate')
+        self.assertEqual(read_group(Path(group['group_dir']))['desired_state'],'paused')
+
     def test_application_maintenance_resume_retains_task_and_original_start(self):
         """Fictional supervisor evidence, real app command/registry/verification/launch fences."""
         import subprocess
@@ -1471,6 +1488,14 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     self.assertFalse(archived['candidate_evidence'])
                 self.assertEqual(transport.posted,seen)
                 self.assertEqual(len(model_calls),count)
+                # This fixture executes the worker synchronously with a fictional
+                # spawned process, not the production supervisor. Close its
+                # fictional owner after the actual driver returns, as the
+                # supervisor does for a successful execution.
+                worker_path=run/'runtime/group_worker.json'
+                worker_record=json.loads(worker_path.read_text(encoding='utf-8'))
+                self.assertIn(worker_record['status'],{'spawned','running'})
+                worker_path.write_text(json.dumps(dict(worker_record,status='exited')),encoding='utf-8')
         if preview_stop:
             self.assertEqual(len(transport.posted),2)
             self.assertEqual(len(model_calls),1)

@@ -422,6 +422,11 @@ def refresh_task(paths, task_id: str) -> dict:
                 state=dict(status='maintenance',reason=maintenance['status'])
             elif worker.get('status') in {'failed', 'unknown'}:
                 state = dict(status='failed', reason='Lane process failed or execution outcome unknown')
+            elif worker.get('status') in {'spawned','running'} and state.get('status') in {'completed','completed_with_warnings'}:
+                # The result is durable, but the supervised execution still owns
+                # the lane. Closing the group now would send Stop to that owner
+                # and replace the completed receipt with a user_paused result.
+                state=dict(status='finishing',reason='awaiting_owned_worker_exit')
             elif worker.get('status') == 'exited' and state.get('status') not in {'completed', 'completed_with_warnings', 'waiting_for_user', 'blocked', 'failed'}:
                 state = dict(status='failed', reason='Lane process exited without a terminal research result')
         observed.append(state)
