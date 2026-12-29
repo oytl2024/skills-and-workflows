@@ -372,6 +372,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             parents[dataset, field] = kind
     observed_parents = {}
     fields, cards, operators = [], [], []
+    feature_fields, feature_operators = [], []
     field_scope = operator_page = None
     data.update(fields=cards, signatures=operators)
     remaining_response_bytes=None
@@ -435,6 +436,8 @@ def planning_context(task: dict, query) -> tuple[str, list]:
                         card.append(facts)
                 if any(append_card(cards,variant) for variant in field_card_variants(card)):
                     fields.append(pair)
+            if pair in fields and page.get('scope')==brief.get('scope'):
+                feature_fields.append(row)
 
     # Reserve validation capacity; a small user budget never silently grows.
     available = max(0, brief['tool_limits']['max_queries'] - 1)
@@ -489,7 +492,13 @@ def planning_context(task: dict, query) -> tuple[str, list]:
     else:
         preloads=[('get_datafields', field_args), ('get_operators', operator_args),
                  ('skill', {'path': 'skills/brain-research/references/research-method.md', 'length': SKILL_CHARS})][:available]
+    def observe_feature_operators(operator_result):
+        if (operator_result.get('scope')==brief.get('scope')
+                and isinstance(operator_result.get('items'),list)):
+            feature_operators.extend(operator_result['items'])
+
     def collect_signatures(operator_result):
+        observe_feature_operators(operator_result)
         for row in operator_result.get('items', []):
             if not isinstance(row, dict) or explicit_non_regular(row.get('scope')):
                 continue
@@ -630,6 +639,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             continue
         elif op == 'get_operators':
             operator_page = page
+            observe_feature_operators(page)
         if op=='get_operators':
             # Initial autonomous Scout sees a compact but diverse subset.
             # Full catalog remains in the owning broker; required/predeclared
@@ -752,6 +762,21 @@ def planning_context(task: dict, query) -> tuple[str, list]:
             data['historical_exploration'] = brief['historical_exploration']
             if len(encode().encode('utf-8')) > MAX_BRIEF_BYTES:
                 del data['historical_exploration']
+    # Concrete source-bound feature ASTs have already been prepared by the
+    # script; the model only sees compact exact field-index/recipe identities.
+    # Optional views never remove exact parent/field/signature evidence or
+    # require another broker call. The graph accepts open new measurements.
+    if 'scout_fork_limit' in brief and feature_fields:
+        from wqb.feature_catalog import build_feature_cards
+        prepared=build_feature_cards(feature_fields,feature_operators,brief['scope'])
+        offers={}
+        for item in prepared:
+            if item['source'] in fields:
+                offers.setdefault(fields.index(item['source']),[]).append(item['recipe'])
+        data['feature_offers']=[]
+        for index,recipes in sorted(offers.items()):
+            append_card(data['feature_offers'],[index,recipes])
+        if not data['feature_offers']:data.pop('feature_offers',None)
     return encode(), fields
 
 
@@ -788,6 +813,7 @@ def instructions_for(task: dict) -> str:
         + ('base=null; use node {kind:"parent"} for immutable measured signal. ' if incremental else
            'base=index of numeric data-dependent node; no parent node. Treatment may reference the base or reuse its exact original role operands for a changed measurement/function. ')
         + 'nodes are zero-based topological order, references earlier only. {kind:"role",index:role_index}; {kind:"literal",value:number}; {kind:"grid",values:[numbers]}; {kind:"parameter",category:"window"|"scale",choice:label}. '
+        'feature_offers=[field-card index, recipe IDs] are script-engineered, unmeasured features; bind the exact source in a level role then use {kind:"feature",index:role_index,recipe:recipe_ID}. Recipe windows count trading sessions, not proof of source update/PIT. Other observations remain open via ordinary relations/operators. '
         'Numeric relation {kind:"relation",op,args:[node_indexes]}; boolean predicate {kind:"predicate",op,args:[node_indexes]}. n=numeric score, c=condition, s=nonnegative strength, r=relative rank; r is valid strength. '
         + relation_reference() + '. '
         'Feature engineering: choose meaningful level, change, peer/history rank, standardized deviation, or scale-relative measurement before combining signals; relative_to_scale/relative_change use absolute scale and neutral score at observed zero. Unknown units/PIT stay unknown. positive_part is numeric; is_positive is x>0. For relative high/low state use peer_high/peer_low (cross-sectional rank) or history_high/history_low (own time-series rank, specify window). Local compiler picks threshold. above/below compare explicit numeric scores. Role node is direct signal; reverse_score negates. when requires predicate, not strength. increase/decrease additive vs amplify/attenuate magnitude. Explicit nonnegative strength and justified coefficient: raw 1–100 differs from 0–1; qualitative raw scale uncalibrated. window days/weeks/months, scale small/moderate. '

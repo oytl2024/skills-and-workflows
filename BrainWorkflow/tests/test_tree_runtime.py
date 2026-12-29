@@ -346,7 +346,7 @@ class TreeRuntimeTests(unittest.TestCase):
         from tests.test_expression_tools import call, field, literal
         from tests.test_model_schema_transport import scout_wire_answer
         resume_cases=('resume_child','retire_resume','resume_foreign','resume_invalid_location','resume_expired')
-        multi=case in ('multi_implementation','multi_resume','multi_feedback','multi_retire','root_rotation')
+        multi=case in ('multi_implementation','multi_resume','multi_feedback','multi_retire','root_rotation','feature_selector')
         terminal=case in ('root_rotation','multi_retire','retire_weak','retire_resume','retire_recovered','retire_repair','retire_no_rule','retire_recovered_repair','retire_qualified')
         weak_terminal=case in ('root_rotation','multi_retire','retire_weak','retire_resume','retire_recovered')
         new_field=case in ('new_field_repair','new_field_no_rule','new_field_bad_window','new_field_bad_identity','retire_repair','retire_no_rule','retire_recovered_repair')
@@ -447,6 +447,15 @@ class TreeRuntimeTests(unittest.TestCase):
                 from tests.scout_graph_fixtures import graph_from_ir
                 wire['graph']=graph_from_ir(dict(roles=dict(pulse=dict(meaning='observed positive state',proxies=[['fictional','pulse_field']],projection='level')),
                     base=None,treatment=['state_amplify',['parent'],['peer_high',['role','pulse']],['scale','moderate']]))
+            if case=='feature_selector':
+                self.assertIn('feature_offers',argv[-1])
+                self.assertIn('peer_level',argv[-1])
+                wire['graph']=dict(roles=[dict(meaning='peer-relative observed state',
+                    proxies=[dict(dataset='fictional',field='pulse_field')],projection='level')],
+                    nodes=[dict(kind='parent'),dict(kind='feature',index=0,recipe='peer_level'),
+                        dict(kind='grid',values=[.75,.85]),dict(kind='predicate',op='above',args=[1,2]),
+                        dict(kind='parameter',category='scale',choice='moderate'),
+                        dict(kind='relation',op='state_amplify',args=[0,3,4])],base=None,treatment=5)
             if case in ('bad_parent','wrong_dataset_model') and wire['graph'] is not None:
                 wire['graph']['base']=0  # feedback cannot replace its measured parent
             Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire))
@@ -461,7 +470,7 @@ class TreeRuntimeTests(unittest.TestCase):
                     rows.append(dict(id='other_field',dataset=dict(id='fictional'),type='MATRIX'))
                 return dict(results=rows,count=len(rows))
             if path == '/operators':
-                return [dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='rank',definition='rank(x)')] if multi else [])+([dict(name='add',definition='add(x,y)')] if new_field else [])
+                return [dict(name='ts_delta',definition='ts_delta(x,d)'),dict(name='ts_mean',definition='ts_mean(x,d)'),dict(name='trade_when',definition='trade_when(x,y,z)'),dict(name='if_else',definition='if_else(condition,x,y)')]+([dict(name='rank',definition='rank(x)',**({'scope':['REGULAR']} if case=='feature_selector' else {}))] if multi else [])+([dict(name='add',definition='add(x,y)')] if new_field else [])
             self.fail('unexpected resource '+path)
         resources.get_json.side_effect=resource
         client=WQBClient(max_retries=0) if case in resume_cases or case=='multi_resume' else WQBClient();client.authenticated=True
@@ -1337,6 +1346,9 @@ class TreeRuntimeTests(unittest.TestCase):
 
     def test_incremental_one_model_executes_all_sealed_implementations(self):
         self._incremental_case('multi_implementation')
+
+    def test_incremental_preengineered_feature_is_compiled_and_measured_through_normal_flow(self):
+        self._incremental_case('feature_selector')
 
     def test_incremental_family_reconciles_accepted_sibling_without_repost(self):
         self._incremental_case('multi_resume')

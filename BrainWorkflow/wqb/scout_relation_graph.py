@@ -25,7 +25,9 @@ NIL=dict(type='null')
 LITERAL=dict(anyOf=[NUM,STR,dict(type='boolean')])
 
 def graph_schema(incremental=None):
+    from wqb.feature_catalog import FEATURE_RECIPES
     nodes=[obj(kind=enum('role'),index=REF),
+           obj(kind=enum('feature'),index=REF,recipe=enum(*FEATURE_RECIPES)),
            obj(kind=enum('literal'),value=LITERAL),
            obj(kind=enum('grid'),values=arr(NUM)),
            *[obj(kind=enum('parameter'),category=enum(category),choice=enum(*choices))
@@ -162,8 +164,10 @@ def lower_graph(graph,*,incremental,selected=None,parent=None):
     for i,node in enumerate(nodes):
         kind=node['kind']
         children=[]
-        if kind=='role':
+        if kind in ('role','feature'):
             if not 0<=node['index']<len(roles):raise ValueError('Scout graph role index out of range')
+            if kind=='feature' and roles[node['index']]['projection']=='raw':
+                raise ValueError('engineered feature requires representative scalar projection, not raw')
         elif kind in ('relation','predicate'):
             children=node['args']
             if len(children)!=RELATION_ARITY[node['op']]:raise ValueError('Scout graph relation arity mismatch')
@@ -190,6 +194,9 @@ def lower_graph(graph,*,incremental,selected=None,parent=None):
             node_type=out
         elif kind=='parameter':node_type=node['category']
         elif kind=='role':node_type='unknown' if roles[node['index']]['projection']=='raw' else 'number'
+        elif kind=='feature':
+            from wqb.feature_catalog import feature_type
+            node_type=feature_type(node['recipe'])
         elif kind=='literal':node_type='condition' if type(node['value']) is bool else 'string' if isinstance(node['value'],str) else 'constant'
         elif kind=='grid':node_type='constant'
         elif kind=='parent':node_type='number'
@@ -197,7 +204,7 @@ def lower_graph(graph,*,incremental,selected=None,parent=None):
         else:node_type='unknown'
         types.append(node_type)
         deps.append(children)
-        role_refs.append(({node['index']} if kind=='role' else set()).union(*(role_refs[j] for j in children)))
+        role_refs.append(({node['index']} if kind in ('role','feature') else set()).union(*(role_refs[j] for j in children)))
         parent_refs.append(kind in ('parent','parent_part') or any(parent_refs[j] for j in children))
     base,treatment=graph['base'],graph['treatment']
     if treatment>=len(nodes) or (base is not None and base>=len(nodes)):
@@ -227,6 +234,9 @@ def lower_graph(graph,*,incremental,selected=None,parent=None):
         if not in_base and i==base:return ['parent']
         n=nodes[i]; k=n['kind']
         if k=='role':return ['role',str(n['index'])]
+        if k=='feature':
+            from wqb.feature_catalog import feature_term
+            return feature_term(n['recipe'],['role',str(n['index'])])
         if k=='literal':return n['value']
         if k=='grid':return selected[i] if selected is not None and i in selected else ['grid',*n['values']]
         if k=='parameter':return [n['category'],n['choice'],selected[i]] if selected is not None and i in selected else [n['category'],n['choice']]
