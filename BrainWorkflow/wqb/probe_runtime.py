@@ -1,0 +1,162 @@
+"""Execute frozen descriptive probes through the ordinary group-owned WQ SDK.
+
+No model, private market data, new authorization, or separate simulation budget.
+The normal Start must bind the preparation digest before entering this driver.
+"""
+import json
+import os
+import time
+from pathlib import Path
+
+from wqb.lockfile import json_lock_transition_guard
+from wqb.probe_plan import select_probe_anchor
+from wqb.research_group import _read, _write
+from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV, check_submission_allowed
+from wqb.scout_rounds import (_authority as scout_authority, _accepted_location,
+                              _allowance, _RECOVERABLE_ACCEPTED_READ_ERRORS)
+from wqb.semantic_compilation import _safe
+from wqb.simulation_request_policy import CONSERVATIVE_BATCH_CEILING
+from wqb.probe_plan import _digest
+
+
+def _authority(run):
+    from wqb.probe_resource_preparation import verify_probe_preparation
+    group, task, start, config = scout_authority(run)
+    snapshot = _read(_safe(run, 'run_manifest.json'))['start_snapshot']
+    bundle = _read(_safe(run, 'runtime/probe_preparation.json'), max_bytes=16_000_000)
+    if (config.get('deterministic_probe') is not True
+            or snapshot.get('probe_preparation_sha256') != bundle.get('receipt_sha256')
+            or bundle.get('inputs', {}).get('scope') != config.get('selected_scope')
+            or bundle.get('inputs', {}).get('limit', float('inf')) > group['task_simulation_cap']):
+        raise ValueError('probe preparation is not bound to the original Start')
+    return verify_probe_preparation(bundle)
+
+
+def _poll_batch(client, run, candidates, location, period):
+    from wqb import cli, simulator, checker
+    from wqb.tree_runtime import measured_row
+    progress = simulator.poll_simulation(client, location)
+    ids = ([simulator.extract_alpha_id(progress)] if len(candidates) == 1 else
+           simulator.resolve_multisimulation_alpha_ids(client, progress, len(candidates)))
+    by_identity = {c['simulation_identity']: c for c in candidates}
+    events = [dict(expression_hash=c['simulation_identity'], expression=c['expression'],
+                   settings=c['settings']) for c in candidates]
+    matches = cli._match_frozen_inflight(client, events, ids)
+    if len(matches) != len(candidates):
+        raise ValueError('probe measurement batch did not exactly match frozen candidates')
+    rows = []
+    for event, alpha_id, detail in matches:
+        candidate = by_identity[event['expression_hash']]
+        summary = checker.fetch_check_summary(client, alpha_id, alpha_detail=detail)
+        rows.append(measured_row(dict(status='CHECKED', alpha_id=alpha_id,
+            scope=candidate['scope'], expression=candidate['expression'],
+            expression_hash=candidate['simulation_identity'], settings=candidate['settings'],
+            hard_pass=summary.hard_pass, metrics=summary.metrics,
+            failed=[c.name for c in summary.failed], pending=[c.name for c in summary.pending],
+            warnings=[c.name for c in summary.warnings]), run.name))
+    return rows
+
+
+def _batch_location(run, candidates):
+    locations = {_accepted_location(run, c['simulation_identity']) for c in candidates}
+    if len(locations) != 1:
+        raise ValueError('probe batch does not own one accepted WQ location')
+    return locations.pop()
+
+
+def _exclusive(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('x', encoding='utf8') as stream:
+        json.dump(data, stream, allow_nan=False)
+
+
+def _checked(workdir, claim, location):
+    record = _read(_safe(workdir, 'results.json'))
+    if (record.get('claim') != claim or record.get('location_sha256') != _digest(location)
+            or _read(_safe(workdir, 'checked.json')) != {'results_sha256': _digest(record)}):
+        raise ValueError('probe checked receipt changed')
+    return record['rows']
+
+
+def execute_probe_step(run, config):
+    """One bounded batch (or one accepted read reconciliation) per driver step."""
+    from wqb import cli, simulator
+    from wqb.generator import simulation_payload
+    run = Path(run).absolute()
+    if os.environ.get(CONTROL_ENV) != str(run) or not os.environ.get(DEADLINE_ENV):
+        raise ValueError('probe requires ordinary owned driver runtime')
+    if float(os.environ[DEADLINE_ENV]) <= time.monotonic():
+        return {'status': 'budget_exhausted'}
+    check_submission_allowed()
+    root = _safe(run, 'probe_runtime')
+    with json_lock_transition_guard(_safe(root, 'driver'), 5, .05, 'probe driver busy'):
+        bundle = _authority(run)
+        plan = bundle['plan']
+        period = plan['measurement_period']
+        candidates = plan['candidates']
+        rows = []
+        for offset in range(0, len(candidates), CONSERVATIVE_BATCH_CEILING):
+            batch = candidates[offset:offset + CONSERVATIVE_BATCH_CEILING]
+            workdir = _safe(root, f'batch-{offset}')
+            claim = dict(preparation_sha256=bundle['receipt_sha256'], offset=offset,
+                         candidates=[c['simulation_identity'] for c in batch])
+            seal = _safe(workdir, 'execution.json')
+            done = _safe(workdir, 'checked.json')
+            if done.exists():
+                if _read(seal) != claim:
+                    raise ValueError('probe execution binding changed')
+                rows.extend(_checked(workdir, claim, _batch_location(run, batch)))
+                continue
+            resuming = seal.exists()
+            if resuming:
+                if _read(seal) != claim:
+                    raise ValueError('probe execution binding changed')
+                error = _read(_safe(workdir, 'unresolved.json'))
+                if (error.get('error_type') not in _RECOVERABLE_ACCEPTED_READ_ERRORS
+                        or _safe(workdir, 'resume.json').exists()):
+                    return {'status': 'unresolved'}
+                try:
+                    location = _batch_location(run, batch)
+                except (ValueError, OSError, KeyError):
+                    return {'status': 'unresolved'}
+                _exclusive(_safe(workdir, 'resume.json'), dict(claim=claim, location_sha256=_digest(location)))
+            else:
+                if _allowance(run) < len(batch):
+                    return {'status': 'budget_exhausted'}
+                _exclusive(seal, claim)
+            client = cli.build_client(dict(request_timeout_seconds=config.get('request_timeout_seconds', 30),
+                max_retries=config.get('max_retries', 1), base_backoff_seconds=config.get('base_backoff_seconds', 3),
+                active_workflow_run_dir=str(run)))
+            client.measurement_window_required = True
+            payloads = [simulation_payload(c['settings'], c['expression']) for c in batch]
+            def fence(lane, actual):
+                check_submission_allowed()
+                if (resuming or Path(lane).absolute() != run or _authority(run) != bundle
+                        or _read(seal) != claim or (actual if isinstance(actual, list) else [actual]) != payloads):
+                    raise ValueError('probe submission differs from frozen owned batch')
+            client.before_simulation_reservation = fence
+            try:
+                if not resuming:
+                    location = (simulator.submit_simulation(client, payloads[0]) if len(batch) == 1
+                                else simulator.submit_multisimulation(client, payloads))
+                if location != _batch_location(run, batch):
+                    raise ValueError('probe accepted location changed')
+                measured = _poll_batch(client, run, batch, location, period)
+                check_submission_allowed()
+                if _authority(run) != bundle:
+                    raise ValueError('probe preparation changed during measurement')
+                # Validate exact full evidence before publishing terminal receipt.
+                result = select_probe_anchor(plan, rows + measured, period, run_dir=run)
+                if {r['expression_hash'] for r in measured} != set(claim['candidates']):
+                    raise ValueError('probe checked batch incomplete')
+                record = dict(claim=claim, location_sha256=_digest(location), rows=measured)
+                _write(_safe(workdir, 'results.json'), record)
+                _write(done, {'results_sha256': _digest(record)})
+                if result['status'] != 'awaiting_evidence':
+                    return result
+                return dict(status='checked_batch', measured_count=len(rows)+len(measured))
+            except Exception as error:
+                _write(_safe(workdir, 'resume_failure.json' if resuming else 'unresolved.json'),
+                       {'error_type': type(error).__name__})
+                return {'status': 'unresolved' if resuming else 'awaiting_recovery'}
+        return select_probe_anchor(plan, rows, period, run_dir=run)

@@ -176,6 +176,8 @@ def compact_worker_preload(operation: str, result: dict) -> dict:
                                              'instrumentType','instrument_type') if key in row}
             card['dataset'] = dict(id=dataset['id'])
             from wqb.resource_feedback import category_key
+            if (dataset_category:=category_key(dataset)) is not None:
+                card['dataset']['category']=dataset_category
             if (category:=category_key(row)) is not None:
                 card['category']=category
             card['description'] = str(row.get('description') or '')[:DESCRIPTION_CHARS]

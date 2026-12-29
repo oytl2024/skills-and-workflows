@@ -8,6 +8,7 @@ a simulation. No network, data values, or statistical inference are used.
 from copy import deepcopy
 from hashlib import sha256
 import json
+import math
 
 from wqb.feature_engineering import compile_feature, documented_strength_kind, literal, call
 from wqb.live_research_resources import _check_field_scope
@@ -62,6 +63,27 @@ def _regular_signatures(rows):
             and signature and signature.startswith(name+'(') and 'REGULAR' in scope}
 
 
+def observed_source_domain(row):
+    """Only explicit catalog labels; names and alpha outcomes are not domains."""
+    from wqb.resource_feedback import category_key
+    field_category=category_key(row)
+    dataset=row.get('dataset')
+    dataset_category=category_key(dataset) if isinstance(dataset,dict) else None
+    if field_category and dataset_category and field_category!=dataset_category:
+        return None
+    return field_category or dataset_category
+
+
+def _coverage(row,key):
+    value=row.get(key)
+    try:
+        if type(value) in (int,float) and math.isfinite(value) and 0<=value<=1:
+            return value
+    except OverflowError:
+        pass
+    return None
+
+
 def build_feature_cards(rows, operator_rows, scope):
     """Return concrete engineering ASTs from scoped raw/compact observations.
 
@@ -111,5 +133,8 @@ def build_feature_cards(rows, operator_rows, scope):
             body=dict(source=list(pair),recipe=recipe,scope=deepcopy(scope),ast=deepcopy(ast),
                       field_type=field_type,projection=projection,kind=output)
             cards.append(dict(body,feature_id=_digest(body),observation_sha256=digest,
-                              timing_status='unknown',measurement_status='unmeasured'))
+                              timing_status='unknown',measurement_status='unmeasured',
+                              source_domain=observed_source_domain(row),
+                              source_coverage=_coverage(row,'coverage'),
+                              source_date_coverage=_coverage(row,'dateCoverage')))
     return cards

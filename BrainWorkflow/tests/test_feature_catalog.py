@@ -48,6 +48,23 @@ class FeatureCatalogTests(unittest.TestCase):
         self.assertNotIn('peer_level',{c['recipe'] for c in conflicted})
         self.assertIn('change_5',{c['recipe'] for c in conflicted})
 
+    def test_source_domain_uses_catalog_metadata_never_name_substrings(self):
+        from wqb.feature_catalog import build_feature_cards
+        rows=[dict(resource('cash_flow_from_operations_6'),category=dict(id='fundamental')),
+              dict(resource('capex'),category='fundamental'),
+              dict(resource('open_interest'),dataset=dict(id='d',category=dict(id='derivatives'))),
+              dict(resource('no_category')),
+              dict(resource('conflict'),category='price_volume',dataset=dict(id='d',category=dict(id='fundamental')))]
+        cards=build_feature_cards(rows,OPS,SCOPE)
+        by={c['source'][1]:c for c in cards if c['recipe']=='level'}
+        self.assertEqual(by['cash_flow_from_operations_6']['source_domain'],'fundamental')
+        self.assertEqual(by['capex']['source_domain'],'fundamental')
+        self.assertEqual(by['open_interest']['source_domain'],'derivatives')
+        self.assertIsNone(by['no_category']['source_domain'])
+        self.assertIsNone(by['conflict']['source_domain'])
+        self.assertEqual(by['capex']['source_coverage'],.87)
+        self.assertIsNone(by['capex']['source_date_coverage'])
+
     def test_truncated_range_description_never_certifies_sign(self):
         from wqb.feature_catalog import build_feature_cards
         row=dict(resource('score'),description='Current value (1-100 percentile rank) for accounting score',description_truncated=True)

@@ -28,13 +28,16 @@ Files: wqb/feature_catalog.py, wqb/scout_relation_graph.py, wqb/compact_tree.py;
 
 ## Task 2: discovery and factual source coverage
 Files: wqb/feature_catalog.py, wqb/resource_feedback.py, wqb/compact_tree.py; tests/test_feature_catalog.py, tests/test_resource_feedback.py.
-- [ ] Test authoritative data category with unknown/conflicts preserved, not field-name guess (cash_flow, capex, open_interest); record available/exposed/selected/measured/qualified, no causal field attribution.
-- [ ] Implement lean role/card and source evidence projection, compact prioritized context, preserving old sealed feedback.
+- [x] Test authoritative data category with unknown/conflicts preserved, not field-name guess (cash_flow, capex, open_interest); record available/exposed/selected/measured/qualified, no causal field attribution.
+- [x] Preserve explicit domain and coverage in source facts and compact resource preload; unknown/conflict stays unknown.
+- [ ] Wire exposure/measurement/qualification counters into the shared cross-episode allocation history.
 
 ## Task 3: normal-entry deterministic data probe and anchor
-- [ ] Audit current Start/preplan/reservation/polling architecture and identify exact shared dispatch interface; test before implementation. Ordinary button entry must choose and freeze source-bound probe options, no model invocation for probe, positive no-dispatch provenance.
-- [ ] Test legal probe only through shared WQ request/poll/check lifecycle, exact sim identity dedup + daily/task/time + Stop/unknown dispatch fences. Include failure or no eligible field fallback.
-- [ ] Persist true measured anchor and bind Scout's existing parent-based input without resimulation; distinguish descriptive probe and proposed mechanism, authenticate scope/period/metrics.
+- [x] Audit ordinary Start and group-owned SDK; implement the pure discovery/feature plan on bounded scoped GETs, positive-only identity dedup and deterministic rotation.
+- [x] Test component batch execution, exact accepted ledger, one bounded read-only reconciliation, unknown POST no replay and shared balance.
+- [ ] Bind probe receipt to the original acknowledged ordinary Start and exact lane; no model invocation for probe, positive no-dispatch provenance. Existing reservation fence requires a sealed economic tree; extend it narrowly for the deterministic probe phase (not a blanket exemption).
+- [ ] End-to-end normal Start with the actual group SDK request/poll/check lifecycle and receipt-bound reservation; test daily/task/time + Stop/unknown dispatch fences and no eligible/failure fallback. Component mocks alone are insufficient.
+- [ ] Persist true measured anchor and bind Scout's existing parent-based input without resimulation; distinguish descriptive probe and proposed mechanism, authenticate scope/period/metrics. First economic fork counts as depth 1 even with probe anchor; no fabricated initial comparison. Adapt history/feedback/finish/seed import to this explicit initialization.
 - [ ] Integrate one controller and standard UI entry, no direct manual experimental path. Real WQ smoke and full closure after offline tests; all costs count, formal submission excluded.
 
 ## Task 4: observed predictions, Repair diagnostics, final verification and learning
