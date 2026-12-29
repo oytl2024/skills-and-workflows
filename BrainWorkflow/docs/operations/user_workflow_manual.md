@@ -3,7 +3,7 @@
 ## 打开与启动
 
 双击工作区根目录 `BrainWorkflow.cmd` 或 `BrainWorkflow.vbs`，打开桌面应用。
-不需要启动终端或手动刷新网页。当前安装版本及验收见根 `todo.md`。
+不需要启动终端或手动刷新网页。当前安装版本及验收见根 `todo.md`；架构与模块映射以根 `milestone.md` 为准。
 
 1. 选择研究 Option Card。Multiplier 由你选择 Region、Delay 和有效 Universe；倍率适用条件由你判断。
 2. 每次点击 **Start** 创建独立任务，立即出现在下方列表。同一命令的网络重发不重复创建，不同点击可并行。后台使用当前知识库；新 Multiplier 范围缺字段时，在已授权边界内采集并编译。

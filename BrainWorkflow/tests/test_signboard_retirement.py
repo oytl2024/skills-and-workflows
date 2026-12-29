@@ -48,12 +48,15 @@ class SignboardRetirementTests(unittest.TestCase):
 
     def test_current_operator_docs_do_not_route_to_retired_board(self):
         """Input: current operator docs. Output: assertions; keep launch guidance board-free."""
-        for name in ("architecture-map.md", "user_workflow_manual.md"):
-            source = (PACKAGE / "docs" / "operations" / name).read_text(encoding="utf-8")
+        manual = PACKAGE / "docs" / "operations" / "user_workflow_manual.md"
+        # The architecture map is now canonical in the workspace milestone.
+        # Inspect both live documents rather than a retired duplicate file.
+        for path in (ROOT / "milestone.md", manual):
+            source = path.read_text(encoding="utf-8")
             for obsolete in ("Signboard", "Open Board.cmd", "management/board", "tools/signboard"):
-                self.assertNotIn(obsolete, source, name)
-            self.assertIn("milestone.md", source)
+                self.assertNotIn(obsolete, source, str(path))
             self.assertIn("todo.md", source)
+        self.assertIn("milestone.md", manual.read_text(encoding="utf-8"))
 
     def test_research_controls_and_launchers_have_no_board_navigation(self):
         """Input: research UI and launchers. Output: assertions; no retired navigation or launch command."""
