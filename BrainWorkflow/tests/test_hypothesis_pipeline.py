@@ -254,10 +254,10 @@ class HypothesisPipelineTests(unittest.TestCase):
                 self.assertIn('read-only', argv)
                 self.assertLess(len(argv[-1].encode()), 12000)
                 self.assertIn('supporting_evidence', argv[-1])
-                schema = json.loads(Path(argv[argv.index('--output-schema') + 1]).read_text())
+                schema = json.loads(Path(argv[argv.index('--output-schema') + 1]).read_text(encoding="utf-8"))
                 self.assertIn('decision', schema['properties'])
                 self.assertFalse(schema['properties']['decision']['additionalProperties'])
-                pool = json.loads(next((run / 'runtime/research_plans').glob('*.input.json')).read_text())['allowed_bindings']
+                pool = json.loads(next((run / 'runtime/research_plans').glob('*.input.json')).read_text(encoding="utf-8"))['allowed_bindings']
                 row = next(row for row in pool if row['hypothesis_id'] == 'reversal')
                 answer = dict(summary='Offline bounded choice.', decision=dict(selected_bindings=[dict(
                     binding_id=row['candidate_id'], hypothesis_id=row['hypothesis_id'], hypothesis_version=1)]))
@@ -284,7 +284,7 @@ class HypothesisPipelineTests(unittest.TestCase):
                 from wqb.ai_checkpoints import load_ai_checkpoints
                 checkpoint = load_ai_checkpoints(directory)[-1]
                 brief_path = Path(checkpoint['evidence_paths'][0])
-                brief = json.loads(brief_path.read_text())
+                brief = json.loads(brief_path.read_text(encoding="utf-8"))
                 self.assertNotIn('allowed_bindings', brief)
                 self.assertEqual(len(brief['hypotheses']), 2)
                 self.assertTrue(all(len(row['hypothesis_card']) == 7 for row in brief['hypotheses']))
@@ -292,7 +292,7 @@ class HypothesisPipelineTests(unittest.TestCase):
                 ref = brief['supporting_evidence']
                 pack_path = run / ref['path']
                 self.assertEqual(hashlib.sha256(pack_path.read_bytes()).hexdigest(), ref['sha256'])
-                pool = json.loads(pack_path.read_text())['allowed_bindings']
+                pool = json.loads(pack_path.read_text(encoding="utf-8"))['allowed_bindings']
                 self.assertGreater(len(json.dumps(pool).encode()), 12000)
                 row = pool[0]
                 return dict(status='completed', decision=dict(selected_bindings=[dict(
@@ -382,7 +382,7 @@ class HypothesisPipelineTests(unittest.TestCase):
             self.assertTrue(hasattr(research_planning, 'prepare_hypothesis_plan'))
             first = research_planning.prepare_hypothesis_plan(run, config, {}, 'now')
             self.assertEqual(first, research_planning.prepare_hypothesis_plan(run, config, {}, 'later'))
-            audit = json.loads(Path(first['ai_plan_receipt']).read_text())
+            audit = json.loads(Path(first['ai_plan_receipt']).read_text(encoding="utf-8"))
             self.assertEqual(audit['consumption_audit']['cache_status'], 'replayed')
             quality = audit['config_patch']['hypothesis_plan_quality']
             self.assertGreater(quality['binding_pass_count'], 0)
@@ -391,7 +391,7 @@ class HypothesisPipelineTests(unittest.TestCase):
             with self.assertRaises(research_planning.ResearchPlanningBlocked):
                 research_planning.prepare_hypothesis_plan(run, dict(config, truncation=0.1), {}, 'later')
             receipt = Path(first['ai_plan_receipt'])
-            payload = json.loads(receipt.read_text())
+            payload = json.loads(receipt.read_text(encoding="utf-8"))
             payload['config_patch']['scheduled_hypotheses'][0]['bound_expression'] = 'rank(outside)'
             receipt.write_text(json.dumps(payload))
             with self.assertRaises(research_planning.ResearchPlanningBlocked):
@@ -404,7 +404,7 @@ class HypothesisPipelineTests(unittest.TestCase):
             def fake_model(directory, identifier, argv, **kwargs):
                 """Input: checkpoint args. Output: fake decision dict selecting one frozen alternative binding."""
                 evidence = next((run / 'runtime/research_plans').glob('*.input.json'))
-                pool = json.loads(evidence.read_text())['allowed_bindings']
+                pool = json.loads(evidence.read_text(encoding="utf-8"))['allowed_bindings']
                 choice = next(row for row in pool if row['hypothesis_id'] == 'reversal')
                 return dict(status='completed', summary='Offline test recommendation.', decision=dict(selected_bindings=[
                     dict(binding_id=choice['candidate_id'], hypothesis_id=choice['hypothesis_id'],
@@ -574,10 +574,10 @@ class HypothesisSnapshotTests(unittest.TestCase):
         """Input: temporary vault Path/mutator callable. Output: None. Restage a separately reviewed fixture release."""
         from wqb.semantic_publication import read_semantic_release, stage_semantic_release, publish_semantic_release
         receipt = read_semantic_release(knowledge)
-        templates = [json.loads(line) for line in Path(receipt['paths']['template_library']).read_text().splitlines()]
-        operators = [json.loads(line) for line in Path(receipt['paths']['operator_ledger']).read_text().splitlines()]
+        templates = [json.loads(line) for line in Path(receipt['paths']['template_library']).read_text(encoding="utf-8").splitlines()]
+        operators = [json.loads(line) for line in Path(receipt['paths']['operator_ledger']).read_text(encoding="utf-8").splitlines()]
         attachment = knowledge / 'raw/research/experiments/offline-pair.json'
-        document = json.loads(attachment.read_text())
+        document = json.loads(attachment.read_text(encoding="utf-8"))
         change(document, templates, operators)
         attachment.write_text(json.dumps(document), encoding='utf-8')
         refs = [dict(path=ref['path'], sha256=hashlib.sha256((knowledge / ref['path']).read_bytes()).hexdigest())
@@ -682,7 +682,7 @@ class HypothesisSnapshotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             knowledge, scope = self.make_knowledge(Path(tmp))
             path = knowledge / 'machine/template_library.jsonl'
-            valid = json.loads(path.read_text().splitlines()[0])
+            valid = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
             invalid = copy.deepcopy(valid)
             invalid.update(template_id='invalid', hypothesis_id='invalid')
             invalid['input_slots'][0]['required_metadata'].append('missing_fact')
@@ -710,12 +710,12 @@ class HypothesisSnapshotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             knowledge, scope = self.make_knowledge(Path(tmp))
             template_path = knowledge / 'machine/template_library.jsonl'
-            templates = [json.loads(line) for line in template_path.read_text().splitlines()]
+            templates = [json.loads(line) for line in template_path.read_text(encoding="utf-8").splitlines()]
             legacy = dict(template_id='legacy', skeleton='rank({field})', hypothesis='Legacy signal.',
                           required_field_types=['MATRIX'], compatible_semantic_tags=[], status='seed')
             template_path.write_text(''.join(json.dumps(row) + '\n' for row in [legacy, *templates]))
             data_path = knowledge / 'machine/data_ledger.jsonl'
-            rows = [json.loads(line) for line in data_path.read_text().splitlines()]
+            rows = [json.loads(line) for line in data_path.read_text(encoding="utf-8").splitlines()]
             del rows[1]['units']
             for row in rows:
                 row['compatible_template_ids'] = ['legacy']
@@ -772,7 +772,7 @@ class HypothesisSnapshotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             knowledge, scope = self.make_knowledge(Path(tmp))
             path = knowledge / 'machine/data_ledger.jsonl'
-            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
             del rows[1]['available_at']
             path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
             with patch('wqb.workflow_stage_adapters._require_start_snapshot_readiness'):

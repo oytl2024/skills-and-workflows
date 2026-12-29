@@ -61,6 +61,25 @@ class ResearchSkillResourcesTests(unittest.TestCase):
             self.assertIn('External',self._denied_external(root))
             self.assertIn('external',query_skill(root,dict(path='researchreport/external.md'))['text'])
 
+    def test_report_headers_accept_both_line_endings_without_losing_provenance(self):
+        import hashlib
+        import json
+        for nl in (b"\n", b"\r\n"):
+            with self.subTest(newline=nl), TemporaryDirectory() as temporary:
+                root=Path(temporary)
+                folder=root/'researchreport'
+                folder.mkdir()
+                metadata=dict(task_id='case',status='completed_no_candidate',
+                              research_origin='externally_seeded_backend_diagnostic')
+                header=nl.join((b'<!-- research-task-report:v1 -->',b'',b'# case',b'',
+                                b'```json',json.dumps(metadata).encode('utf-8'),b'```'))
+                (folder/'case.md').write_bytes(header+nl+b'trajectory')
+                result=query_skill(root,dict(path='researchreport/case.md',summary=True))
+                self.assertEqual(result['header_sha256'],hashlib.sha256(header).hexdigest())
+                self.assertEqual(query_skill(root,{},autonomous=True)['items'],[])
+                with self.assertRaises(ValueError):
+                    query_skill(root,dict(path='researchreport/case.md',summary=True),autonomous=True)
+
     def _denied_external(self,root):
         with self.assertRaises(ValueError) as error:
             query_skill(root,dict(path='researchreport/external.md'),autonomous=True)

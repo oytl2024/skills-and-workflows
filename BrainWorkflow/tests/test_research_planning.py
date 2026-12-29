@@ -75,7 +75,7 @@ class ResearchPlanningTests(unittest.TestCase):
                 measurement_period=snapshot['measurement_period'], metrics=dict(sharpe=1), status='measured')) + '\n')
             plan = research_planning.prepare_source_plan(run, config, dict(research_round_id='reuse'), 'reuse')
             self.assertEqual(len(plan['scheduled_hypotheses']), 1)
-            sidecar = json.loads(Path(plan['experiment_sidecar_path']).read_text())
+            sidecar = json.loads(Path(plan['experiment_sidecar_path']).read_text(encoding="utf-8"))
             self.assertEqual(sum(arm['reused'] for arm in sidecar['arms']), 1)
             (run / 'runtime_status.json').write_text(json.dumps(dict(simulation_attempts=150)))
             self.assertEqual(plan, research_planning.prepare_source_plan(run, config, dict(research_round_id='reuse'), 'restart'))
@@ -100,7 +100,7 @@ class ResearchPlanningTests(unittest.TestCase):
             self.assertEqual(first, second)
             sidecar = Path(first['experiment_sidecar_path'])
             self.assertTrue(sidecar.is_file())
-            self.assertEqual(len(json.loads(sidecar.read_text())['arms']), 2)
+            self.assertEqual(len(json.loads(sidecar.read_text(encoding="utf-8"))['arms']), 2)
             self.assertEqual(len(generator.generate_hypothesis_candidates(snapshot, first['scheduled_hypotheses'], 3)), 2)
             self.assertEqual(first['hypothesis_plan_quality']['generated_count'], 2)
             self.assertEqual(first['hypothesis_plan_quality']['selected_count'], 2)
@@ -121,7 +121,7 @@ class ResearchPlanningTests(unittest.TestCase):
             handoff = run / 'runtime/research_handoff.json'
             write_json(handoff, {'status': 'blocked', 'stop_reason': 'research_planning_blocked', 'message': 'empty'})
             control_path = run / 'runtime_control.json'
-            control = json.loads(control_path.read_text())
+            control = json.loads(control_path.read_text(encoding="utf-8"))
             write_json(control_path, {**control, 'desired_state': 'paused'})
             before = control_path.read_bytes()
             with patch('wqb.recovery_cases.read_current_recovery_case', return_value={
@@ -131,7 +131,7 @@ class ResearchPlanningTests(unittest.TestCase):
             self.assertEqual(control_path.read_bytes(), before)
             self.assertEqual(load_run_state(state_path).status, 'paused')
             self.assertIn('checked research results', load_run_state(state_path).pause_reason)
-            self.assertEqual(json.loads(handoff.read_text())['message'], 'empty')
+            self.assertEqual(json.loads(handoff.read_text(encoding="utf-8"))['message'], 'empty')
 
     def test_unverified_planning_case_cannot_release_handoff(self):
         """Input: unresolved or different case. Output: assertions. Fail closed before state mutation."""

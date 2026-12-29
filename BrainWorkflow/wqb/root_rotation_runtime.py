@@ -193,7 +193,12 @@ def continuation_record(run_root, *, allow_expired=False):
 
 
 def continuation_config(paths):
-    value=continuation_record(paths.runs_root)
+    # Configuration-only callers have no research run to inherit from.
+    # A real task still supplies its exact runs_root and must validate the receipt.
+    runs_root=getattr(paths,'runs_root',None)
+    if runs_root is None:
+        return None
+    value=continuation_record(runs_root)
     return deepcopy(value['config']) if value else None
 
 

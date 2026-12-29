@@ -46,7 +46,7 @@ def _report_summary(path: Path, relative: str) -> dict:
 
     with path.open('rb') as stream:
         head = stream.read(MAX_REPORT_HEADER_BYTES)
-    block = re.match(rb'<!-- research-task-report:v1 -->\n\n# [A-Za-z0-9_-]+\s+```json\n(.*?)\n```', head, re.S)
+    block = re.match(rb'<!-- research-task-report:v1 -->\r?\n\r?\n# [A-Za-z0-9_-]+\s+```json\r?\n(.*?)\r?\n```', head, re.S)
     if block is None:
         raise ValueError('report summary header missing or exceeds byte budget; use ordinary report read')
     metadata = json.loads(block.group(1))
@@ -72,7 +72,7 @@ def _externally_seeded_report(path):
     """Recognize explicit prior typed research provenance without reading trajectory."""
     with path.open('rb') as stream:
         head=stream.read(MAX_REPORT_HEADER_BYTES)
-    block=re.match(rb'<!-- research-task-report:v1 -->\n\n# [A-Za-z0-9_-]+\s+```json\n(.*?)\n```',head,re.S)
+    block=re.match(rb'<!-- research-task-report:v1 -->\r?\n\r?\n# [A-Za-z0-9_-]+\s+```json\r?\n(.*?)\r?\n```',head,re.S)
     if not block:
         return False
     try:

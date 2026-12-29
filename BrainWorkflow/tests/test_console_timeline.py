@@ -340,7 +340,7 @@ class PairedTimelineTests(unittest.TestCase):
             config = dict(settings, instrument_type=settings['instrumentType'], unit_handling=settings['unitHandling'],
                 nan_handling=settings['nanHandling'], max_alphas_per_round=3)
             plan = prepare_source_plan(run, config, {}, 'now')
-            sidecar = json.loads(Path(plan['experiment_sidecar_path']).read_text())
+            sidecar = json.loads(Path(plan['experiment_sidecar_path']).read_text(encoding="utf-8"))
             state = dict(active_workflow=dict(run_dir=str(run)), strategy_progress=dict(rows=[]))
             arms = [row for row in build_timeline_rows(state) if row.get('experiment_id')]
             self.assertEqual([row['status'] for row in arms], ['queued', 'queued'])
