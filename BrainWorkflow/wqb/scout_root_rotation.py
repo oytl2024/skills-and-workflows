@@ -77,12 +77,16 @@ def remaining_root_config(config, budget, cost, *, elapsed_seconds, initial_toke
         values=(cap,limit,runtime,used,daily,tokens,elapsed_seconds,initial_tokens)
         if (config.get('scout_root_rotation') is not True or cost['reason'] is not None
                 or any(type(v) is not int or v<0 for v in values)
-                or initial_tokens<1 or budget['task_limit']!=cap or cost['limit']!=limit):
+                or (initial_tokens<1 and config.get('deterministic_probe') is not True)
+                or budget['task_limit']!=cap or cost['limit']!=limit):
             return None
         sims=min(cap-used,daily);remaining_tokens=limit-tokens;seconds=runtime-elapsed_seconds
-        if sims<2 or remaining_tokens<initial_tokens or seconds<240:
+        if sims<2 or remaining_tokens<max(1,initial_tokens) or seconds<240:
             return None
         result=deepcopy(config)
+        # A descriptive scan that found no anchor must not simply scan again.
+        # The next ordinary Start independently originates an economic root.
+        result.pop('deterministic_probe',None)
         result.update(task_simulation_cap=sims,planning_token_budget=remaining_tokens,
                       max_runtime_seconds=seconds,parallel_workflows=1,initial_hypotheses=1)
         result['research_policy'].update(parallel_workflows=1,initial_hypotheses=1)

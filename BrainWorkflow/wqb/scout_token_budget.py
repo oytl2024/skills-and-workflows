@@ -38,6 +38,9 @@ def inspect_budget(root, limit, expected_initial):
         from wqb.scout_field_contract import verified_preregistered_initials
         for directory in verified_preregistered_initials(root):
             origins.setdefault(directory.name, []).append(directory)
+        from wqb.probe_start import verified_probe_initials
+        for index,path in enumerate(verified_probe_initials(root)):
+            origins.setdefault(f'lane-{index}', []).append(path)
         # A claimed but interrupted peer round without any checkpoint is not
         # proof of a free call. The task guard prevents racing an active model.
         rounds = [_safe(p) for p in root.glob('*/scout_rounds/round-*')]

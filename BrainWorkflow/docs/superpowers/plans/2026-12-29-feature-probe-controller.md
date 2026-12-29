@@ -35,10 +35,12 @@ Files: wqb/feature_catalog.py, wqb/resource_feedback.py, wqb/compact_tree.py; te
 ## Task 3: normal-entry deterministic data probe and anchor
 - [x] Audit ordinary Start and group-owned SDK; implement the pure discovery/feature plan on bounded scoped GETs, positive-only identity dedup and deterministic rotation.
 - [x] Test component batch execution, exact accepted ledger, one bounded read-only reconciliation, unknown POST no replay and shared balance.
-- [ ] Bind probe receipt to the original acknowledged ordinary Start and exact lane; no model invocation for probe, positive no-dispatch provenance. Existing reservation fence requires a sealed economic tree; extend it narrowly for the deterministic probe phase (not a blanket exemption).
-- [ ] End-to-end normal Start with the actual group SDK request/poll/check lifecycle and receipt-bound reservation; test daily/task/time + Stop/unknown dispatch fences and no eligible/failure fallback. Component mocks alone are insufficient.
-- [ ] Persist true measured anchor and bind Scout's existing parent-based input without resimulation; distinguish descriptive probe and proposed mechanism, authenticate scope/period/metrics. First economic fork counts as depth 1 even with probe anchor; no fabricated initial comparison. Adapt history/feedback/finish/seed import to this explicit initialization.
-- [ ] Integrate one controller and standard UI entry, no direct manual experimental path. Real WQ smoke and full closure after offline tests; all costs count, formal submission excluded.
+- [x] Bind probe receipt to the original acknowledged ordinary Start and exact lane; no model invocation for probe, positive no-dispatch provenance. Existing reservation fence requires a sealed economic tree; extend it narrowly for the deterministic probe phase (not a blanket exemption).
+- [x] Exercise actual ordinary two-Start, group SDK and budget with fake HTTP transport: no-anchor completes with zero model calls and narrowed theory fallback; promising anchor reused in first economic fork, genuine fake-provider JSON through real compiler/worker, one metered call, checked child at candidate gate. Probe exact seal/read-only unknown recovery and lane fairness tests.
+- [ ] Extend ordinary probe recovery for positively identified platform rejections and test Stop/unknown outcomes across the full normal worker.
+- [x] Persist true measured anchor and bind Scout's existing parent-based input without resimulation; distinguish descriptive probe and proposed mechanism, authenticate scope/period/metrics. First economic fork counts as depth 1 even with probe anchor; no fabricated initial comparison. Adapt history/feedback/finish/seed import to this explicit initialization.
+- [x] Integrate ordinary Start and Console projection, same measured-parent Scout and deterministic Repair reservation fence; no invented economic tree or phantom fork.
+- [ ] Real WQ smoke and cross-scope closure after offline tests; all costs count, formal submission excluded.
 
 ## Task 4: observed predictions, Repair diagnostics, final verification and learning
 - [ ] Bind existing prediction_comparison to an actual precommitted observation and meaningful direction; explicitly inconclusive when comparator cannot identify. Test no economic false inference from weak Sharpe/repeated same mechanism.

@@ -150,6 +150,16 @@ def build_client(config: dict[str, Any]) -> WQBClient:
         manifest_path = Path(active) / 'run_manifest.json'
         if manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            # Incremental Scout/Probe call sites intentionally pass only the
+            # owned run context. Recover the account evidence vault from that
+            # exact manifest, not from cwd; otherwise a genuine hard pass
+            # cannot persist the correlation-check proof for the candidate gate.
+            vault=manifest.get('knowledge_root')
+            if (manifest.get('run_id')==Path(active).name and isinstance(vault,str)
+                    and Path(vault).is_absolute()):
+                if isinstance(knowledge_root,(str,Path)) and Path(knowledge_root).is_absolute() and Path(knowledge_root).resolve()!=Path(vault).resolve():
+                    raise ValueError('client evidence vault differs from the owning run')
+                client.knowledge_root=Path(vault)
             snapshot = manifest.get('start_snapshot', {})
             from wqb.resource_evidence import KNOWLEDGE_CATALOG_POLICY
             policy = snapshot.get('research_policy', {})

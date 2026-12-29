@@ -541,6 +541,10 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
     """
     result = dict(status='blocked', reason='', missing_facts=[], warnings=[], prepared_lanes=0)
     try:
+        if config.get('deterministic_probe') is True:
+            from wqb.probe_start import prepare_probe_start
+            return prepare_probe_start(paths,selected_option,authority,config,
+                                       check_cancelled=check_cancelled)
         from wqb.direct_knowledge import direct_knowledge_enabled, DIRECT_POLICY
         direct = direct_knowledge_enabled(config)
         from wqb.execution_package import package_enabled, PACKAGE_VERSION

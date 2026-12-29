@@ -131,6 +131,23 @@ def _compared(run, node, rows):
     return comparison
 
 
+def _probe_initial(run):
+    """An actually measured descriptive parent, without an economic fork."""
+    from wqb.probe_runtime import read_measured_probe
+    proof=read_measured_probe(run)
+    result=proof['result']
+    if result['status']!='anchor_selected':
+        raise ValueError('descriptive probes yielded no eligible measured Scout anchor')
+    anchor=result['anchor']
+    row=anchor['row']
+    parent=dict(row=row,fields=anchor['fields'],location=_accepted_location(run,row['expression_hash']))
+    return dict(initial_probe=proof['preparation_sha256'],source_evidence=proof['evidence'],
+        probe_origin=dict(hypothesis_status='not_proposed',feature_id=anchor['feature_id'],
+            recipe=anchor['recipe'],measured_count=result['measured_count'],identity=row['expression_hash']),
+        evaluator_sha256=_digest(_read(_safe(run,'run_manifest.json'))['start_snapshot']['tree_comparison_policy']),
+        rows=proof['rows'],parent=parent,comparison=None,rounds=[])
+
+
 def _initial(run, *, hypothesis_forks=None):
     """Rebuild initial evidence from the actual consumed plan and checked source files."""
     from wqb.tree_runtime import _collect, _sources
@@ -224,9 +241,11 @@ def _feedback(history, index, limit):
             fields=history['parent']['fields'], metrics=metrics(parent),
             failed=sorted(_check_names(parent['failed'], 'FAIL')),
             pending=sorted(_check_names(parent['pending'], 'PENDING'))),
-        previous_outcome=comparison['outcome'], previous_reasons=comparison['reasons'],
-        metric_changes={key: comparison['metric_changes'][key] for key in REQUIRED_METRICS},
-        new_baseline_failures=comparison['new_baseline_failures'],
+        previous_outcome=comparison['outcome'] if comparison is not None else 'not_compared',
+        previous_reasons=comparison['reasons'] if comparison is not None else [],
+        metric_changes={key: comparison['metric_changes'][key] for key in REQUIRED_METRICS}
+            if comparison is not None else {},
+        new_baseline_failures=comparison['new_baseline_failures'] if comparison is not None else [],
         attempts=attempt_rows)
     if _feedback_bytes(result) > FEEDBACK_MAX_BYTES:
         # Remove only optional history text, keeping all identities and metrics.
@@ -313,20 +332,40 @@ def _attempt_check_feedback(feedback, history):
 
 def _current_feedback(history, index, limit, forks, *, include_attempt_checks=True):
     """Include two source-bound contrasts in the bounded feedback."""
+    probe=history.get('probe_origin')
+    if probe is not None:
+        # All probe measurements remain in the sealed history and identity
+        # exclusions; never flood the LLM with hundreds of descriptive rows.
+        count=probe['measured_count']
+        measured=history['rows'][:count]
+        parent_id=history['parent']['row']['expression_hash']
+        ordered=sorted(measured,key=lambda r:(r['expression_hash']==parent_id,
+                         r['expression_hash']==probe['identity'],r['metrics'].get('fitness',0),
+                         r['expression_hash']),reverse=True)
+        history=dict(history,rows=ordered[:8]+history['rows'][count:])
     compact = _feedback(history, index, limit)
     if len(forks) != index-1:
         raise ValueError('incremental Scout hypothesis prefix differs from verified rounds')
     parent = history['parent']['row']['expression_hash']
     origin = next((row for row in forks if row['treatment_identity'] == parent
                    or (row['round'] == 1 and row['baseline_identity'] == parent)), None)
+    if probe is not None:
+        compact['probe_evidence']=dict(probe,model_visible_count=min(8,probe['measured_count']))
+        if not forks:
+            if index!=1 or parent!=probe['identity']:
+                raise ValueError('probe initial parent changed')
+            result=dict(compact,hypothesis_context=dict(latest_fork=None,
+                        parent_origin=dict(origin='deterministic_probe',hypothesis_status='not_proposed')))
+            return _attempt_check_feedback(result,history) if include_attempt_checks else result
     if origin is None:
         raise ValueError('incremental Scout parent hypothesis origin missing')
     latest = forks[-1]
     for budget in (HYPOTHESIS_TEXT_BYTES, 128, 0):
         # Do not duplicate the same hypothesis in the first/accepted latest fork.
-        parent_origin = _bounded_hypothesis(origin, budget)
+        parent_origin = (_bounded_hypothesis(origin, budget) if probe is None or parent!=probe['identity']
+                         else dict(origin='deterministic_probe',hypothesis_status='not_proposed'))
         parent_origin['parent_arm'] = 'baseline' if origin['baseline_identity'] == parent else 'treatment'
-        if origin['round'] == latest['round']:
+        if origin['round'] == latest['round'] and 'origin' not in parent_origin:
             for key in ('hypothesis', 'hypothesis_prefix', 'hypothesis_text_omitted'):
                 parent_origin.pop(key, None)
             parent_origin['hypothesis_ref'] = 'latest_fork'
@@ -400,12 +439,17 @@ def _round_record(run,directory,claim,package,child,location,history,*,hypothesi
     return dict(chosen,implementations=records,selected_implementation=index)
 
 
+def _first_round(config):
+    return 1 if config.get('deterministic_probe') is True else 2
+
+
 def _history(run, index, *, readonly=False, hypothesis_forks=None):
     """Revalidate earlier rounds; optional hypotheses stay outside the historical hash."""
     forks = [] if hypothesis_forks is None else hypothesis_forks
-    history = _initial(run, hypothesis_forks=forks)
     group,owner,start,config = _authority(run, readonly=readonly)
-    for number in range(2, index):
+    history = (_probe_initial(run) if _first_round(config)==1
+               else _initial(run, hypothesis_forks=forks))
+    for number in range(_first_round(config), index):
         directory = _directory(run, number)
         claim = _read(_safe(directory,'claim.json'))
         package = _read(_safe(directory,'package.json'))
@@ -463,7 +507,7 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False, accepte
     width=claim['limits'].get('simulations')
     if type(width) is not int or not 1<=width<=config.get('scout_implementation_width',1):
         raise ValueError('Scout implementation width exceeds the frozen Start')
-    if (type(index) is not int or not 2<=index<=group['scout_fork_limit'] or directory != _directory(run,index)
+    if (type(index) is not int or not _first_round(config)<=index<=group['scout_fork_limit'] or directory != _directory(run,index)
             or owner != dict(mode='incremental_scout',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
             or claim['run_id'] != run.name or claim['task_id'] != task['task_id']
             or claim['manifest_sha256'] != group['manifest_sha256'] or claim['group_revision'] != group['request_revision']
@@ -522,12 +566,12 @@ def require_feedback_progress(run, index, node, history):
     historic feedback claims/records or classify a rejected treatment as a parent.
     """
     comparison=history['comparison']
-    if comparison['outcome']!='rejected':
+    if comparison is None or comparison['outcome']!='rejected':
         return
     parent_id=history['parent']['row']['expression_hash']
     if comparison['baseline']['expression_hash']!=parent_id:
         return
-    if index==2:
+    if index==2 and history.get('probe_origin') is None:
         attachment,_=_load(run)
         previous,=(n for n in attachment['tree']['nodes'] if n['expected']['treatment']['simulation_identity']==comparison['measured_child']['expression_hash'])
     else:
@@ -563,7 +607,7 @@ def validate_parent_plan(task, tree, resources):
     for node in current_nodes(validated['tree'],identity['config'].get('scout_implementation_width',1)):
         _parent_matches(node,history['parent'])
         require_structural_extension(node)
-        if history['comparison']['outcome']=='rejected':
+        if history['comparison'] is not None and history['comparison']['outcome']=='rejected':
             directory=Path(identity['task_directory'])
             require_feedback_progress(directory.parent.parent,_read(_safe(directory,'claim.json'))['round'],node,history)
         child=node['expected']['treatment']['simulation_identity']
@@ -770,7 +814,7 @@ def _verified_rejected(run,index, *, readonly=False):
     _verify_feedback(claim,history,index,group['scout_fork_limit'],forks)
     parent=history['parent']['row']
     if (claim['history_sha256']!=_digest(history) or claim['parent']!=history['parent'] or claim['round']!=index
-            or not 2<=index<=group['scout_fork_limit'] or claim['fork_limit']!=group['scout_fork_limit']
+            or not _first_round(config)<=index<=group['scout_fork_limit'] or claim['fork_limit']!=group['scout_fork_limit']
             or claim['manifest_sha256']!=group['manifest_sha256'] or claim['config_sha256']!=_digest(config)
             or claim['group_revision']!=start['group_dispatch']['request_revision']
             or claim['request_id']!=start['request_id'] or claim['run_id']!=run.name or claim['task_id']!=task['task_id']
@@ -830,7 +874,7 @@ def _finished_view(run, *, readonly=False):
             or receipt['task_id']!=task['task_id'] or receipt['manifest_sha256']!=group['manifest_sha256']
             or receipt['request_id']!=start['request_id'] or receipt['config_sha256']!=_digest(config)
             or receipt['group_revision']!=start['group_dispatch']['request_revision']
-            or type(index) is not int or not 2<=index<=group['scout_fork_limit']+1
+            or type(index) is not int or not _first_round(config)<=index<=group['scout_fork_limit']+1
             or reason not in ('depth_limit','budget','qualified','repair_ready','resource_budget','context_bound','model_stop','token_budget','token_usage_unknown','draft_rejected','root_evidence_insufficient')):
         raise ValueError('incremental Scout finish receipt changed')
     forks=[]
@@ -842,7 +886,7 @@ def _finished_view(run, *, readonly=False):
             raise ValueError('Scout root exhaustion evidence changed')
     if receipt['history_sha256']!=_digest(history) or receipt['incumbent_sha256']!=_digest(history['parent']):
         raise ValueError('incremental Scout final history changed')
-    if any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index+(reason in ('model_stop','draft_rejected')))}
+    if any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(_first_round(config),index+(reason in ('model_stop','draft_rejected')))}
            for p in _finish_path(run).parent.iterdir()):
         raise ValueError('unexpected incremental Scout round after finish')
     if reason=='model_stop':
@@ -867,7 +911,10 @@ def _finished_view(run, *, readonly=False):
                 or (reason=='token_budget' and
                     (cost['used_tokens'] is None or cost['used_tokens']<cost['limit']))):
             raise ValueError('Scout token finish evidence changed')
-    return dict(status='finished',rows=history['rows'],incumbent=history['parent']['row'],rounds=history['rounds'],stop_reason=reason)
+    view=dict(status='finished',rows=history['rows'],incumbent=history['parent']['row'],rounds=history['rounds'],stop_reason=reason)
+    if _first_round(config)==1:
+        view.update(origin='deterministic_probe',forks_completed=len(history['rounds']))
+    return view
 
 
 def _finish(run,history,index,reason,*,cost=None,rejection_sha=None,root_evidence=None):
@@ -924,7 +971,7 @@ def advance_incremental(run):
     group,task,start,config=_authority(run)
     if _finish_path(run).exists():
         return _finished_view(run)
-    limit=group['scout_fork_limit'];index=2
+    limit=group['scout_fork_limit'];index=_first_round(config)
     while index<=limit and _directory(run,index).exists():
         if not _safe(_directory(run,index),'checked.json').is_file():
             outcome = _safe(_directory(run,index),'outcome.json')
@@ -945,7 +992,7 @@ def advance_incremental(run):
             return _unresolved_round(_directory(run,index),index)
         index+=1
     round_root=_finish_path(run).parent
-    if round_root.exists() and any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(2,index)}
+    if round_root.exists() and any(p.name.startswith('round-') and p.name not in {f'round-{n}' for n in range(_first_round(config),index)}
             for p in round_root.iterdir()):
         raise ValueError('incremental Scout round sequence changed')
     forks=[]
@@ -1031,3 +1078,48 @@ def advance_incremental(run):
     if status!='checked':
         return dict(status='unresolved',round=index)
     return dict(status='checked',round=index)
+
+
+def verify_probe_scout_dispatch(run,payload):
+    """Reservation proof for one fresh child of the measured probe lineage.
+
+    The baseline is evidence, never a new POST. This is the same sealed round
+    and typed compiler boundary used by the ordinary incremental Scout worker.
+    """
+    from wqb.generator import simulation_payload
+    from wqb.scout_execution import _nodes
+    run=Path(run).absolute()
+    if os.environ.get(CONTROL_ENV)!=str(run) or not os.environ.get(DEADLINE_ENV):
+        raise ValueError('probe Scout reservation lacks owned runtime')
+    group,task,start,config=_authority(run)
+    if _first_round(config)!=1 or _finish_path(run).exists():
+        raise ValueError('probe Scout has no active economic round')
+    for index in range(1,group['scout_fork_limit']+1):
+        directory=_directory(run,index)
+        if not directory.is_dir():
+            break
+        if _safe(directory,'checked.json').exists():
+            continue
+        claim=_read(_safe(directory,'claim.json'))
+        package=_read(_safe(directory,'package.json'))
+        owner=dict(mode='incremental_scout',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
+        history=verify_round_owner(directory,owner,sealed=True)
+        nodes=_nodes(run,package,claim,directory=directory)
+        for node in nodes:
+            workdir=_implementation_dir(directory,nodes,node)
+            if _safe(workdir,'checked.json').exists():
+                continue
+            if (not _safe(workdir,'execution.json').is_file()
+                    or _read(_safe(workdir,'execution.json'))!=dict(package_sha256=_digest(package))
+                    or any(_safe(workdir,name).exists() for name in ('results.json','unresolved.json','resume.json','resume_failure.json'))):
+                raise ValueError('probe Scout has no fresh sealed child')
+            _parent_matches(node,history['parent'])
+            require_structural_extension(node)
+            require_feedback_progress(run,index,node,history)
+            arm=node['expected']['treatment']
+            if (arm['simulation_identity'] in {r['expression_hash'] for r in history['rows']}
+                    or payload!=simulation_payload(arm['settings'],arm['expression'])):
+                raise ValueError('probe Scout reservation differs from exact sealed novel child')
+            return True
+        break
+    raise ValueError('probe Scout has no further sealed child')

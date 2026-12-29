@@ -317,9 +317,14 @@ def _lane(run: Path, state=None, progress=None) -> dict:
         if source == run.parent or source.parent != run.parent:
             raise ValueError('source must be an owning runs-root member')
     if tree_mode:
-        if tree is None:
-            raise ValueError('preplanned lane is missing frozen tree')
-        progress = _tree_progress(run, tree, successor=successor)
+        if 'probe_preparation_sha256' in manifest.get('start_snapshot',{}):
+            from wqb.probe_start import project_probe_rows
+            if tree is not None:raise ValueError('probe Console cannot mix initial tree modes')
+            progress={'rows':project_probe_rows(run,manifest)}
+        else:
+            if tree is None:
+                raise ValueError('preplanned lane is missing frozen tree')
+            progress = _tree_progress(run, tree, successor=successor)
     elif progress is not None and progress.get('source_run_dir'):
         projected_source = _safe(run.parent, Path(progress['source_run_dir']))
         if projected_source.parent != run.parent or projected_source != source:

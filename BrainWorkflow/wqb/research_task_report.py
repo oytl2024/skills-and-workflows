@@ -460,7 +460,9 @@ def render_report(task: dict) -> str:
             except (ValueError, TypeError, KeyError):
                 errors.append(dict(code='unreadable_runtime_record', path=str(path.relative_to(root))))
     for lane in lanes:
-        if (lane / 'scout_rounds').exists():
+        manifest=json.loads((lane/'run_manifest.json').read_text(encoding='utf-8'))
+        probe_lane='probe_preparation_sha256' in manifest.get('start_snapshot',{})
+        if probe_lane or (lane / 'scout_rounds').exists():
             from wqb.tree_runtime import verify_adaptive_import
             from wqb.workflow_stage_adapters import research_evidence_blocker
             try:
@@ -483,14 +485,14 @@ def render_report(task: dict) -> str:
                 from wqb.historical_exploration import _verified_unretired_rounds
                 decisions=_verified_unretired_rounds(lane)
                 routing.append(dict(lane=lane.name, adaptive_scout=dict(
-                    forks_completed=1+len(view['rounds']), stop_reason=view['stop_reason'],
-                    incumbent_identity=view['incumbent']['expression_hash'],
+                    forks_completed=view.get('forks_completed',1+len(view['rounds'])), stop_reason=view['stop_reason'],
+                    incumbent_identity=view['incumbent']['expression_hash'] if view['incumbent'] else None,
                     round_record_sha256=view['rounds'], cumulative_checked=len(view['rows']),
                     independent_confirmation='untested', same_window_selection=True),
                     adaptive_round_decisions=[dict(round=index,comparison=row['comparison'],
                         **(dict(implementation_comparisons=[r['comparison'] for r in row['implementations']],selected_implementation=row['selected_implementation']) if row.get('implementations') else {}),
                         observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'])
-                        for index,row in enumerate(decisions,2)]))
+                        for index,row in enumerate(decisions,1 if view.get('origin')=='deterministic_probe' else 2)]))
             except (OSError, ValueError, TypeError, KeyError, StopIteration, RuntimeError):
                 errors.append(dict(code='unverified_incremental_scout', lane=lane.name))
     metadata = {key: task[key] for key in ('task_id', 'selection', 'status', 'reason', 'created_at', 'ended_at')}
@@ -515,6 +517,15 @@ def render_report(task: dict) -> str:
             metadata['research_origin']='externally_seeded_backend_diagnostic'
     except (OSError,ValueError,TypeError,KeyError):
         cost_evidence['preregistered_source_verification']='unknown'
+    try:
+        from wqb.probe_start import verified_probe_initials
+        probe_sources=verified_probe_initials(root)
+        if probe_sources:
+            cost_evidence['model_free_probe_preparations']=len(probe_sources)
+            cost_evidence['probe_preparation_model_tokens']=0
+            metadata['research_origin']='descriptive_probe_then_autonomous_economic_scout'
+    except (OSError,ValueError,TypeError,KeyError):
+        cost_evidence['probe_source_verification']='unknown'
     # A ratio for bound checkpoint work only; unknown/partial receipts never become zero cost.
     measured = cost_evidence['measured_input_plus_output_tokens']
     complete_local = (measured is not None and metadata.get('research_origin')!='externally_seeded_backend_diagnostic'

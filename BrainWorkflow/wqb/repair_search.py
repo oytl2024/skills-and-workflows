@@ -1062,12 +1062,21 @@ def _adaptive_policy(run, snapshot, manifest_digest):
     _, view = verify_adaptive_import(run, require_publication=False)
     _, _, _, config = _authority(run, readonly=True)
     incumbent = view['incumbent']
+    if incumbent is None:
+        raise ValueError('no measured Scout incumbent for Repair')
     context_digest = dict(manifest_sha256=manifest_digest,
         finish_sha256=hashlib.sha256(_finish_path(run).read_bytes()).hexdigest(),
         incumbent_identity=incumbent['expression_hash'])
-    if any(row['expression_hash']==incumbent['expression_hash'] for row in view['rows'][:2]):
+    if view.get('origin')=='deterministic_probe':
+        from wqb.probe_runtime import read_measured_probe
+        proof=read_measured_probe(run)
+        if (proof['result']['status']=='anchor_selected'
+                and proof['result']['anchor']['row']==incumbent):
+            context_digest['probe_preparation_sha256']=snapshot['probe_preparation_sha256']
+            return _policy(snapshot['repair_search_policy']),_digest(context_digest)
+    elif any(row['expression_hash']==incumbent['expression_hash'] for row in view['rows'][:2]):
         return None, _digest(context_digest)
-    for index, result_hash in enumerate(view['rounds'], 2):
+    for index, result_hash in enumerate(view['rounds'], 1 if view.get('origin')=='deterministic_probe' else 2):
         directory = _directory(run,index)
         record = _read(_safe(directory,'results.json'))
         if group_digest(record) != result_hash:

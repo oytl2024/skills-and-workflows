@@ -345,8 +345,8 @@ def advance_post_schedule_stage(
         _write_qualified_candidates(root, outcome["rows"])
     if verified_tree is not None and 'adaptive_scout' in verified_tree:
         view = verified_tree['adaptive_scout']
-        artifacts['adaptive_scout'] = dict(forks_completed=1+len(view['rounds']),
-            stop_reason=view['stop_reason'], incumbent_identity=view['incumbent']['expression_hash'],
+        artifacts['adaptive_scout'] = dict(forks_completed=view.get('forks_completed',1+len(view['rounds'])),
+            stop_reason=view['stop_reason'], incumbent_identity=view['incumbent']['expression_hash'] if view['incumbent'] else None,
             independent_confirmation='untested', same_window_selection=True)
     summary_path = stage_dir / f"{stage_name}_summary.json"
     summary_path.write_text(
@@ -1178,6 +1178,9 @@ def schedule_research_stage(
     run_root = Path(run_dir)
     manifest_path = run_root / "run_manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    if 'probe_preparation_sha256' in manifest.get('start_snapshot',{}):
+        from wqb.probe_start import schedule_probe_lane
+        return schedule_probe_lane(knowledge,run_root,manifest,selected_option_id,selected_scope)
     if isinstance(manifest, dict) and "start_snapshot" in manifest:
         selected, scope, ledger, templates, benchmark_rules = _snapshot_schedule_inputs(
             manifest.get("start_snapshot"), selected_option_id, selected_scope

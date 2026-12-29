@@ -241,3 +241,23 @@ class RotationRuntimeTests(unittest.TestCase):
             self.assertEqual(calls,[pid,child['task_id']])
             self.assertEqual(read_task(root,child['task_id'])['status'],'stopped')
             self.assertTrue((_directory(root,pid)/CANCELLED).exists())
+
+
+class ProbeFallbackBudgetTests(unittest.TestCase):
+    def test_verified_model_free_probe_leaves_budget_for_theory_first_root(self):
+        from wqb.scout_root_rotation import remaining_root_config
+        config=dict(scout_root_rotation=True,deterministic_probe=True,task_simulation_cap=30,
+                    planning_token_budget=400000,max_runtime_seconds=3600,parallel_workflows=2,
+                    plan_depth=5,research_policy=dict(parallel_workflows=2),selected_scope=dict(region='USA'))
+        budget=dict(task_limit=30,task_used=12,remaining=100)
+        cost=dict(limit=400000,used_tokens=0,reason=None)
+        result=remaining_root_config(config,budget,cost,elapsed_seconds=300,initial_tokens=0)
+        self.assertEqual(result['task_simulation_cap'],18)
+        self.assertEqual(result['planning_token_budget'],400000)
+        self.assertEqual(result['max_runtime_seconds'],3300)
+        self.assertIsNot(result.get('deterministic_probe'),True)
+        self.assertEqual(result['selected_scope'],config['selected_scope'])
+        self.assertIsNone(remaining_root_config(dict(config,deterministic_probe=False),budget,cost,
+                                                elapsed_seconds=300,initial_tokens=0))
+        self.assertIsNone(remaining_root_config(config,budget,dict(cost,reason='token_usage_unknown'),
+                                                elapsed_seconds=300,initial_tokens=0))

@@ -38,6 +38,10 @@ def _retire_completed_package(run: Path, owner_id: str, now: str) -> dict | None
     from wqb.execution_package import package_enabled
     from wqb.execution_package_lifecycle import retire_execution_package
     manifest = _read(run / 'run_manifest.json')
+    if 'probe_preparation_sha256' in manifest.get('start_snapshot',{}):
+        # The existing retirement format is an economic tree format. Keep all
+        # descriptive receipts intact rather than archive an invented tree.
+        return dict(status='deferred',reason='probe_evidence_retained',run_id=run.name)
     if not package_enabled(manifest.get('start_snapshot', {})):
         return None
     try:

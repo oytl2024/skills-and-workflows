@@ -154,12 +154,86 @@ def _adaptive_import(run, tree, sources, rows):
     return receipt, data, view
 
 
+def _probe_projection(run):
+    """Authenticated alternative initial evidence; no invented baseline pair."""
+    from wqb.probe_runtime import read_measured_probe
+    from wqb.scout_rounds import _finished_view,_finish_path
+    from wqb.research_group import _digest
+    proof=read_measured_probe(run)
+    if proof['result']['status']=='no_promising_signal':
+        rounds=_safe(run,'scout_rounds')
+        if rounds.exists() and any(rounds.iterdir()):
+            raise ValueError('probe no-anchor outcome has unexpected economic rounds')
+        view=dict(status='finished',rows=proof['rows'],incumbent=None,rounds=[],
+                  stop_reason='probe_no_anchor',origin='deterministic_probe',forks_completed=0)
+        finish_sha=None
+    else:
+        view=_finished_view(run,readonly=True)
+        finish_sha=hashlib.sha256(_finish_path(run).read_bytes()).hexdigest()
+    rows=view['rows']
+    if (view.get('origin')!='deterministic_probe'
+            or view.get('forks_completed')!=len(view['rounds'])
+            or len(rows)!=len(validate_checked_rows(rows))
+            or rows[:len(proof['rows'])]!=proof['rows']):
+        raise ValueError('probe Scout cumulative evidence changed')
+    incumbent=view['incumbent']['expression_hash'] if view['incumbent'] is not None else None
+    initial_sha=_digest_text(_canonical_rows(proof['rows']))
+    context=dict(origin='deterministic_probe',preparation_sha256=proof['preparation_sha256'],
+        source_evidence=proof['evidence'],initial_sha256=initial_sha,rounds=view['rounds'])
+    tree_digest=_digest(context)
+    tree=dict(run_id=run.name,status='finished',origin='deterministic_probe',tree_digest=tree_digest,
+              probe_preparation_sha256=proof['preparation_sha256'],decision_id=_digest(view),
+              retained_expression_hashes=[incumbent] if incumbent is not None else [],
+              forks_completed=view['forks_completed'],stop_reason=view['stop_reason'])
+    data=_canonical_rows(rows)
+    receipt=dict(mode='preplanned_tree',origin='deterministic_probe',target_run_id=run.name,
+        tree_digest=tree_digest,decision_id=tree['decision_id'],source_evidence=proof['evidence'],
+        adaptive_scout=dict(finish_sha256=finish_sha,probe_result_sha256=_digest(proof['result']),
+                            initial_sha256=initial_sha,incumbent_identity=incumbent),
+        imported_artifacts=[dict(name='all_alphas.jsonl',sha256=_digest_text(data))])
+    return tree,receipt,data,view
+
+
+def publish_probe_scout(run,now):
+    """Publish the real checked source and subsequent economic rounds once."""
+    run=Path(run).absolute()
+    tree,receipt,data,view=_probe_projection(run)
+    path=_safe(run,'runtime/tree_execution.json')
+    imported=_safe(run,'stages/scout_seed/scout_seed_import.json')
+    target=_safe(run,'all_alphas.jsonl')
+    if path.exists():
+        if json.loads(path.read_text(encoding='utf-8'))!=tree:
+            raise ValueError('probe execution projection changed')
+    else:
+        _write(path,tree)
+    if imported.exists():
+        saved=json.loads(imported.read_text(encoding='utf-8'))
+        if {k:v for k,v in saved.items() if k!='imported_at'}!=receipt:
+            raise ValueError('probe Scout import changed')
+        if target.exists():
+            from wqb.pending_check_recovery import verify_adaptive_check_recovery
+            verify_adaptive_check_recovery(run,view['rows'])
+            return tree
+    else:
+        if target.exists():raise ValueError('probe cannot overwrite existing research')
+        _write(imported,dict(receipt,imported_at=now))
+    if target.exists():raise ValueError('probe publication conflict')
+    temporary=target.with_suffix('.jsonl.tmp')
+    temporary.write_bytes(data.encode('utf-8'))
+    replace_staged_path(temporary,target)
+    return tree
+
+
 def verify_adaptive_import(run: Path, *, require_publication=True):
     """Authenticate original and cumulative Scout evidence without live execution authority."""
     run = Path(run).resolve()
     tree = json.loads(_safe(run, 'runtime/tree_execution.json').read_text(encoding='utf-8'))
-    sources = _sources(run, require_all=True)
-    receipt, data, view = _adaptive_import(run, tree, sources, _collect(run, sources))
+    if tree.get('origin')=='deterministic_probe':
+        expected,receipt,data,view=_probe_projection(run)
+        if tree!=expected:raise ValueError('probe Scout execution projection changed')
+    else:
+        sources = _sources(run, require_all=True)
+        receipt, data, view = _adaptive_import(run, tree, sources, _collect(run, sources))
     saved = json.loads(_safe(run, 'stages/scout_seed/scout_seed_import.json').read_text(encoding='utf-8'))
     if {k:v for k,v in saved.items() if k != 'imported_at'} != receipt:
         raise ValueError('incremental Scout import receipt changed')
@@ -313,6 +387,39 @@ def _daily_pair_wait(run: Path, tree: dict, now: str, needed: int) -> dict:
                 required_pair_count=needed)
 
 
+def _continue_probe_scout(run,config,now,enable_live_api):
+    """Drive the descriptive phase before the existing economic Scout."""
+    if not enable_live_api:
+        return dict(next_action='enable-live-api-required')
+    from wqb.probe_runtime import execute_probe_step
+    from wqb.scout_rounds import advance_incremental
+    result=execute_probe_step(run,config)
+    state=result['status']
+    if state in ('checked_batch','awaiting_recovery'):
+        return dict(next_action='workflow-auto-continue',probe=result)
+    if state=='budget_exhausted':
+        from wqb.daily_simulation_budget import read_daily_budget
+        budget=read_daily_budget(run)
+        if not budget['remaining']:
+            return dict(next_action='daily-budget-wait',daily_simulation_budget=budget,probe=result)
+        return dict(next_action='task-simulation-budget-exhausted',probe=result)
+    if state=='no_promising_signal':
+        # No economic tree or incumbent is fabricated. Finish this descriptive
+        # phase and allow the ordinary continuation controller to use the
+        # original remaining budget for a fresh theory-first root.
+        tree=publish_probe_scout(run,now)
+        return dict(next_action='workflow-auto-continue',tree=tree,tree_complete=True,probe=result)
+    if state!='anchor_selected':
+        return dict(next_action='maintenance-blocker',probe=result)
+    adaptive=advance_incremental(run)
+    if adaptive['status']=='finished':
+        tree=publish_probe_scout(run,now)
+        return dict(next_action='workflow-auto-continue',tree=tree,tree_complete=True,
+                    adaptive_scout=adaptive,probe=result)
+    return dict(next_action='workflow-auto-continue' if adaptive['status']=='checked' else 'maintenance-blocker',
+                adaptive_scout=adaptive,probe=result)
+
+
 def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = False,
                   source_batch_runner=None, complete_in_flight_runner=None, retry_planned_runner=None,
                   correction_planner=None) -> dict:
@@ -328,6 +435,10 @@ def continue_tree(run: Path, config: dict, now: str, *, enable_live_api: bool = 
             _boundary(run)
         except RuntimePaused as error:
             return dict(next_action='runtime-paused', message=str(error))
+        manifest_path=_safe(run,'run_manifest.json')
+        if manifest_path.exists() and 'probe_preparation_sha256' in json.loads(
+                manifest_path.read_text(encoding='utf-8')).get('start_snapshot',{}):
+            return _continue_probe_scout(run,config,now,enable_live_api)
         successor = _safe(run, SUCCESSOR_ACTIVATION_PATH).exists()
         attachment, snapshot = _load(run, successor=successor)
         sources = _sources(run, successor=successor)

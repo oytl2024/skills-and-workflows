@@ -162,11 +162,12 @@ def _task_balance(run: Path, ledger: dict) -> dict:
     used = sum(ledger['run_totals'].get(lane['run_id'], 0) for lane in group['lanes'])
     result = dict(task_limit=cap, task_used=used, task_remaining=max(0, cap - used))
     if group.get('scout_launch') is True and len(group['lanes']) > 1:
-        # Every new adaptive lane starts with two charged evaluations. Preserve
-        # that minimum attempt capacity for its peers before spending on extra
-        # Scout forks or Repair. Counts are from the same locked lifetime
+        # Every new adaptive lane reserves two evaluations for economic roots.
+        # Probe lanes additionally reserve their exact frozen descriptive
+        # candidate count so an earlier lane cannot starve a later probe.
+        # Counts are from the same locked lifetime
         # ledger as the task cap, including uncertain or failed attempts.
-        reserved = sum(max(0, 2 - ledger['run_totals'].get(lane['run_id'], 0))
+        reserved = sum(max(0, lane.get('minimum_attempts',2) - ledger['run_totals'].get(lane['run_id'], 0))
                        for lane in group['lanes'] if lane['run_id'] != run.name)
         result['task_lane_remaining'] = max(0, result['task_remaining'] - reserved)
     return result

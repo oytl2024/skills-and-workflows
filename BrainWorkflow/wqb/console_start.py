@@ -30,7 +30,7 @@ MAINTENANCE_INCENTIVES = {'knowledge_refresh', 'theme', 'competition'}
 PREPARING_STATUSES = {"preparing", "validating"}
 START_CONFIG_FIELDS = (
     'instrument_type', 'region', 'universe', 'delay', 'language', 'neutralization', 'decay',
-    'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor', 'scout_reasoning_effort', 'scout_implementation_width', 'scout_root_rotation',
+    'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'ai_executor', 'scout_reasoning_effort', 'scout_implementation_width', 'scout_root_rotation', 'deterministic_probe',
     'request_timeout_seconds', 'max_retries', 'base_backoff_seconds', 'max_alphas_per_round',
     'max_rounds', 'runtime_max_steps', 'runtime_no_progress_limit', 'max_runtime_seconds',
     'max_recoveries', 'live_api_enabled', 'parallel_workflows', 'plan_depth', 'initial_hypotheses', 'task_simulation_cap', 'planning_token_budget', 'scout_launch', 'pause_after_seal',
@@ -161,6 +161,15 @@ def load_start_config(paths) -> dict:
             clean['scout_launch']=True
         else:
             clean.pop('scout_launch',None)
+    probe=clean.pop('deterministic_probe',False)
+    if type(probe) is not bool:
+        raise ValueError('deterministic_probe must be boolean')
+    if probe and modern and clean.get('scout_launch') is True:
+        lanes=clean.get('parallel_workflows',clean['research_policy'].get('parallel_workflows',2))
+        if type(lanes) is not int or lanes<1:
+            raise ValueError('invalid deterministic probe lane count')
+        if clean['task_simulation_cap']>=3*lanes:
+            clean['deterministic_probe']=True
     correction = clean['research_policy'].get('platform_correction_model_attempts', 0)
     if type(correction) is not int or correction not in (0, 1):
         raise ValueError('platform_correction_model_attempts must be integer 0 or 1')

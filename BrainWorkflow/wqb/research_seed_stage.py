@@ -75,15 +75,18 @@ def prepare_seed_selection(run: Path, rows: list[dict]) -> dict:
         tree, view = verify_adaptive_import(run, require_publication=False)
         from wqb.pending_check_recovery import verify_adaptive_check_recovery
         checked=verify_adaptive_check_recovery(run,view['rows'],require_publication=False)
-        incumbent, = [normalize_measured_row(row,run.name) for row in checked
-                      if row['expression_hash']==view['incumbent']['expression_hash']]
-        retained = [incumbent['expression_hash']]
-        # Seed receives classified rows; classification is re-derived from the
-        # benchmark rules. Never accept a changed measured incumbent.
-        def measured(row):
-            return {k:v for k,v in row.items() if k != 'benchmark_label'}
-        if [measured(row) for row in normalized if row.get('expression_hash') in retained] != [measured(incumbent)]:
-            raise ValueError('incremental Scout Seed differs from verified incumbent')
+        if view.get('stop_reason')=='probe_no_anchor' and view['incumbent'] is None:
+            retained=[]
+        else:
+            incumbent, = [normalize_measured_row(row,run.name) for row in checked
+                          if row['expression_hash']==view['incumbent']['expression_hash']]
+            retained = [incumbent['expression_hash']]
+            # Seed receives classified rows; classification is re-derived from the
+            # benchmark rules. Never accept a changed measured incumbent.
+            def measured(row):
+                return {k:v for k,v in row.items() if k != 'benchmark_label'}
+            if [measured(row) for row in normalized if row.get('expression_hash') in retained] != [measured(incumbent)]:
+                raise ValueError('incremental Scout Seed differs from verified incumbent')
     else:
         retained = tree.get('retained_expression_hashes')
     if not isinstance(retained, list) or not all(isinstance(value, str) for value in retained):

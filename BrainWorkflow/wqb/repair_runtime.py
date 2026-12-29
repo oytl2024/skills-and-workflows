@@ -472,3 +472,54 @@ class RepairRuntimeExecutor:
             recorder.append_jsonl("simulation_events.jsonl", {"event": "CHECKED", "alpha_id": alpha_id, **variant})
             checked[identity] = row
         return [checked[variant["expression_hash"]] for variant in variants]
+
+
+def verify_probe_repair_dispatch(run,payload):
+    """Only a deterministic, consumed Repair journal may submit after probe Scout."""
+    import os
+    from wqb.runtime_control import CONTROL_ENV,DEADLINE_ENV
+    from wqb.scout_rounds import _authority
+    from wqb.tree_runtime import verify_adaptive_import
+    from wqb.semantic_compilation import _safe
+    from wqb.research_group import _read
+    from wqb.repair_policy import verify_consumed_plan
+    from wqb.generator import simulation_payload
+    run=Path(run).absolute()
+    if os.environ.get(CONTROL_ENV)!=str(run) or not os.environ.get(DEADLINE_ENV):
+        raise ValueError('probe Repair reservation lacks owned runtime')
+    _,_,_,config=_authority(run)
+    _,view=verify_adaptive_import(run,require_publication=False)
+    if config.get('deterministic_probe') is not True or view.get('incumbent') is None:
+        raise ValueError('probe Repair lacks measured incumbent')
+    receipt=_read(_safe(run,'stages/repair/repair_execution.json'))
+    if receipt.get('run_id')!=run.name:raise ValueError('Repair scheduler owner changed')
+    matches=[]
+    for attempt in receipt.get('attempts',[]):
+        plan=attempt.get('plan',{})
+        variants=plan.get('variants',[])
+        if (attempt.get('phase') not in ('ready','waiting') or attempt.get('legacy') is not False
+                or attempt.get('max_simulations')!=1 or len(variants)!=1):
+            continue
+        variant=variants[0]
+        if payload==simulation_payload(variant['settings'],variant['expression']):
+            matches.append((attempt,plan,variant))
+    if len(matches)!=1:raise ValueError('no unique deterministic Repair reservation')
+    attempt,plan,variant=matches[0]
+    saved=verify_consumed_plan(run,plan)
+    if saved.get('status')!='consumed':
+        raise ValueError('Repair plan was not consumed before POST')
+    aid=variant['parent_alpha_id'];parent=variant['parent_expression_hash']
+    if aid!=attempt['parent_alpha_id'] or parent!=attempt['parent_expression_hash']:
+        raise ValueError('Repair parent changed')
+    sub=_safe(run,'stages/repair/parents/'+aid+'-'+parent[:12]+'/iterations/'+_iteration_key(run,plan['evidence_digest']))
+    expected=dict(parent_alpha_id=aid,parent_expression_hash=parent,maximum=1,variants=[variant])
+    if _read(_safe(sub,'repair_plan.json'))!=expected:
+        raise ValueError('Repair execution plan changed')
+    journal=_safe(sub,'simulation_events.jsonl')
+    if not journal.is_file():raise ValueError('Repair submit intent missing')
+    events=RunRecorder(sub).read_jsonl('simulation_events.jsonl')
+    prior=[e for e in events if e.get('expression_hash')==variant['expression_hash']]
+    if (not prior or prior[-1]!=dict(event='SUBMIT_INTENT',**variant)
+            or any(e.get('event') in ('SUBMITTED','CHECKED','ERROR') for e in prior[:-1])):
+        raise ValueError('Repair submission is not a fresh exact intent')
+    return True

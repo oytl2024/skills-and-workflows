@@ -90,4 +90,14 @@ def research_outcome(run_dir: str | Path) -> dict[str, Any]:
         outcome = ("pending_review" if counts["pending_review"] else
                    "repairable_signal" if counts["repairable_signal"] else
                    "qualified" if counts["hard_pass"] else "no_signal")
+    elif (root/'all_alphas.jsonl').is_file() and (root/'all_alphas.jsonl').stat().st_size==0:
+        # Empty is not a general measurement outcome. Only the exact verified
+        # no-eligible-probe receipt establishes a completed no-signal phase.
+        manifest=root/'run_manifest.json'
+        if manifest.is_file() and 'probe_preparation_sha256' in json.loads(
+                manifest.read_text(encoding='utf-8')).get('start_snapshot',{}):
+            from wqb.tree_runtime import verify_adaptive_import
+            _,view=verify_adaptive_import(root)
+            if view.get('stop_reason')=='probe_no_anchor' and view['rows']==[]:
+                outcome='no_signal'
     return {"outcome": outcome, "checked_count": len(rows), "counts": counts, "rows": classified}

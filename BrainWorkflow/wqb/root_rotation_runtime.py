@@ -29,6 +29,19 @@ def _stamp(value):
 
 def _initial_cost(run_root, lanes):
     from wqb.research_task_report import _planning_tokens
+    from wqb.console_start import read_start_request
+    if read_start_request(run_root).get('preplanned_config',{}).get('deterministic_probe') is True:
+        from wqb.probe_start import verified_probe_initials
+        if len(verified_probe_initials(run_root))!=lanes:return None
+        # Only genuine metered first-economic-round receipts estimate the
+        # next theory call. A wholly model-free probe has no empirical cost.
+        paths=list(run_root.glob('*/scout_rounds/round-1/stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json'))
+        if not paths:
+            return 0 if not list(run_root.glob('*/scout_rounds/round-*')) else None
+        totals=[_planning_tokens([_safe(path)]) for path in paths]
+        if any(t['uncertain_attempts'] or t['unreadable_receipts'] or not t['measured_input_plus_output_tokens'] for t in totals):
+            return None
+        return max(t['measured_input_plus_output_tokens'] for t in totals)
     paths=list(run_root.glob('start_preflight/preplanned/*/retrieval/lane-*/stages/ai/ai_checkpoint_runs/*/*/planning_token_usage.json'))
     if len(paths)!=lanes:
         return None
@@ -53,8 +66,8 @@ def _completed_root(run):
         return None
     from wqb.tree_runtime import verify_adaptive_import
     _,view=verify_adaptive_import(run,require_publication=False)
-    if view.get('stop_reason') in ('root_evidence_insufficient','depth_limit'):
-        return dict(reason=view['stop_reason'],sha256=_digest(view),forks=1+len(view['rounds']))
+    if view.get('stop_reason') in ('root_evidence_insufficient','depth_limit','probe_no_anchor'):
+        return dict(reason=view['stop_reason'],sha256=_digest(view),forks=view.get('forks_completed',1+len(view['rounds'])))
     return None
 
 
@@ -85,7 +98,8 @@ def make_rotation_receipt(root, task_id, *, now=None):
     lanes=[_safe(run_root/lane['run_id']) for lane in group['lanes']]
     # An extra ambiguous POST outside an otherwise complete measured prefix
     # must still stop the whole campaign, rather than hide it behind a new root.
-    reservations=_read(_safe(root/'research_groups/simulation_reservations.json'))
+    path=_safe(root/'research_groups/simulation_reservations.json')
+    reservations=_read(path) if path.exists() else {}
     if any(row.get('group_id')==group['group_id'] and row.get('submission_status') not in ('sent','not_sent','rejected_429')
            for row in reservations.values()):
         return None
@@ -103,7 +117,8 @@ def make_rotation_receipt(root, task_id, *, now=None):
     measured=_planning_tokens(receipt_paths)
     if (measured['unreadable_receipts'] or measured['uncertain_attempts']
             or measured['measured_attempts']<sum(item['forks'] for item in evidence)
-            or measured['measured_input_plus_output_tokens']!=cost['used_tokens']):
+            or (measured['measured_input_plus_output_tokens'] if measured['measured_attempts'] else
+                (0 if config.get('deterministic_probe') is True and cost['reason'] is None else None))!=cost['used_tokens']):
         return None
     created=_stamp(row['created_at'])
     deadline=created+timedelta(seconds=config['max_runtime_seconds'])

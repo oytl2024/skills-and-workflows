@@ -106,6 +106,13 @@ def _prepared(paths, group: Path) -> tuple[dict, list]:
         if manifest.get('run_id') != run.name or _safe(manifest['knowledge_root']) != _safe(paths.knowledge_root):
             raise ValueError('prepared lane manifest identity mismatch')
         snapshot = manifest.get('start_snapshot')
+        if isinstance(snapshot,dict) and 'probe_preparation_sha256' in snapshot:
+            from wqb.console_start import read_start_request
+            from wqb.probe_start import verify_prepared_probe_lane
+            config=read_start_request(root).get('preplanned_config',{})
+            verify_prepared_probe_lane(paths,run,manifest,row,config)
+            results.append((run,manifest,discovery.state))
+            continue
         _validate_prepared_resource_context(run, paths.knowledge_root, snapshot, discovery.state)
         from wqb.workflow_stage_adapters import _snapshot_schedule_inputs
         _snapshot_schedule_inputs(snapshot, manifest['selected_option_id'], manifest['selected_scope'])

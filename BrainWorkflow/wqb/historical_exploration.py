@@ -227,7 +227,7 @@ def _verified_unretired_rounds(run):
     if history.get('status')!='finished' or not isinstance(digests,list) or len(digests)>16:
         raise ValueError('unverified or excessive adaptive history')
     records=[]
-    for index,digest in enumerate(digests,2):
+    for index,digest in enumerate(digests,1 if history.get('origin')=='deterministic_probe' else 2):
         path=_safe(run/'scout_rounds'/f'round-{index}'/'results.json')
         if not path.is_relative_to(run) or path.stat().st_size>2_000_000:
             raise ValueError('adaptive history result outside bounded run')

@@ -430,8 +430,13 @@ def _advance_unlocked(run: Path, now: str, result: dict) -> dict:
     """Input: run Path, timestamp str, result dict. Output: decision dict. Validate then journal under round lock."""
     from wqb.research_seed_stage import preplanned_research_enabled
     if preplanned_research_enabled(run):
-        from wqb.research_tree import _load
-        _load(run)
+        manifest=_read(run/'run_manifest.json')
+        if 'probe_preparation_sha256' in manifest.get('start_snapshot',{}):
+            from wqb.tree_runtime import verify_adaptive_import
+            verify_adaptive_import(run,require_publication=False)
+        else:
+            from wqb.research_tree import _load
+            _load(run)
         prior = _read(run / ROUND_STATE_FILENAME)
         if prior.get('pending_transition'):
             raise ValueError('preplanned run has a legacy pending round transition; reconcile original evidence')

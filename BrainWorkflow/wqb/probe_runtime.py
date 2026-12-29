@@ -12,7 +12,7 @@ from wqb.lockfile import json_lock_transition_guard
 from wqb.probe_plan import select_probe_anchor
 from wqb.research_group import _read, _write
 from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV, check_submission_allowed
-from wqb.scout_rounds import (_authority as scout_authority, _accepted_location,
+from wqb.scout_rounds import (_accepted_location,
                               _allowance, _RECOVERABLE_ACCEPTED_READ_ERRORS)
 from wqb.semantic_compilation import _safe
 from wqb.simulation_request_policy import CONSERVATIVE_BATCH_CEILING
@@ -45,10 +45,11 @@ def verify_probe_binding(run, bundle, manifest, group, config):
         raise ValueError('probe preparation is not bound to the original Start')
 
 
-def _authority(run):
+def _authority(run, *, readonly=False):
     from wqb.probe_resource_preparation import verify_probe_preparation
     from wqb.research_group import _digest as group_digest
-    group, task, start, config = scout_authority(run)
+    from wqb.scout_rounds import _authority as scout_authority
+    group, task, start, config = scout_authority(run, readonly=readonly)
     manifest = _read(_safe(run, 'run_manifest.json'))
     marker = _read(_safe(run, 'runtime/group_initialization.json'))
     if marker != dict(group_id=group['group_id'], manifest_sha256=group['manifest_sha256'],
@@ -225,3 +226,33 @@ def execute_probe_step(run, config):
                        {'error_type': type(error).__name__})
                 return {'status': 'unresolved' if resuming else 'awaiting_recovery'}
         return select_probe_anchor(plan, rows, period, run_dir=run)
+
+
+def read_measured_probe(run):
+    """Rebuild complete descriptive evidence from exact owned WQ receipts.
+
+    No dispatch, re-query, or fabricated economic comparison. Can authenticate
+    retired (read-only) authority; incomplete or changed evidence is rejected.
+    """
+    run=Path(run).absolute()
+    bundle=_authority(run,readonly=True)
+    plan=bundle['plan']
+    rows=[]; evidence=[]
+    root=_safe(run,'probe_runtime')
+    for offset in range(0,len(plan['candidates']),CONSERVATIVE_BATCH_CEILING):
+        batch=plan['candidates'][offset:offset+CONSERVATIVE_BATCH_CEILING]
+        workdir=_safe(root,f'batch-{offset}')
+        claim=dict(preparation_sha256=bundle['receipt_sha256'],offset=offset,
+                   candidates=[c['simulation_identity'] for c in batch])
+        if _read(_safe(workdir,'execution.json'))!=claim:
+            raise ValueError('probe execution binding changed')
+        location=_batch_location(run,batch)
+        measured=_checked(workdir,claim,location)
+        if {r['expression_hash'] for r in measured}!=set(claim['candidates']):
+            raise ValueError('probe checked batch incomplete')
+        rows.extend(measured)
+        evidence.append(dict(offset=offset,results_sha256=_read(_safe(workdir,'checked.json'))['results_sha256']))
+    result=select_probe_anchor(plan,rows,plan['measurement_period'],run_dir=run)
+    if result['status'] not in ('anchor_selected','no_promising_signal'):
+        raise ValueError('probe evidence incomplete')
+    return dict(preparation_sha256=bundle['receipt_sha256'],evidence=evidence,rows=rows,result=result)

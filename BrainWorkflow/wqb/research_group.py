@@ -105,7 +105,16 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_si
         if (not isinstance(plan, dict) or not SAFE_ID.fullmatch(str(plan.get('run_id', '')))
                 or not DIGEST.fullmatch(str(plan.get('plan_digest', '')))):
             raise ValueError('invalid lane identity or frozen plan digest')
-        lanes.append(dict(run_id=plan['run_id'], plan_digest=plan['plan_digest']))
+        lane=dict(run_id=plan['run_id'],plan_digest=plan['plan_digest'])
+        if 'minimum_attempts' in plan:
+            if (scout_launch is not True or type(plan['minimum_attempts']) is not int
+                    or plan['minimum_attempts']<2):
+                raise ValueError('lane minimum requires a frozen incremental launch')
+            lane['minimum_attempts']=plan['minimum_attempts']
+        lanes.append(lane)
+    if any('minimum_attempts' in lane for lane in lanes):
+        if sum(lane.get('minimum_attempts',2) for lane in lanes)>task_simulation_cap:
+            raise ValueError('lane minimum attempts exceed shared task cap')
     if (len({p['run_id'] for p in lanes}) != len(lanes)
             or len({p['plan_digest'] for p in lanes}) != len(lanes)):
         raise ValueError('duplicate lane or plan')
@@ -136,7 +145,7 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_si
             run = root / lane['run_id']
             run.mkdir()
             _write(run / 'research_group_binding.json', dict(group_id=group.name,
-                manifest_sha256=_digest(manifest), run_id=lane['run_id'], plan_digest=lane['plan_digest']))
+                manifest_sha256=_digest(manifest), **lane))
     return read_group(group)
 
 
@@ -162,6 +171,11 @@ def read_group(group: Path) -> dict:
     if ('scout_launch' in manifest
             and (manifest['scout_launch'] is not True or manifest.get('scout_fork_limit') is None)):
         raise ValueError('invalid incremental Scout launch grant')
+    if any('minimum_attempts' in lane for lane in manifest['lanes']):
+        if (manifest.get('scout_launch') is not True or any(type(lane.get('minimum_attempts',2)) is not int
+                or lane.get('minimum_attempts',2)<2 for lane in manifest['lanes'])
+                or sum(lane.get('minimum_attempts',2) for lane in manifest['lanes'])>manifest['task_simulation_cap']):
+            raise ValueError('invalid frozen lane attempt minimum')
     for lane in manifest['lanes']:
         if not SAFE_ID.fullmatch(lane['run_id']):
             raise ValueError('unsafe group member')
@@ -454,10 +468,26 @@ def reserve_payloads(run: Path, payload) -> list[str]:
         from wqb.research_tree import _load
         from wqb.scout_hypothesis import require_pair_extension
         try:
-            attachment, _ = _load(run)
-            from wqb.scout_implementation import current_nodes
-            for node in current_nodes(attachment['tree']):
-                require_pair_extension(node['pair_receipt']['experiment'])
+            manifest_path=run/'run_manifest.json'
+            snapshot=(_read(manifest_path,max_bytes=MAX_SCIENTIFIC_MANIFEST_BYTES).get('start_snapshot',{})
+                      if manifest_path.is_file() else {})
+            if 'probe_preparation_sha256' in snapshot:
+                # Descriptive plans have no economic tree until WQ measures
+                # them. Admit only the exact original Start-bound probe slot.
+                if (run/'stages'/'repair'/'repair_execution.json').is_file():
+                    from wqb.repair_runtime import verify_probe_repair_dispatch
+                    verify_probe_repair_dispatch(run,payload)
+                elif (run/'scout_rounds'/'round-1').exists():
+                    from wqb.scout_rounds import verify_probe_scout_dispatch
+                    verify_probe_scout_dispatch(run,payload)
+                else:
+                    from wqb.probe_runtime import verify_probe_dispatch
+                    verify_probe_dispatch(run,payloads)
+            else:
+                attachment, _ = _load(run)
+                from wqb.scout_implementation import current_nodes
+                for node in current_nodes(attachment['tree']):
+                    require_pair_extension(node['pair_receipt']['experiment'])
         except (ValueError, OSError, TypeError, KeyError) as error:
             raise RuntimePaused('current Scout hypothesis boundary: '+str(error)) from error
     identities = [simulation_identity_hash(p['regular'], p['settings']) for p in payloads]

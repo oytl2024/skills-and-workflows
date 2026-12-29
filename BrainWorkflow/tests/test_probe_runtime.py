@@ -135,3 +135,172 @@ class ProbeRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):verify_probe_dispatch(self.run,list(reversed(payloads)))
             (workdir/'unresolved.json').write_text(json.dumps(dict(error_type='ReadTimeout')))
             with self.assertRaises(ValueError):verify_probe_dispatch(self.run,payloads)
+
+    def test_probe_history_is_reconstructed_not_a_fabricated_economic_comparison(self):
+        from wqb.probe_runtime import read_measured_probe
+        from wqb.probe_plan import _digest
+        from wqb.scout_rounds import _current_feedback
+        workdir=self.run/'probe_runtime'/'batch-0';workdir.mkdir(parents=True)
+        claim=dict(preparation_sha256=self.bundle['receipt_sha256'],offset=0,
+                   candidates=[c['simulation_identity'] for c in self.plan['candidates']])
+        record=dict(claim=claim,location_sha256=_digest(self.location),rows=self.rows)
+        (workdir/'execution.json').write_text(json.dumps(claim))
+        (workdir/'results.json').write_text(json.dumps(record))
+        (workdir/'checked.json').write_text(json.dumps(dict(results_sha256=_digest(record))))
+        with (patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime._accepted_location',return_value=self.location)):
+            proof=read_measured_probe(self.run)
+            self.assertEqual(proof['result']['status'],'anchor_selected')
+            self.assertEqual(proof['rows'],self.rows)
+            self.assertEqual(proof['result']['hypothesis_status'],'not_proposed')
+            from wqb.scout_rounds import _probe_initial
+            from wqb.group_preparation import TREE_COMPARISON_POLICY
+            from wqb.benchmark_rules import (default_benchmark_rules,benchmark_rule_to_dict,
+                benchmark_rulebook_digest,START_SNAPSHOT_VERSION)
+            rules=default_benchmark_rules()
+            (self.run/'run_manifest.json').write_text(json.dumps(dict(start_snapshot=dict(
+                artifact_binding_version=START_SNAPSHOT_VERSION,tree_comparison_policy=TREE_COMPARISON_POLICY,
+                benchmark_rulebook=dict(path='script/default-benchmark-rules-v1',
+                    rules=[benchmark_rule_to_dict(r) for r in rules],sha256=benchmark_rulebook_digest(rules))))))
+            with patch('wqb.scout_rounds._accepted_location',return_value=self.location):
+                history=_probe_initial(self.run)
+            self.assertIsNone(history['comparison'])
+            self.assertEqual(history['rounds'],[])
+            feedback=_current_feedback(history,1,5,[])
+            self.assertEqual(feedback['previous_outcome'],'not_compared')
+            self.assertEqual(feedback['metric_changes'],{})
+            self.assertEqual(feedback['hypothesis_context']['parent_origin']['hypothesis_status'],'not_proposed')
+            self.assertEqual(feedback['parent']['identity'],proof['result']['anchor']['row']['expression_hash'])
+            altered=deepcopy(record);altered['rows'][0]['metrics']['sharpe']=3.
+            (workdir/'results.json').write_text(json.dumps(altered))
+            with self.assertRaises(ValueError):read_measured_probe(self.run)
+
+    def test_first_economic_round_starts_at_one_for_measured_probe(self):
+        from wqb.scout_rounds import _history,require_feedback_progress
+        history=dict(comparison=None,parent={'row':self.rows[0]},rows=self.rows,rounds=[],probe_origin={})
+        group=dict(scout_fork_limit=5)
+        with (patch('wqb.scout_rounds._authority',return_value=(group,{}, {}, {'deterministic_probe':True})),
+              patch('wqb.scout_rounds._probe_initial',return_value=history) as measured,
+              patch('wqb.scout_rounds._initial',side_effect=AssertionError('fake original economic tree'))):
+            self.assertEqual(_history(self.run,1),history)
+            measured.assert_called_once_with(self.run)
+            require_feedback_progress(self.run,1,{},history)
+
+    def test_probe_scout_reservation_cannot_repeat_measured_parent_or_unsealed_child(self):
+        from wqb.scout_rounds import verify_probe_scout_dispatch
+        from wqb.research_group import _digest
+        from wqb.generator import simulation_payload
+        run=self.run
+        parent=self.rows[0]
+        # Child uses changed expression, not another submission of the parent.
+        expression='rank(fictional_child)'
+        from wqb.cli import simulation_identity_hash
+        identity=simulation_identity_hash(expression,parent['settings'])
+        arm=dict(expression=expression,settings=parent['settings'],simulation_identity=identity)
+        node=dict(expected=dict(treatment=arm))
+        directory=run/'scout_rounds'/'round-1';directory.mkdir(parents=True)
+        claim=dict(round=1,settings=parent['settings'])
+        package=dict(status='sealed')
+        (directory/'claim.json').write_text(json.dumps(claim))
+        (directory/'package.json').write_text(json.dumps(package))
+        group=dict(scout_fork_limit=5)
+        with (patch.dict(os.environ,{CONTROL_ENV:str(run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.scout_rounds._authority',return_value=(group,{}, {}, {'deterministic_probe':True})),
+              patch('wqb.scout_rounds.verify_round_owner',return_value=dict(rows=self.rows,parent=dict(row=parent),comparison=None)),
+              patch('wqb.scout_execution._nodes',return_value=[node]),
+              patch('wqb.scout_rounds._parent_matches'),
+              patch('wqb.scout_rounds.require_structural_extension'),
+              patch('wqb.scout_rounds.require_feedback_progress')):
+            with self.assertRaises(ValueError):verify_probe_scout_dispatch(run,simulation_payload(parent['settings'],expression))
+            (directory/'execution.json').write_text(json.dumps(dict(package_sha256=_digest(package))))
+            self.assertTrue(verify_probe_scout_dispatch(run,simulation_payload(parent['settings'],expression)))
+            with self.assertRaises(ValueError):verify_probe_scout_dispatch(run,simulation_payload(parent['settings'],parent['expression']))
+            (directory/'unresolved.json').write_text('{}')
+            with self.assertRaises(ValueError):verify_probe_scout_dispatch(run,simulation_payload(parent['settings'],expression))
+
+    def test_probe_completion_import_has_source_receipts_and_zero_phantom_forks(self):
+        from wqb.tree_runtime import publish_probe_scout,verify_adaptive_import
+        from wqb.probe_plan import _digest
+        # The import projection is tested on the independently authenticated
+        # probe + Scout views, without creating a fictitious experiment tree.
+        proof=dict(preparation_sha256='probe-fixture',evidence=[dict(offset=0,results_sha256='checked-fixture')],
+                   rows=self.rows,result=dict(status='anchor_selected',hypothesis_status='not_proposed',
+                   anchor=dict(row=self.rows[0])))
+        view=dict(status='finished',rows=self.rows,incumbent=self.rows[0],rounds=[],
+                  stop_reason='qualified',origin='deterministic_probe',forks_completed=0)
+        finish=self.run/'scout_rounds'/'finish.json';finish.parent.mkdir();finish.write_text('{}')
+        manifest=self.run/'run_manifest.json';manifest.write_text(json.dumps(dict(start_snapshot=dict(probe_preparation_sha256='probe-fixture'))))
+        with (patch('wqb.probe_runtime.read_measured_probe',return_value=proof),
+              patch('wqb.scout_rounds._finished_view',return_value=view)):
+            tree=publish_probe_scout(self.run,'2026-12-29T00:00:00+00:00')
+            self.assertEqual(tree['origin'],'deterministic_probe')
+            self.assertEqual(tree['forks_completed'],0)
+            self.assertFalse((self.run/'runtime'/'experiment_tree.json').exists())
+            checked,actual=verify_adaptive_import(self.run)
+            self.assertEqual(actual['forks_completed'],0)
+            self.assertEqual(checked,tree)
+            with (self.run/'all_alphas.jsonl').open('a') as file:file.write('{}\n')
+            with self.assertRaises(ValueError):verify_adaptive_import(self.run)
+
+    def test_tree_driver_runs_probe_before_first_economic_model(self):
+        from wqb.tree_runtime import continue_tree
+        manifest=self.run/'run_manifest.json'
+        manifest.write_text(json.dumps(dict(start_snapshot=dict(probe_preparation_sha256='fixture'))))
+        with (patch('wqb.tree_runtime._boundary'),
+              patch('wqb.probe_runtime.execute_probe_step',side_effect=[dict(status='checked_batch',measured_count=5),
+                    dict(status='anchor_selected',hypothesis_status='not_proposed')]) as probe,
+              patch('wqb.scout_rounds.advance_incremental',return_value=dict(status='checked',round=1)) as scout):
+            first=continue_tree(self.run,{},'fictional',enable_live_api=True)
+            self.assertEqual(first['next_action'],'workflow-auto-continue')
+            self.assertFalse(scout.called)
+            second=continue_tree(self.run,{},'fictional',enable_live_api=True)
+            self.assertEqual(second['adaptive_scout']['round'],1)
+            self.assertEqual(scout.call_count,1)
+            self.assertEqual(probe.call_count,2)
+
+    def test_no_eligible_probe_is_a_verified_no_anchor_outcome_not_fake_model_stop(self):
+        from wqb.tree_runtime import continue_tree,verify_adaptive_import
+        proof=dict(preparation_sha256='probe-fixture',evidence=[],rows=[],
+                   result=dict(status='no_promising_signal',hypothesis_status='not_proposed',measured_count=0))
+        (self.run/'run_manifest.json').write_text(json.dumps(dict(start_snapshot=dict(probe_preparation_sha256='probe-fixture'))))
+        with (patch('wqb.tree_runtime._boundary'),
+              patch('wqb.probe_runtime.execute_probe_step',return_value=proof['result']),
+              patch('wqb.probe_runtime.read_measured_probe',return_value=proof),
+              patch('wqb.scout_rounds.advance_incremental') as model):
+            result=continue_tree(self.run,{},'fictional',enable_live_api=True)
+            self.assertTrue(result['tree_complete'])
+            self.assertEqual(result['tree']['stop_reason'],'probe_no_anchor')
+            self.assertEqual(result['tree']['forks_completed'],0)
+            self.assertEqual(result['tree']['retained_expression_hashes'],[])
+            tree,view=verify_adaptive_import(self.run)
+            self.assertIsNone(view['incumbent'])
+            self.assertEqual(view['rows'],[])
+            self.assertFalse(model.called)
+
+    def test_probe_repair_dispatch_requires_consumed_plan_and_submit_intent(self):
+        from wqb.repair_runtime import verify_probe_repair_dispatch
+        from wqb.generator import simulation_payload
+        from wqb.cli import simulation_identity_hash
+        from tests.test_probe_plan import fixture
+        _,_,_,settings=fixture()
+        variant=dict(expression='rank(fictional_repair)',settings=settings,
+                     expression_hash=simulation_identity_hash('rank(fictional_repair)',settings),
+                     parent_alpha_id='a0',parent_expression_hash=self.rows[0]['expression_hash'])
+        plan=dict(variants=[variant],status='consumed',evidence_digest='a'*64)
+        attempt=dict(phase='ready',legacy=False,max_simulations=1,plan=plan,
+                     parent_alpha_id=variant['parent_alpha_id'],parent_expression_hash=variant['parent_expression_hash'])
+        repair=self.run/'stages'/'repair';repair.mkdir(parents=True)
+        (repair/'repair_execution.json').write_text(json.dumps(dict(run_id=self.run.name,attempts=[attempt])))
+        sub=repair/'parents'/('a0-'+variant['parent_expression_hash'][:12])/'iterations'/('a'*64)
+        sub.mkdir(parents=True)
+        (sub/'repair_plan.json').write_text(json.dumps(dict(parent_alpha_id='a0',
+            parent_expression_hash=variant['parent_expression_hash'],maximum=1,variants=[variant])))
+        payload=simulation_payload(settings,variant['expression'])
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.repair_policy.verify_consumed_plan',return_value=plan),
+              patch('wqb.scout_rounds._authority',return_value=({}, {}, {}, {'deterministic_probe':True})),
+              patch('wqb.tree_runtime.verify_adaptive_import',return_value=({},dict(incumbent=self.rows[0])))):
+            with self.assertRaises(ValueError):verify_probe_repair_dispatch(self.run,payload)
+            (sub/'simulation_events.jsonl').write_text(json.dumps(dict(event='SUBMIT_INTENT',**variant))+'\n')
+            self.assertTrue(verify_probe_repair_dispatch(self.run,payload))
+            with self.assertRaises(ValueError):verify_probe_repair_dispatch(self.run,simulation_payload(settings,'close'))
