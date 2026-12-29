@@ -185,6 +185,8 @@ def _probe_projection(run):
               probe_preparation_sha256=proof['preparation_sha256'],decision_id=_digest(view),
               retained_expression_hashes=[incumbent] if incumbent is not None else [],
               forks_completed=view['forks_completed'],stop_reason=view['stop_reason'])
+    for key in ('unscorable_count','technical_rejected_count'):
+        if key in proof['result']:tree[key]=proof['result'][key]
     data=_canonical_rows(rows)
     receipt=dict(mode='preplanned_tree',origin='deterministic_probe',target_run_id=run.name,
         tree_digest=tree_digest,decision_id=tree['decision_id'],source_evidence=proof['evidence'],

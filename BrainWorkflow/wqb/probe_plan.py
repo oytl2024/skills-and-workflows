@@ -122,7 +122,32 @@ def verify_probe_plan(plan,rows,operator_rows,resources,scope,settings,**kwargs)
     return expected
 
 
-def select_probe_anchor(plan,rows,period,*,run_dir=None,technical_rejections=()):
+def unscorable_probe_reason(row):
+    """Positive platform proof of a simulation with no actual positions.
+
+    Null fitness or pending checks alone never imply a terminal no-signal
+    outcome. Zero counts, returns and turnover plus official error/failure
+    checks distinguish this narrow observed case from incomplete evidence.
+    """
+    from wqb.seed_policy import _research_errors
+    if not isinstance(row,dict) or row.get('status')!='CHECKED' or row.get('hard_pass') is not False:
+        return None
+    metrics=row.get('metrics',{})
+    if (not isinstance(metrics,dict) or 'fitness' not in metrics or metrics['fitness'] is not None
+            or any(type(metrics.get(k)) not in (int,float) or metrics[k]!=0
+                   for k in ('longCount','shortCount','sharpe','returns','turnover'))):
+        return None
+    checks=metrics.get('checks')
+    if not isinstance(checks,list):return None
+    actual={(c.get('name'),c.get('result')) for c in checks if isinstance(c,dict)}
+    if not {('LOW_FITNESS','ERROR'),('LOW_TURNOVER','FAIL')}<=actual:return None
+    errors=set(_research_errors(row))
+    if not errors or not errors<={'invalid_baseline_metrics','incomplete_baseline_checks'}:
+        return None
+    return 'platform_no_positions_fitness_undefined'
+
+
+def select_probe_anchor(plan,rows,period,*,run_dir=None,technical_rejections=(),unscorable=()):
     """Select one descriptive measured anchor after the owner verifies receipts.
 
     The caller must independently authenticate its WQ submission/terminal
@@ -148,15 +173,28 @@ def select_probe_anchor(plan,rows,period,*,run_dir=None,technical_rejections=())
                 or row.get('test_period')!=period):
             raise ValueError('probe measurement differs from its exact frozen candidate')
         seen[identity]=row;alphas.add(row['alpha_id'])
+    unscorable_ids=set()
+    for row in unscorable:
+        identity=row.get('expression_hash')
+        candidate=expected.get(identity)
+        if (candidate is None or identity in seen or identity in unscorable_ids
+                or row.get('alpha_id') in alphas or not unscorable_probe_reason(row)
+                or row.get('expression')!=candidate['expression'] or row.get('settings')!=candidate['settings']
+                or row.get('scope')!=candidate['scope'] or row.get('measurement_period')!=period
+                or row.get('test_period')!=period):
+            raise ValueError('unscorable probe observation differs from exact frozen identity')
+        unscorable_ids.add(identity);alphas.add(row['alpha_id'])
     rejected=set(technical_rejections)
     if (len(rejected)!=len(technical_rejections) or not rejected<=expected.keys()
-            or rejected & seen.keys()):
+            or rejected & (seen.keys() | unscorable_ids)):
         raise ValueError('technical probe rejection identity conflicts with measurements')
     result=dict(plan_sha256=plan['plan_sha256'],hypothesis_status='not_proposed',
                 measured_count=len(seen),expected_count=len(expected))
     if rejected:
         result['technical_rejected_count']=len(rejected)
-    if len(seen)+len(rejected)!=len(expected):
+    if unscorable_ids:
+        result['unscorable_count']=len(unscorable_ids)
+    if len(seen)+len(rejected)+len(unscorable_ids)!=len(expected):
         return dict(result,status='awaiting_evidence')
     promising=[]
     for key,row in seen.items():

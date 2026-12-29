@@ -143,7 +143,8 @@ def _probe_initial(run):
     parent=dict(row=row,fields=anchor['fields'],location=_accepted_location(run,row['expression_hash']))
     return dict(initial_probe=proof['preparation_sha256'],source_evidence=proof['evidence'],
         probe_origin=dict(hypothesis_status='not_proposed',feature_id=anchor['feature_id'],
-            recipe=anchor['recipe'],measured_count=result['measured_count'],identity=row['expression_hash']),
+            recipe=anchor['recipe'],measured_count=result['measured_count'],identity=row['expression_hash'],
+            **{k:result[k] for k in ('unscorable_count','technical_rejected_count') if k in result}),
         evaluator_sha256=_digest(_read(_safe(run,'run_manifest.json'))['start_snapshot']['tree_comparison_policy']),
         rows=proof['rows'],parent=parent,comparison=None,rounds=[])
 
@@ -843,7 +844,16 @@ def _finish_rejected_if_known(run,index,history=None):
         # reservations are checked by their own frozen runtime on retirement.
         group=group_for_run(run)
         owned={key:row for key,row in _ledger(run).items() if row.get('group_id')==group['group_id'] and row.get('run_id')==run.name}
-        if set(owned)!={row['expression_hash'] for row in actual['rows']} or any(row.get('submission_status')!='sent' for row in owned.values()):
+        expected={row['expression_hash'] for row in actual['rows']}
+        rejected=set()
+        if actual.get('probe_origin') is not None:
+            from wqb.probe_runtime import read_measured_probe
+            probe=read_measured_probe(run)
+            expected.update(row['expression_hash'] for row in probe.get('unscorable',[]))
+            rejected.update(probe.get('technical_rejections',[]));expected.update(rejected)
+        if set(owned)!=expected or any(row.get('submission_status')!='sent' and not (
+                identity in rejected and row.get('submission_status')=='rejected_batch_400')
+                for identity,row in owned.items()):
             raise ValueError('Scout rejected draft has unaccounted simulation reservations')
     except (ValueError,OSError,KeyError,TypeError,AttributeError):
         return None

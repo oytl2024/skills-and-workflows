@@ -277,7 +277,7 @@ def project_probe_rows(run,manifest):
     from types import SimpleNamespace
     from wqb.console_start import read_start_request
     from wqb.research_group import group_for_run
-    from wqb.probe_runtime import _batch_location,_checked,_checked_rejection
+    from wqb.probe_runtime import _batch_location,_checked_batch_observations,_checked_rejection
     from wqb.probe_plan import select_probe_anchor
     from wqb.simulation_request_policy import CONSERVATIVE_BATCH_CEILING
     from wqb.scout_rounds import _history
@@ -287,7 +287,7 @@ def project_probe_rows(run,manifest):
     paths=SimpleNamespace(run_root=run.parent,knowledge_root=Path(manifest['knowledge_root']))
     bundle=verify_prepared_probe_lane(paths,run,manifest,group,config)
     plan=bundle['plan']
-    rows=[];checked=[];rejected=[]
+    rows=[];checked=[];rejected=[];unscorable=[]
     for offset in range(0,len(plan['candidates']),CONSERVATIVE_BATCH_CEILING):
         batch=plan['candidates'][offset:offset+CONSERVATIVE_BATCH_CEILING]
         workdir=_safe(run,f'probe_runtime/batch-{offset}')
@@ -303,18 +303,18 @@ def project_probe_rows(run,manifest):
                 rejected.extend(_checked_rejection(run,workdir,claim,batch))
                 status='TECHNICAL_REJECTED'
             elif _safe(workdir,'checked.json').exists():
-                items=_checked(workdir,claim,_batch_location(run,batch))
-                if {r['expression_hash'] for r in items}!=set(claim['candidates']):
-                    raise ValueError('probe Console checked batch incomplete')
-                checked.extend(items);measured={r['expression_hash']:r for r in items}
+                items,bad=_checked_batch_observations(workdir,claim,_batch_location(run,batch))
+                checked.extend(items);unscorable.extend(bad)
+                measured={r['expression_hash']:dict(r,state='CHECKED') for r in items}
+                measured.update({r['expression_hash']:dict(r,state='UNSCORABLE') for r in bad})
         for c in batch:
             base=dict(expression_hash=c['simulation_identity'],expression=c['expression'],
                       settings=c['settings'],layer=0,hypothesis=None,reason='Descriptive data probe',
                       state=status)
             if c['simulation_identity'] in measured:
-                base.update(measured[c['simulation_identity']],state='CHECKED')
+                base.update(measured[c['simulation_identity']])
             rows.append(base)
-    select_probe_anchor(plan,checked,plan['measurement_period'],run_dir=run,technical_rejections=rejected)
+    select_probe_anchor(plan,checked,plan['measurement_period'],run_dir=run,technical_rejections=rejected,unscorable=unscorable)
     # Display only verified measured economic children. Pending model/POST
     # evidence is represented by ordinary driver status, not a guessed node.
     index=1

@@ -345,3 +345,50 @@ class ProbeRuntimeTests(unittest.TestCase):
             self.assertEqual(post.call_count,1)
             ledger[self.plan['candidates'][0]['simulation_identity']]['submission_status']='unknown'
             with self.assertRaises(ValueError):read_measured_probe(self.run)
+
+    def test_no_positions_unscorable_result_does_not_hide_valid_batch_siblings(self):
+        from wqb.probe_runtime import execute_probe_step,read_measured_probe
+        bad=deepcopy(self.rows[0])
+        bad.update(failed=['LOW_SHARPE','LOW_FITNESS','LOW_TURNOVER','CONCENTRATED_WEIGHT'],
+                   pending=['IS_LADDER_SHARPE','SELF_CORRELATION'])
+        bad['metrics'].update(sharpe=0.,fitness=None,returns=0.,turnover=0.,longCount=0,shortCount=0,
+                              checks=[dict(name='LOW_FITNESS',result='ERROR'),dict(name='LOW_TURNOVER',result='FAIL')])
+        measured=[bad,self.rows[1]]
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed'),
+              patch('wqb.probe_runtime._allowance',return_value=10),
+              patch('wqb.probe_runtime._accepted_location',return_value=self.location),
+              patch('wqb.cli.build_client',return_value=self.client),
+              patch('wqb.simulator.submit_multisimulation',return_value=self.location) as post,
+              patch('wqb.probe_runtime._poll_batch',return_value=measured)):
+            result=execute_probe_step(self.run,{})
+            self.assertEqual(result['status'],'anchor_selected')
+            self.assertEqual(result['measured_count'],1)
+            self.assertEqual(result['unscorable_count'],1)
+            self.assertEqual(result['anchor']['row'],self.rows[1])
+            proof=read_measured_probe(self.run)
+            self.assertEqual(proof['rows'],[self.rows[1]])
+            self.assertEqual(proof['unscorable'],[bad])
+            self.assertEqual(execute_probe_step(self.run,{}),result)
+            self.assertEqual(post.call_count,1)
+
+    def test_missing_fitness_without_verified_zero_positions_is_not_unscorable(self):
+        from wqb.probe_plan import unscorable_probe_reason
+        bad=deepcopy(self.rows[0]);bad['metrics']['fitness']=None
+        self.assertIsNone(unscorable_probe_reason(bad))
+
+    def test_accepted_valueerror_get_reconciliation_never_reposts(self):
+        from wqb.probe_runtime import execute_probe_step
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed'),
+              patch('wqb.probe_runtime._allowance',return_value=10),
+              patch('wqb.probe_runtime._accepted_location',return_value=self.location),
+              patch('wqb.cli.build_client',return_value=self.client),
+              patch('wqb.simulator.submit_multisimulation',return_value=self.location) as post,
+              patch('wqb.probe_runtime._poll_batch',side_effect=[ValueError('local result contract'),self.rows]) as poll):
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'awaiting_recovery')
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'anchor_selected')
+            self.assertEqual(post.call_count,1)
+            self.assertEqual(poll.call_count,2)

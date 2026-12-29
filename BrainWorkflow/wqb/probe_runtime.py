@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from wqb.lockfile import json_lock_transition_guard
-from wqb.probe_plan import select_probe_anchor
+from wqb.probe_plan import select_probe_anchor, unscorable_probe_reason
 from wqb.research_group import _read, _write
 from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV, check_submission_allowed
 from wqb.scout_rounds import (_accepted_location,
@@ -98,12 +98,25 @@ def _exclusive(path, data):
         json.dump(data, stream, allow_nan=False)
 
 
-def _checked(workdir, claim, location):
+def _checked_record(workdir, claim, location):
     record = _read(_safe(workdir, 'results.json'))
     if (record.get('claim') != claim or record.get('location_sha256') != _digest(location)
             or _read(_safe(workdir, 'checked.json')) != {'results_sha256': _digest(record)}):
         raise ValueError('probe checked receipt changed')
-    return record['rows']
+    return record
+
+
+def _checked(workdir,claim,location):
+    return _checked_record(workdir,claim,location)['rows']
+
+
+def _checked_batch_observations(workdir,claim,location):
+    record=_checked_record(workdir,claim,location)
+    rows=record['rows'];unscorable=record.get('unscorable',[])
+    all_rows=rows+unscorable
+    if len(all_rows)!=len(claim['candidates']) or {r['expression_hash'] for r in all_rows}!=set(claim['candidates']):
+        raise ValueError('probe checked batch outcomes incomplete')
+    return rows,unscorable
 
 
 def _rejection_binding(run,claim,batch):
@@ -149,7 +162,7 @@ def verify_probe_dispatch(run, payloads):
     root = _safe(run, 'probe_runtime')
     actual = payloads if isinstance(payloads, list) else [payloads]
     rows = []
-    rejected=[]
+    rejected=[];unscorable=[]
     for offset in range(0, len(plan['candidates']), CONSERVATIVE_BATCH_CEILING):
         batch = plan['candidates'][offset:offset + CONSERVATIVE_BATCH_CEILING]
         workdir = _safe(root, f'batch-{offset}')
@@ -162,15 +175,17 @@ def verify_probe_dispatch(run, payloads):
             rejected.extend(_checked_rejection(run,workdir,claim,batch))
             continue
         if _safe(workdir, 'checked.json').is_file():
-            rows.extend(_checked(workdir, claim, _batch_location(run, batch)))
+            valid,bad=_checked_batch_observations(workdir,claim,_batch_location(run,batch))
+            rows.extend(valid);unscorable.extend(bad)
             continue
         if any(_safe(workdir, name).exists() for name in ('unresolved.json', 'resume.json', 'results.json', 'resume_failure.json')):
             raise ValueError('unresolved probe batch is not submission authority')
         expected = [simulation_payload(c['settings'], c['expression']) for c in batch]
         if actual != expected:
             raise ValueError('probe reservation differs from exact frozen batch')
-        if rows or rejected:
-            select_probe_anchor(plan, rows, plan['measurement_period'], run_dir=run,technical_rejections=rejected)
+        if rows or rejected or unscorable:
+            select_probe_anchor(plan, rows, plan['measurement_period'], run_dir=run,
+                                technical_rejections=rejected,unscorable=unscorable)
         return True
     raise ValueError('probe has no further sealed simulation reservations')
 
@@ -192,7 +207,7 @@ def execute_probe_step(run, config):
         period = plan['measurement_period']
         candidates = plan['candidates']
         rows = []
-        rejected=[]
+        rejected=[];unscorable=[]
         for offset in range(0, len(candidates), CONSERVATIVE_BATCH_CEILING):
             batch = candidates[offset:offset + CONSERVATIVE_BATCH_CEILING]
             workdir = _safe(root, f'batch-{offset}')
@@ -207,14 +222,18 @@ def execute_probe_step(run, config):
             if done.exists():
                 if _read(seal) != claim:
                     raise ValueError('probe execution binding changed')
-                rows.extend(_checked(workdir, claim, _batch_location(run, batch)))
+                valid,bad=_checked_batch_observations(workdir,claim,_batch_location(run,batch))
+                rows.extend(valid);unscorable.extend(bad)
                 continue
             resuming = seal.exists()
             if resuming:
                 if _read(seal) != claim:
                     raise ValueError('probe execution binding changed')
                 error = _read(_safe(workdir, 'unresolved.json'))
-                if (error.get('error_type') not in _RECOVERABLE_ACCEPTED_READ_ERRORS
+                # A local result-contract ValueError may be repaired without
+                # a new simulation. This is a bounded read-only re-entry only
+                # after every original child has a positively accepted ledger.
+                if (error.get('error_type') not in (_RECOVERABLE_ACCEPTED_READ_ERRORS | {'ValueError'})
                         or _safe(workdir, 'resume.json').exists()):
                     return {'status': 'unresolved'}
                 try:
@@ -248,15 +267,19 @@ def execute_probe_step(run, config):
                 if _authority(run) != bundle:
                     raise ValueError('probe preparation changed during measurement')
                 # Validate exact full evidence before publishing terminal receipt.
-                result = select_probe_anchor(plan, rows + measured, period, run_dir=run,technical_rejections=rejected)
-                if {r['expression_hash'] for r in measured} != set(claim['candidates']):
+                valid=[row for row in measured if unscorable_probe_reason(row) is None]
+                bad=[row for row in measured if unscorable_probe_reason(row) is not None]
+                result = select_probe_anchor(plan, rows + valid, period, run_dir=run,
+                                            technical_rejections=rejected,unscorable=unscorable+bad)
+                if len(measured)!=len(claim['candidates']) or {r['expression_hash'] for r in measured}!=set(claim['candidates']):
                     raise ValueError('probe checked batch incomplete')
-                record = dict(claim=claim, location_sha256=_digest(location), rows=measured)
+                record = dict(claim=claim, location_sha256=_digest(location), rows=valid)
+                if bad:record['unscorable']=bad
                 _write(_safe(workdir, 'results.json'), record)
                 _write(done, {'results_sha256': _digest(record)})
                 if result['status'] != 'awaiting_evidence':
                     return result
-                return dict(status='checked_batch', measured_count=len(rows)+len(measured))
+                return dict(status='checked_batch', measured_count=len(rows)+len(valid),unscorable_count=len(unscorable)+len(bad))
             except Exception as error:
                 from requests import HTTPError
                 response=getattr(error,'response',None)
@@ -268,13 +291,13 @@ def execute_probe_step(run, config):
                     else:
                         _write(_safe(workdir,'technical_rejection.json'),binding)
                         rejected.extend(claim['candidates'])
-                        result=select_probe_anchor(plan,rows,period,run_dir=run,technical_rejections=rejected)
+                        result=select_probe_anchor(plan,rows,period,run_dir=run,technical_rejections=rejected,unscorable=unscorable)
                         if result['status']!='awaiting_evidence':return result
                         return dict(status='checked_batch',measured_count=len(rows),technical_rejected_count=len(rejected))
                 _write(_safe(workdir, 'resume_failure.json' if resuming else 'unresolved.json'),
                        {'error_type': type(error).__name__})
                 return {'status': 'unresolved' if resuming else 'awaiting_recovery'}
-        return select_probe_anchor(plan, rows, period, run_dir=run,technical_rejections=rejected)
+        return select_probe_anchor(plan, rows, period, run_dir=run,technical_rejections=rejected,unscorable=unscorable)
 
 
 def read_measured_probe(run):
@@ -286,7 +309,7 @@ def read_measured_probe(run):
     run=Path(run).absolute()
     bundle=_authority(run,readonly=True)
     plan=bundle['plan']
-    rows=[]; evidence=[]; rejected=[]
+    rows=[]; evidence=[]; rejected=[];unscorable=[]
     root=_safe(run,'probe_runtime')
     for offset in range(0,len(plan['candidates']),CONSERVATIVE_BATCH_CEILING):
         batch=plan['candidates'][offset:offset+CONSERVATIVE_BATCH_CEILING]
@@ -301,16 +324,15 @@ def read_measured_probe(run):
                 _safe(workdir,'technical_rejection.json')))))
             continue
         location=_batch_location(run,batch)
-        measured=_checked(workdir,claim,location)
-        if {r['expression_hash'] for r in measured}!=set(claim['candidates']):
-            raise ValueError('probe checked batch incomplete')
-        rows.extend(measured)
+        measured,bad=_checked_batch_observations(workdir,claim,location)
+        rows.extend(measured);unscorable.extend(bad)
         evidence.append(dict(offset=offset,results_sha256=_read(_safe(workdir,'checked.json'))['results_sha256']))
-    result=select_probe_anchor(plan,rows,plan['measurement_period'],run_dir=run,technical_rejections=rejected)
+    result=select_probe_anchor(plan,rows,plan['measurement_period'],run_dir=run,technical_rejections=rejected,unscorable=unscorable)
     if result['status'] not in ('anchor_selected','no_promising_signal'):
         raise ValueError('probe evidence incomplete')
     proof=dict(preparation_sha256=bundle['receipt_sha256'],evidence=evidence,rows=rows,result=result)
     if rejected:proof['technical_rejections']=rejected
+    if unscorable:proof['unscorable']=unscorable
     return proof
 
 

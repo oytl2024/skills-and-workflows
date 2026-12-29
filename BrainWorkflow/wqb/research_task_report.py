@@ -479,7 +479,7 @@ def render_report(task: dict) -> str:
                             observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'])
                             for index,row in enumerate(archived['round_decisions'],2)]))
                     continue
-                _, view = verify_adaptive_import(lane, require_publication=False)
+                tree, view = verify_adaptive_import(lane, require_publication=False)
                 if research_evidence_blocker(lane):
                     raise ValueError('incremental Scout publication is unresolved')
                 from wqb.historical_exploration import _verified_unretired_rounds
@@ -488,7 +488,8 @@ def render_report(task: dict) -> str:
                     forks_completed=view.get('forks_completed',1+len(view['rounds'])), stop_reason=view['stop_reason'],
                     incumbent_identity=view['incumbent']['expression_hash'] if view['incumbent'] else None,
                     round_record_sha256=view['rounds'], cumulative_checked=len(view['rows']),
-                    independent_confirmation='untested', same_window_selection=True),
+                    independent_confirmation='untested', same_window_selection=True,
+                    **{k:tree[k] for k in ('unscorable_count','technical_rejected_count') if k in tree}),
                     adaptive_round_decisions=[dict(round=index,comparison=row['comparison'],
                         **(dict(implementation_comparisons=[r['comparison'] for r in row['implementations']],selected_implementation=row['selected_implementation']) if row.get('implementations') else {}),
                         observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'])
