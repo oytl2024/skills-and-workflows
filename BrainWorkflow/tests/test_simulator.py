@@ -59,6 +59,15 @@ class FakeClientResponse(FakeResponse):
 
 
 class SimulatorTests(unittest.TestCase):
+    def test_platform_fail_status_is_not_a_success_or_pending_result(self):
+        from wqb.simulator import SimulationResultError
+        payload = {'id':'fixture-existing-simulation', 'type':'REGULAR', 'status':'FAIL'}
+        self.assertEqual(poll_simulation(FakeClient([FakeResponse(payload=payload)]), '/p'), payload)
+        with self.assertRaisesRegex(SimulationResultError, 'simulation failed'):
+            extract_alpha_id(payload)
+        with self.assertRaisesRegex(SimulationResultError, 'simulation failed'):
+            extract_alpha_id(dict(payload, alpha='not-success'))
+
     def test_date_and_accepted_are_paced(self):
         client = FakeClient([FakeResponse({"Retry-After": "Thu, 01 Jan 1970 00:00:03 GMT"}),
                              FakeClientResponse(status_code=202), FakeResponse(payload={"alpha": "A"})])

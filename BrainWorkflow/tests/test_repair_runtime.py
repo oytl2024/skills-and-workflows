@@ -24,6 +24,20 @@ def repair_actions():
 
 
 class RepairRuntimeTests(unittest.TestCase):
+    def test_observed_fail_progress_is_terminal_rejection_and_never_resubmitted(self):
+        from wqb.repair_runtime import RepairPlatformRejected
+        executor = RepairRuntimeExecutor({}, enable_live_api=True)
+        self.poll.return_value = {'id': 'fixture-existing-simulation', 'type': 'REGULAR', 'status': 'FAIL'}
+        for _ in range(2):
+            with self.assertRaisesRegex(RepairPlatformRejected, 'Repair simulation failed'):
+                executor(self.root, parent_row(), repair_actions(), 1)
+        self.submit.assert_called_once()
+        self.poll.assert_called_once()
+        self.assertFalse(list(self.root.rglob('all_alphas.jsonl')))
+        event_path = next(self.root.rglob('simulation_events.jsonl'))
+        rows = [json.loads(line) for line in event_path.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(sum(row['event']=='ERROR' for row in rows), 1)
+
     def test_accepted_but_failed_repair_is_terminal_and_not_polled_again(self):
         executor = RepairRuntimeExecutor({}, enable_live_api=True)
         self.poll.return_value = {'status': 'ERROR', 'message': 'invalid argument at operator'}
