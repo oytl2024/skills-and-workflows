@@ -32,7 +32,13 @@ def wait_for_terminal_payload(job_dir: str | Path, timeout_seconds: float = 5) -
     deadline = time.monotonic() + timeout_seconds
     path = Path(job_dir) / "job.json"
     while time.monotonic() < deadline:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            # Windows can transiently deny an open during atomic replacement.
+            # The bounded poll must retry the read, never accept invalid JSON.
+            time.sleep(POLL_INTERVAL_SECONDS)
+            continue
         if payload.get("status") in TERMINAL_STATUSES:
             return payload
         time.sleep(POLL_INTERVAL_SECONDS)
@@ -377,14 +383,26 @@ class AsyncConsoleJobsTests(unittest.TestCase):
             root = Path(tmp)
             paths = make_paths(root)
             job = create_job(paths.job_root, "callback-action", [sys.executable, "-c", "print('done')"], root, {})
-            callbacks = []
+            from threading import Event
 
-            start_job_async(job, timeout_seconds=5, on_complete=callbacks.append)
+            callbacks = []
+            completed = Event()
+
+            def on_complete(record):
+                # Inspect the actual durable state at callback invocation,
+                # rather than assuming the polling reader and callback are atomic.
+                payload_at_callback = json.loads((Path(record.job_dir) / "job.json").read_text(encoding="utf-8"))
+                callbacks.append((record, payload_at_callback))
+                completed.set()
+
+            start_job_async(job, timeout_seconds=5, on_complete=on_complete)
             payload = wait_for_terminal_payload(job.job_dir)
+            self.assertTrue(completed.wait(timeout=5), "completion callback did not run")
 
         self.assertEqual(payload["status"], "completed")
         self.assertEqual(len(callbacks), 1)
-        self.assertEqual(callbacks[0].status, "completed")
+        self.assertEqual(callbacks[0][0].status, "completed")
+        self.assertEqual(callbacks[0][1]["status"], "completed")
 
     def test_reconcile_completed_job_keeps_terminal_state(self):
         row = {"job_id": "job-2", "status": "completed", "action": "readiness-check", "exit_code": 0}

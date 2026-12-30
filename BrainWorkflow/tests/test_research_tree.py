@@ -174,6 +174,22 @@ class ResearchTreeTests(unittest.TestCase):
         self.assertEqual(route['status'], 'branched')
         self.assertEqual(subject._comparison(node, rows, route, snapshot)['outcome'], 'accepted')
 
+    def test_recovered_initial_pair_null_parent_is_resolved_from_frozen_pair(self):
+        self.freeze()
+        attachment, snapshot = subject._load(self.run)
+        node = next(n for n in attachment['tree']['nodes'] if n['node_id'] == 'root')
+        parent = self.checked(arm='baseline', sharpe=.86, fitness=.63)
+        child = self.checked(arm='treatment', sharpe=.67, fitness=.30, parent_alpha_id=None)
+        route = subject.route_pair(node, subject._measurements([parent, child]))
+        expected = subject._comparison(node, [parent, {k:v for k,v in child.items() if k!='parent_alpha_id'}], route, snapshot)
+        self.assertEqual(expected['outcome'], 'rejected')
+        self.assertEqual(subject._comparison(node, [parent, child], route, snapshot), expected)
+        self.assertIsNone(child['parent_alpha_id'])
+        # Explicit conflicting lineage must still fail closed, not be rewritten.
+        for conflict in ({'parent_alpha_id':'wrong'}, {'parent_expression_hash':'wrong'}):
+            result = subject._comparison(node, [parent, child | conflict], route, snapshot)
+            self.assertEqual(result['reasons'], ['parent_lineage_mismatch'])
+
     def test_freeze_authenticates_real_compiler_and_never_rewrites_manifest(self):
         before = (self.run / 'run_manifest.json').read_bytes()
         saved = self.freeze()

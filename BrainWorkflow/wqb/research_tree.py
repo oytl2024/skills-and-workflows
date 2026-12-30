@@ -304,8 +304,14 @@ def _comparison(node: dict, rows: list, route: dict, snapshot: dict) -> dict:
     for row in (parent, child):
         row['simulation_identity'] = _row_identity(row)
         row.setdefault('lane_id', 'default')
-    child.setdefault('parent_alpha_id', parent['alpha_id'])
-    child.setdefault('parent_expression_hash', parent['expression_hash'])
+    # Recovered initial arms can carry an explicit null parent ID because
+    # their baseline was submitted concurrently. The frozen, uniquely
+    # matched comparable pair establishes lineage just as for absent IDs.
+    # Never replace a non-null conflicting parent or mutate source evidence.
+    for key, value in (('parent_alpha_id', parent['alpha_id']),
+                       ('parent_expression_hash', parent['expression_hash'])):
+        if child.get(key) is None:
+            child[key] = value
     policy = snapshot.get('tree_comparison_policy')
     if policy is None:
         return dict(outcome='inconclusive', incumbent=None, reasons=['missing_frozen_comparison_policy'])
