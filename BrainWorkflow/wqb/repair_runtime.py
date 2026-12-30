@@ -226,6 +226,7 @@ class RepairRuntimeExecutor:
         if any(isinstance(action, dict) and 'ai_plan' in action for action in actions):
             raise ValueError('model-driven Repair payload is retired')
         original_plan = actions[0].get('repair_plan') if len(actions) == 1 else None
+        existing_only = any(a.get('existing_submission_only') is True for a in actions if isinstance(a, dict))
         if original_plan is not None:
             from wqb.repair_policy import verify_consumed_plan
             verify_consumed_plan(Path(root), original_plan)
@@ -376,6 +377,8 @@ class RepairRuntimeExecutor:
                 raise RepairPlatformRejected(rejected.get('message', 'repair rejected by platform'))
             submitted = next((event for event in reversed(prior) if event.get("event") == "SUBMITTED"), None)
             if submitted is None:
+                if existing_only:
+                    raise RepairRecoveryPending('existing submitted progress required; no resubmission')
                 submission_events = [event for event in prior if event.get('event') in {
                     'SUBMIT_INTENT', 'SUBMITTED', 'RATE_LIMITED', 'LOCAL_SUBMISSION_REJECTED'}]
                 if submission_events and submission_events[-1].get("event") not in {"RATE_LIMITED", "LOCAL_SUBMISSION_REJECTED"}:

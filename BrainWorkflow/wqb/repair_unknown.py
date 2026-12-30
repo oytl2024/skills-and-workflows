@@ -12,7 +12,7 @@ UNKNOWN_FILE = 'result_unknown.json'
 LEGACY_POLL_404 = 'RuntimeError: repair poll terminal HTTP 404; preserve submitted identity'
 
 
-def bound_unknown_evidence(subrun: Path, parent_id: str, parent_hash: str, *, completed: bool = False) -> dict:
+def _bound_original_submission(subrun: Path, parent_id: str, parent_hash: str, *, completed: bool = False) -> dict:
     """Input: source Path/parent identifiers. Output: bound evidence dict. Require exactly one original submission and no completion."""
     plan_path, events_path = subrun / 'repair_plan.json', subrun / 'simulation_events.jsonl'
     plan = json.loads(plan_path.read_text(encoding='utf-8'))
@@ -45,11 +45,15 @@ def bound_unknown_evidence(subrun: Path, parent_id: str, parent_hash: str, *, co
         if any(json.loads(line).get('expression_hash') == variant['expression_hash']
                for line in (subrun / 'all_alphas.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()):
             raise ValueError('Unknown-result checked evidence already exists')
-    return {'schema_version': 1, 'status': 'result_unknown', 'http_status': 404, 'phase': 'poll',
-        'parent_alpha_id': parent_id, 'parent_expression_hash': parent_hash,
+    return {'parent_alpha_id': parent_id, 'parent_expression_hash': parent_hash,
         'expression_hash': variant['expression_hash'], 'progress_url': submitted[0]['progress_url'],
         'plan_sha256': hashlib.sha256(plan_path.read_bytes()).hexdigest(),
-        'events_sha256': hashlib.sha256(events_path.read_bytes()).hexdigest(),
+        'events_sha256': hashlib.sha256(events_path.read_bytes()).hexdigest()}
+
+
+def bound_unknown_evidence(subrun: Path, parent_id: str, parent_hash: str, *, completed: bool = False) -> dict:
+    return {'schema_version': 1, 'status': 'result_unknown', 'http_status': 404, 'phase': 'poll',
+        **_bound_original_submission(subrun, parent_id, parent_hash, completed=completed),
         'automatic_resubmission_allowed': False, 'budget_refunded': False,
         'remeasurement_requires_separate_authorization': True, 'remeasurement_attempt_limit_if_authorized': 1}
 
@@ -81,12 +85,40 @@ def _attempt_source(root: Path, attempt: dict) -> Path:
         digest = plan.get('evidence_digest', '')
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
             raise ValueError('Unknown-result AI iteration identity missing')
-        if subrun != (base / 'iterations' / digest).resolve():
+        from wqb.repair_runtime import _iteration_key
+        if subrun != (base / 'iterations' / _iteration_key(root, digest)).resolve():
             raise ValueError('Unknown-result AI iteration differs')
         source_plan = json.loads((subrun / 'repair_plan.json').read_text(encoding='utf-8'))
         if json.dumps(source_plan.get('variants'), sort_keys=True, allow_nan=False) != json.dumps(plan.get('variants'), sort_keys=True, allow_nan=False):
             raise ValueError('Unknown-result attempt variant differs')
     return subrun
+
+
+def submitted_progress_source(root: Path, attempt: dict) -> Path | None:
+    """Recover one known original poll contract fault; never authorize a new POST."""
+    if (attempt.get('phase') != 'blocked' or attempt.get('legacy') is not False
+            or attempt.get('blocker') != 'SimulationResultError: simulation progress missing alpha id'
+            or attempt.get('progress_contract_recovery_used') is True
+            or attempt.get('actions') != [{'repair_plan': attempt.get('plan')}]):
+        return None
+    try:
+        import re
+        subrun = _attempt_source(root, attempt)
+        proof = _bound_original_submission(subrun, attempt['parent_alpha_id'], attempt['parent_expression_hash'])
+        if not re.fullmatch(r'https://api\.worldquantbrain\.com/simulations/[A-Za-z0-9_-]+', proof['progress_url']):
+            return None
+        if (subrun / UNKNOWN_FILE).exists():
+            return None
+        events = [json.loads(line) for line in (subrun/'simulation_events.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
+        variants = attempt['plan']['variants']
+        if ([json.loads(line) for line in (subrun/'planned_candidates.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()] != variants
+                or [e['event'] for e in events if e['event'] != 'PROGRESS_WAIT'] != ['SUBMIT_INTENT','SUBMITTED']
+                or any(e.get('expression_hash') != proof['expression_hash'] for e in events)
+                or any({k:e.get(k) for k in variants[0]} != variants[0] for e in events if e['event'] != 'PROGRESS_WAIT')):
+            return None
+        return subrun
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def quarantine_source(root: Path, attempt: dict) -> Path | None:

@@ -24,6 +24,14 @@ def repair_actions():
 
 
 class RepairRuntimeTests(unittest.TestCase):
+    def test_poll_only_recovery_never_submits_without_original_progress(self):
+        executor=RepairRuntimeExecutor({},enable_live_api=True)
+        actions=[dict(repair_actions()[0],existing_submission_only=True)]
+        with self.assertRaisesRegex(RuntimeError,'existing submitted progress'):
+            executor(self.root,parent_row(),actions,1)
+        self.submit.assert_not_called()
+        self.poll.assert_not_called()
+
     def test_observed_fail_progress_is_terminal_rejection_and_never_resubmitted(self):
         from wqb.repair_runtime import RepairPlatformRejected
         executor = RepairRuntimeExecutor({}, enable_live_api=True)

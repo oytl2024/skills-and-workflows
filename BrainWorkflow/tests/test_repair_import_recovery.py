@@ -59,6 +59,49 @@ def fixture(root):
 
 
 class RepairImportRecoveryTests(unittest.TestCase):
+    def test_verified_submitted_missing_alpha_reaches_repair_without_changing_prefix(self):
+        from wqb.repair_unknown import submitted_progress_source
+        from wqb.repair_scheduler import execute_repair_round
+        for kind in ('valid', 'wrong_url', 'missing_submit', 'tampered_prefix', 'already_replayed'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); receipt, child=fixture(root)
+                source=root/'all_alphas.jsonl'; rows=[json.loads(l) for l in source.read_text().splitlines()];parent=rows[0]
+                child.update(hard_pass=False,failed=['LOW_FITNESS']);rows[-1].update(hard_pass=False,failed=['LOW_FITNESS']);write_rows(root,rows)
+                next((root/'stages/repair/parents').glob('**/all_alphas.jsonl')).write_text(json.dumps(child)+'\n');receipt['last_sha256']=hashlib.sha256(source.read_bytes()).hexdigest()
+                # Existing prior checked append, plus the second submitted arm whose
+                # old progress parser raised a missing-ID contract error.
+                receipt['attempts'][0].update(phase='checked',status='completed',children=[child])
+                receipt['attempts'][0].pop('blocker',None)
+                digest='a'*64; base=root/'stages/repair/parents'/(parent['alpha_id']+'-'+parent['expression_hash'][:12]); sub=base/'iterations'/digest;sub.mkdir(parents=True)
+                variant=dict(expression='rank(cash)',settings={'decay':1},parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'])
+                variant['expression_hash']=hashlib.sha256(json.dumps([variant['expression'],variant['settings']],sort_keys=True).encode()).hexdigest()
+                plan=dict(evidence_digest=digest,variants=[variant]); bound=dict(parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'],maximum=1,variants=[variant]); (sub/'repair_plan.json').write_text(json.dumps(bound)); (sub/'planned_candidates.jsonl').write_text(json.dumps(variant)+'\n')
+                url='https://api.worldquantbrain.com/simulations/original' if kind!='wrong_url' else 'https://example.test/simulations/original'
+                events=[dict(variant,event='SUBMIT_INTENT'),dict(variant,event='SUBMITTED',progress_url=url)]
+                if kind=='missing_submit':events.pop()
+                (sub/'simulation_events.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in events))
+                attempt=dict(parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'],max_simulations=1,legacy=False,phase='blocked',status='started',blocker='SimulationResultError: simulation progress missing alpha id',plan=plan,actions=[{'repair_plan':plan}],source_run_dir=str(sub),children=[])
+                if kind=='already_replayed':attempt['progress_contract_recovery_used']=True
+                receipt.update(max_simulations=2,blocker=attempt['blocker']);receipt['attempts'].append(attempt);(root/'stages/repair/repair_execution.json').write_text(json.dumps(receipt))
+                if kind=='tampered_prefix':
+                    with (root/'all_alphas.jsonl').open('a') as f:f.write(json.dumps(checked_alpha('weak',alpha_id='foreign'))+'\n')
+                if kind in ('valid','tampered_prefix'):self.assertEqual(submitted_progress_source(root,attempt),sub)
+                else:self.assertIsNone(submitted_progress_source(root,attempt))
+                executor=Mock(supports_plan_preparation=True,supports_durable_recovery=True)
+                from wqb.repair_runtime import RepairPlatformRejected
+                def reject(*args):
+                    running=json.loads((root/'stages/repair/repair_execution.json').read_text())
+                    self.assertEqual(running['status'],'running')
+                    self.assertTrue(running['attempts'][1]['progress_contract_recovery_used'])
+                    raise RepairPlatformRejected('Repair simulation failed')
+                executor.side_effect=reject
+                before=(root/'all_alphas.jsonl').read_bytes()
+                result=advance_post_schedule_stage(root,'repair',repair_executor=executor,repair_max_simulations=2)
+                self.assertEqual(executor.call_count,1 if kind=='valid' else 0,result)
+                self.assertEqual(before,(root/'all_alphas.jsonl').read_bytes())
+                if kind=='valid':
+                    args=executor.call_args.args;self.assertEqual(args[2],[{'repair_plan':plan,'existing_submission_only':True}]);saved=json.loads((root/'stages/repair/repair_execution.json').read_text());self.assertEqual(saved['attempts'][1]['phase'],'platform_rejected');self.assertTrue(saved['attempts'][1]['progress_contract_recovery_used'])
+
     def test_verified_output_contract_failure_reaches_repaired_planner(self):
         for suffix in ('', '; Repair planning failed: RepairPlanningBlocked: AI Repair action must be test or stop',
                        '; unknown fault'):
