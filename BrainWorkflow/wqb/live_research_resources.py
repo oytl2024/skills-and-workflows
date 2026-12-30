@@ -50,10 +50,23 @@ def _check_field_scope(fact: dict, scope: dict) -> None:
             raise ValueError('returned field scope differs from the scoped query: '+wire)
 
 
+def observed_neutralization_options(payload):
+    """Only explicit documented settings choices, never assume region support."""
+    from wqb.repair_policy import NEUTRALIZATIONS
+    try:
+        choices=payload['actions']['POST']['settings']['children']['neutralization']['choices']
+    except (KeyError,TypeError):
+        return []
+    if not isinstance(choices,list):return []
+    values=[item.get('value') if isinstance(item,dict) else item for item in choices]
+    return sorted({v for v in values if isinstance(v,str) and v in NEUTRALIZATIONS})
+
+
 def selected_resources(responses: list, selection: list, scope: dict, settings: dict,
-                       *, operators: set | None = None) -> dict:
+                       *, operators: set | None = None, repair_operators: set | None = None) -> dict:
     """Input: task-returned response dicts, selected pairs/scope/settings. Output: minimal compiler resources."""
     fields, known_operators = {}, {}
+    setting_observations=[]
     for response in responses:
         payload, source = response['payload'], response['source']
         raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
@@ -69,6 +82,8 @@ def selected_resources(responses: list, selection: list, scope: dict, settings: 
                     if key in fields and fields[key][0] != row:
                         raise ValueError('conflicting task field observations')
                     fields[key] = (row, source)
+        elif (response['tool']=='get_platform_setting_options' and source.get('method')=='OPTIONS' and source.get('path')=='/simulations'):
+            setting_observations.append((payload,source))
         elif response['tool'] == 'get_operators':
             rows = payload if isinstance(payload, list) else payload.get('results', payload.get('operators', []))
             for row in rows:
@@ -100,7 +115,7 @@ def selected_resources(responses: list, selection: list, scope: dict, settings: 
                    source_updated_at=source['captured_at'][:10])
         field_rows.append(row)
     for name, (fact, source) in sorted(known_operators.items()):
-        if operators is not None and name not in operators:
+        if operators is not None and name not in operators and not (name in (repair_operators or ()) and 'REGULAR' in (fact.get('scope') or [])):
             continue
         if operators is not None and explicit_non_regular(fact.get('scope')):
             raise ValueError('operator scope excludes REGULAR: ' + name)
@@ -111,12 +126,17 @@ def selected_resources(responses: list, selection: list, scope: dict, settings: 
         if isinstance(fact.get('definition'), str):
             row['raw_definition'] = fact['definition']
         operator_rows.append(row)
+    extra={}
+    if setting_observations:
+        paths=[material('settings_options',payload,source) for payload,source in setting_observations]
+        options=[set(observed_neutralization_options(payload)) for payload,_ in setting_observations]
+        extra=dict(neutralization_options=sorted(set.intersection(*options)),setting_options_source_paths=paths)
     pack = dict(resource_contract_version=2, scope=deepcopy(scope), source_index=index,
                 source_texts=texts, histories=[], allowed_role_semantics=[], allowed_operator_intents=[])
     return dict(live_mcp_version=1, expression_tool_version=1, technical_exploration_version=1, call_shape_version=1,
                 direct_knowledge_version=1, resource_contract_version=2, field_rows=field_rows,
                 operator_rows=operator_rows, settings=deepcopy(settings), source_index=index,
-                source_texts=texts, evidence_pack=pack)
+                source_texts=texts, evidence_pack=pack,**extra)
 
 
 def verify_resources(resources: dict, scope: dict) -> None:
@@ -137,6 +157,20 @@ def verify_resources(resources: dict, scope: dict) -> None:
             raise ValueError('live resource provenance changed')
     if resources['evidence_pack']['source_index'] != index or resources['evidence_pack']['source_texts'] != texts:
         raise ValueError('live resource evidence differs')
+    option_materials=[path for path in texts if json.loads(texts[path])['kind']=='settings_options']
+    if option_materials:
+        if sorted(resources.get('setting_options_source_paths',[]))!=sorted(option_materials):
+            raise ValueError('settings option source identity changed')
+        options=[]
+        for path in option_materials:
+            observed=json.loads(texts[path]);origin=observed['origin']
+            if origin.get('method')!='OPTIONS' or origin.get('path')!='/simulations':
+                raise ValueError('settings option origin changed')
+            options.append(set(observed_neutralization_options(observed['fact'])))
+        if resources.get('neutralization_options')!=sorted(set.intersection(*options)):
+            raise ValueError('settings choices differ from platform evidence')
+    elif 'neutralization_options' in resources or 'setting_options_source_paths' in resources:
+        raise ValueError('unproven settings choices')
     for row in resources['field_rows']:
         if any(row.get(key) != value for key, value in scope.items()):
             raise ValueError('live field scope mismatch')

@@ -97,6 +97,32 @@ def _accepted_parent(root: Path, initial: dict, attempts: list) -> dict:
     return current
 
 
+def _diagnostic_history(root, initial, attempts):
+    """Return task-local measured rule outcomes; never infer success from a route."""
+    from copy import deepcopy
+    from wqb.repair_policy import verify_consumed_plan
+    current=initial;history=[]
+    for attempt in attempts:
+        children=attempt.get('children',[])
+        plan=attempt.get('plan',{})
+        rule=plan.get('decision',{}).get('diagnostic_rule_id')
+        checked=attempt.get('phase')=='checked' and plan.get('planner_kind')=='deterministic'
+        if checked and children:
+            verify_consumed_plan(root,plan)
+            if (len(children)!=1 or attempt['parent_alpha_id']!=current['alpha_id']
+                    or attempt['parent_expression_hash']!=current['expression_hash']):
+                raise ValueError('Repair diagnostic lineage changed')
+            comparison=_compare_attempt(current,children[0],plan,root)
+            measured=deepcopy(children[0])
+            if rule and comparison.get('outcome') in ('accepted','rejected'):
+                measured['repair_feedback']=dict(diagnostic_rule_id=rule,accepted=comparison['outcome']=='accepted')
+            history.append(measured)
+            if comparison.get('outcome')=='accepted':current=children[0]
+        else:
+            history.extend(deepcopy(children))
+    return history
+
+
 def _record_alias(receipt: dict, saved: dict, child: dict) -> None:
     """Input: mutable scheduler receipt and checked rows. Output: None. Preserve both exact lineage/evidence hashes without duplicate publication."""
     alias = {'alpha_id': child['alpha_id'], 'parent_alpha_id': child.get('parent_alpha_id'),
@@ -283,6 +309,11 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         if any(a.get('phase') == 'result_unknown' for a in attempts):
             continue
         history = [child for a in attempts for child in a.get('children', [])]
+        if any(a.get('plan',{}).get('decision',{}).get('diagnostic_rule_id') for a in attempts):
+            try:history = _diagnostic_history(root, parent, attempts)
+            except (ValueError,OSError,TypeError,KeyError) as exc:
+                blockers.append('Repair diagnostic evidence invalid: '+str(exc))
+                continue
         if any(row.get('hard_pass') is True for row in history):
             continue
         attempt = next((a for a in attempts if a['phase'] != 'checked'), None)

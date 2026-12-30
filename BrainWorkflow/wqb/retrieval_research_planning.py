@@ -30,10 +30,11 @@ LOCK_SECONDS = 5.0
 LOCK_POLL_SECONDS = 0.05
 CONFIG_KEYS = ('ai_executor', 'scout_reasoning_effort', 'planning_field_focus', 'planning_required_fields', 'planning_hypothesis', 'planning_contrast', 'instrument_type', 'region', 'delay', 'universe', 'decay', 'neutralization',
     'truncation', 'pasteurization', 'unit_handling', 'nan_handling', 'language',
-    'measurement_period', 'research_policy', 'repair_search_policy', 'direct_knowledge_version',
+    'measurement_period', 'research_policy', 'repair_search_policy', 'repair_diagnostic_catalog', 'direct_knowledge_version',
     'retrieval_excluded_selections', 'retrieval_owner', 'retrieval_max_queries',
     'retrieval_max_validations', 'retrieval_max_returned_bytes', 'expression_tool_version', 'independent_tasks_version',
-    'live_mcp_version', 'correction_excluded_identities', 'retrieval_correction_owner', 'retrieval_review_owner', 'scout_fork_limit', 'scout_implementation_width')
+    'live_mcp_version', 'correction_excluded_identities', 'retrieval_correction_owner', 'retrieval_review_owner', 'scout_fork_limit', 'scout_implementation_width',
+    'deterministic_probe','planning_token_budget','parallel_workflows')
 TOOL_CONTRACTS = {
     'compile': dict(arguments=dict(expression='structural AST object, not a formula string'),
         purpose='Build/type-check a scoped expression and return its receipt/diagnostics. '
@@ -253,9 +254,24 @@ def _resolved_context(task: dict, selection: list[tuple[str, str]], refs: list[d
             saved = json.loads(_safe(Path(identity['task_directory']), LIVE_RESPONSES_PATH).read_text(encoding='utf-8'))
             if saved['input_sha256'] != task['input_sha256']:
                 raise ValueError('live resource owner changed')
-            resources = selected_resources(saved['responses'], selection, identity['scope'],
+            from wqb.repair_diagnostic_rules import diagnostic_operator_names
+            diagnostic_names=diagnostic_operator_names(config['repair_diagnostic_catalog']) if 'repair_diagnostic_catalog' in config else set()
+            responses=saved['responses']
+            if 'repair_diagnostic_catalog' in config and config.get('deterministic_probe'):
+                from wqb.probe_resource_preparation import verify_probe_preparation
+                from wqb.probe_runtime import verify_probe_binding
+                from wqb.research_group import group_for_run
+                round_path=Path(identity['task_directory'])
+                run=round_path.parent.parent
+                bundle=verify_probe_preparation(json.loads(_safe(run,'runtime/probe_preparation.json').read_text(encoding='utf-8')))
+                manifest=json.loads(_safe(run,'run_manifest.json').read_text(encoding='utf-8'))
+                from wqb.scout_rounds import _authority
+                _,_,_,original_config=_authority(run,readonly=True)
+                verify_probe_binding(run,bundle,manifest,group_for_run(run),original_config)
+                responses=responses+[r for r in bundle['inputs']['responses'] if r['tool']=='get_platform_setting_options']
+            resources = selected_resources(responses, selection, identity['scope'],
                 build_settings({**config, **{key: identity['scope'][key] for key in ('instrument_type','region','delay','universe')}}),
-                operators=operator_names)
+                operators=operator_names,repair_operators=diagnostic_names)
     else:
         resources, diagnostics = read_selected_catalog_resources(Path(identity['knowledge_root']),
         identity['scope'], selection, generation=identity['generation'], settings=build_settings(
@@ -268,7 +284,7 @@ def _resolved_context(task: dict, selection: list[tuple[str, str]], refs: list[d
             resources['technical_exploration_version']=1
     if refs and not live_mode(config):
         resources = _attach_cited_sources(Path(identity['knowledge_root']), resources, refs)
-    repair = _repair_policy(resources, config.get('repair_search_policy'))
+    repair = _repair_policy(resources, config.get('repair_search_policy'),diagnostic_catalog=config.get('repair_diagnostic_catalog'))
     manifest = dict(start_snapshot=dict(repair_search_policy=repair))
     context = _annotation_context(resources, manifest)
     return resources, context, repair
@@ -282,7 +298,7 @@ def _selected_history(task: dict, selected: list) -> dict:
         return dict(schema_version=1, groups=[])
     from wqb.live_research_resources import live_mode
     if live_mode(task['identity'].get('config', {})):
-        raise ValueError('live-MCP history is read through Skill/report tools; history_selection must be empty')
+        raise ValueError('live research knowledge is read only through Skill; history_selection must be empty')
     from wqb.research_queries import _read
     from wqb.research_query_index import validate_query_generation
     root = Path(task['identity']['knowledge_root'])
@@ -439,7 +455,7 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
         from wqb.preplanned_start import _repair_policy
         from wqb.initial_research_planning import _annotation_context
         resources['expression_repair_recipes']=[deepcopy(design['repair_recipe']) for design in answer['designs']]
-        repair=_repair_policy(resources,identity['config'].get('repair_search_policy'))
+        repair=_repair_policy(resources,identity['config'].get('repair_search_policy'),diagnostic_catalog=identity['config'].get('repair_diagnostic_catalog'))
         if draft or task.get('status') in ('running', 'outcome_received'):
             from wqb.expression_repair import validate_proposed_wrappers
             validate_proposed_wrappers(repair)
@@ -566,8 +582,8 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
     if live_mode(config):
         identity['task_directory'] = str(directory)
         contract['tools'] = {key: deepcopy(value) for key,value in TOOL_CONTRACTS.items() if key in ('contract','compile','validate')}
-        contract['tools']['skill'] = dict(arguments=dict(path='optional skills/brain-research/*.md or researchreport/*.md',
-            start='character offset', length='1..8000', offset='discovery offset', limit='1..50'), purpose='Read research methods and prior report evidence.')
+        contract['tools']['skill'] = dict(arguments=dict(path='optional skills/brain-research/*.md',
+            start='character offset', length='1..8000', offset='discovery offset', limit='1..50', guidance='optional true for compact scoped guidance', index='true lists categories only', category='exact category', lesson_id='exact lesson id'), purpose='Read Scout Skill methods and evidence-backed guidance only; no reports.')
         for name in RESOURCE_TOOLS:
             contract['tools'][name] = dict(arguments=('page_id for documentation page; search,dataset_id,limit,offset for fields; '
                 'search,limit,offset for datasets; otherwise empty object'), purpose='Bounded live read through WQBClient; scope is fixed by the task.')
@@ -611,16 +627,25 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
         initial_scout=bool(config.get('retrieval_owner') and not review_owner)
         incremental=review_owner.get('mode')=='incremental_scout'
         if 'scout_fork_limit' in config and owner and (initial_scout or incremental):
-            from wqb.historical_exploration import workspace_exploration_profile, workspace_scout_feedback
+            from wqb.scout_experience import read_skill_allocation
             from wqb.generator import build_settings
             workspace=Path(owner['runs_root'])
             try:
                 exact_settings=review_owner.get('settings') if incremental else build_settings({**config,**scope})
             except (KeyError,TypeError,ValueError):
                 exact_settings=None
-            current_probe_run=directory.parent.parent if incremental and config.get('deterministic_probe') is True else None
-            recent,feedback=workspace_scout_feedback(workspace,scope,config['measurement_period'],exact_settings,
-                                                     current_probe_run=current_probe_run)
+            # Knowledge is only the independently maintained Skill. The current
+            # measured probe remains runtime evidence; never scan historical runs here.
+            current_probes=[]
+            if incremental and config.get('deterministic_probe') is True:
+                from wqb.probe_runtime import verified_probe_observations
+                try:
+                    current_probes=verified_probe_observations(directory.parent.parent)
+                except (OSError,ValueError,TypeError,KeyError,RuntimeError,RecursionError):
+                    current_probes=[]
+            cursor=int(hashlib.sha256(str(workspace).encode()).hexdigest()[:8],16)%1_000_001
+            feedback=(read_skill_allocation(knowledge,scope,exact_settings,config['measurement_period'],
+                       fallback_cursor=cursor,current_probes=current_probes) if exact_settings is not None else None)
             if feedback is not None:
                 # Deterministic rotation also advances across feedback rounds,
                 # independent of economic performance and with no added lookup.
@@ -636,12 +661,6 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
                     if type(number) is int and number>0:
                         feedback['cursor']=min(1_000_000,feedback['cursor']+number-1)
                 brief['resource_feedback']=feedback
-            if initial_scout:
-                if recent is not None:
-                    brief['recent_scout_outcomes']=recent
-                profile=workspace_exploration_profile(workspace,scope)
-                if profile is not None:
-                    brief['historical_exploration']=profile
         task = dict(identity=identity, input_sha256=expected, status='running', brief=brief)
         check_cancelled()
         _save(directory, task)
@@ -793,7 +812,33 @@ def resolve_scout_role_projection(task, field, mode='mean'):
     return node,kind
 
 
-def normalize_task_scout_wire(task,proposed):
+def validate_prepared_feature_selection(task,graph):
+    """A prepared selector must be backed by the exact observed preparation.
+    Open typed relations remain available for genuinely new measurements.
+    """
+    from wqb.feature_catalog import build_feature_cards
+    from wqb.live_research_resources import selected_resources,verify_resources
+    selected=[]
+    for node in graph['nodes']:
+        if node.get('kind')=='feature' and '__' in node.get('recipe',''):
+            role=graph['roles'][node['index']]
+            selected.extend(((p['dataset'],p['field']),node['recipe']) for p in role['proxies'])
+    if not selected:return
+    identity=task['identity']
+    if task.get('status')=='completed':
+        resources=task['result']['resources']
+    else:
+        saved=json.loads(_safe(Path(identity['task_directory']),LIVE_RESPONSES_PATH).read_text(encoding='utf-8'))
+        if saved['input_sha256']!=task['input_sha256']:
+            raise ValueError('prepared feature resource owner changed')
+        resources=selected_resources(saved['responses'],[pair for pair,_ in selected],identity['scope'],{})
+    verify_resources(resources,identity['scope'])
+    cards=build_feature_cards(resources['field_rows'],resources['operator_rows'],identity['scope'])
+    offered={(tuple(card['source']),card['recipe']) for card in cards}
+    if not set(selected)<=offered:
+        raise ValueError('feature preparation was not prepared from observed field semantics and scoped operator signatures')
+
+def normalize_task_scout_wire(task,proposed,*,implementation_width=None):
     """Shared model-preview and final-worker normalization using only the owned task."""
     from wqb.compact_tree import normalize_scout_wire
     from wqb.expression_tools import expression_ast
@@ -801,6 +846,10 @@ def normalize_task_scout_wire(task,proposed):
     if config.get('scout_fork_limit') is None:
         raise ValueError('Scout wire requires the current Scout task')
     incremental=(config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
+    if isinstance(proposed,dict) and proposed.get('action')=='fork' and isinstance(proposed.get('graph'),dict):
+        from wqb.scout_relation_graph import normalize_graph_references
+        graph,_=normalize_graph_references(proposed['graph'],incremental=incremental)
+        validate_prepared_feature_selection(task,graph)
     parent_ast=None
     if incremental:
         parent=task['identity']['objective']['scout_review']['parent']
@@ -811,7 +860,8 @@ def normalize_task_scout_wire(task,proposed):
         mean_projection=lambda field:resolve_scout_mean_projection(task,field),
         role_projection=lambda field,mode='mean':resolve_scout_role_projection(task,field,mode),
         candidate_validator=lambda answer:_resolve_answer(task,answer,draft=True),
-        implementation_width=config.get('scout_implementation_width',1))
+        implementation_width=config.get('scout_implementation_width',1) if implementation_width is None else implementation_width,
+        diagnostic_repair='repair_diagnostic_catalog' in config)
 
 
 def _task_contract(task: dict, arguments: dict) -> dict:
@@ -832,7 +882,7 @@ def _task_contract(task: dict, arguments: dict) -> dict:
         from wqb.compact_tree import scout_wire_schema, instructions_for
         from wqb.full_semantic_model_worker import strict_worker_schema
         if section=='output_schema':
-            value=strict_worker_schema(scout_wire_schema(brief['output_schema'],incremental=(task['identity']['config'].get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'))
+            value=strict_worker_schema(scout_wire_schema(brief['output_schema'],incremental=(task['identity']['config'].get('retrieval_review_owner') or {}).get('mode')=='incremental_scout',diagnostic_repair='repair_diagnostic_catalog' in task['identity']['config']))
         elif section=='composition_contract':
             value=instructions_for(task).removesuffix('Task facts:\n')
         elif section=='tool_contracts':
@@ -874,7 +924,7 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
         if operation == 'skill':
             from wqb.research_skill_resources import query_skill
             return query_skill(Path(identity['knowledge_root']), arguments,
-                               autonomous=identity['config'].get('scout_fork_limit') is not None)
+                               autonomous=True,context=dict(scope=identity['scope'],objective=identity['objective']))
         if operation not in ('compile','validate'):
             raise ValueError('live planning reads only platform resource tools and research Skill')
     if operation == 'compile':
@@ -944,7 +994,7 @@ def _query_design_task_local(directory: Path, operation: str, arguments: dict, *
                 from wqb.preplanned_start import _repair_policy
                 proposed = dict(resources, expression_repair_recipes=[normalized['repair_recipe']])
                 from wqb.expression_repair import validate_proposed_wrappers
-                validate_proposed_wrappers(_repair_policy(proposed, identity['config'].get('repair_search_policy')))
+                validate_proposed_wrappers(_repair_policy(proposed, identity['config'].get('repair_search_policy'),diagnostic_catalog=identity['config'].get('repair_diagnostic_catalog')))
             receipt = validate_exploration(normalized, resources, identity['scope'])
             _check_correction_identities(identity['config'], [receipt])
             expressions = [arm['binding']['bound_expression'] for arm in receipt['compiled']['experiment']['arms']]

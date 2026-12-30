@@ -59,6 +59,15 @@ def seal_review(run, claim, config, directory, owner, objective, verify_source):
                 detail = dict(identities=ids, task_sha256=task['state_sha256'], tools=progress,
                               tree=resolved['review_tree'], independent_confirmation='untested',
                               platform_qualification='untested', observed_uplift=None)
+                if config.get('deterministic_probe') is True:
+                    from wqb.scout_economic_audit import verify_passed_audit
+                    detail['economic_audit']=verify_passed_audit(directory,task)
+                    from wqb.scout_ablation import plan_ablation
+                    from wqb.scout_rounds import _history
+                    detail['ablation']=plan_ablation(detail['economic_audit']['ablation'],task['answer']['designs'][0],
+                        resolved['resources'],claim,_history(run,claim['round']))
+                    if detail['ablation']['source']=='fresh' and len(resolved['review_tree']['nodes'])!=1:
+                        raise ValueError('extra ablation needs one exact treatment implementation')
                 status = 'sealed'
     except Exception as error:
         detail = dict(error_type=type(error).__name__)

@@ -30,11 +30,15 @@ class ResearchSkillMaintenanceTests(unittest.TestCase):
             path=publish_report(workspace/'runs',task['task_id'],root)
             def model(brief):
                 """Input: compact report evidence. Output: method-only lesson referencing an actual report."""
-                return dict(lessons=[dict(title='Uncertainty', lesson='An unknown signature is not evidence of no signal.',
-                    report_paths=[path.relative_to(root).as_posix()])], limitations=['No measured Alpha.'])
+                return dict(lessons=[dict(id='signature-uncertainty',title='Signature uncertainty',categories=['method/uncertainty'],kind='method',scope='general',
+                    condition='Unknown signature',action='An unknown signature is not evidence of no signal.',
+                    rationale='Technical failure is not economic evidence',boundary='No measured Alpha',
+                    next_research='Verify operator signature before further research',
+                    evidence=[dict(type='real_report',ref=path.relative_to(root).as_posix(),observation='Task failed; no measured result')],
+                    status='advisory')], limitations=['No measured Alpha.'])
             result=maintain_skill(root,model_runner=model)
             self.assertEqual(result['status'],'completed')
-            self.assertIn('unknown signature', (root/'skills/brain-research/references/research-lessons.md').read_text(encoding='utf-8'))
+            self.assertIn('unknown signature', (root/'skills/brain-research/references/scout-experience.md').read_text(encoding='utf-8'))
             again=maintain_skill(root,model_runner=lambda _:self.fail('replayed learning task'))
             self.assertEqual(again['status'],'completed')
             second=create_task(workspace/'runs','second',dict(scope={}))
@@ -45,5 +49,5 @@ class ResearchSkillMaintenanceTests(unittest.TestCase):
                 self.assertIn('unknown signature',brief['prior_skill'])
                 return model(brief)
             maintain_skill(root,model_runner=consolidate)
-            body=(root/'skills/brain-research/references/research-lessons.md').read_text(encoding='utf-8')
+            body=(root/'skills/brain-research/references/scout-experience.md').read_text(encoding='utf-8')
             self.assertEqual(body.count('An unknown signature'),1)

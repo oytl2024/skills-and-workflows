@@ -319,7 +319,15 @@ class RepairRuntimeExecutor:
             region=str(parent['settings'].get('region', self.config.get('region', 'USA'))),
             universe=str(parent['settings'].get('universe', self.config.get('universe', 'TOP3000'))),
             delay=int(parent['settings'].get('delay', self.config.get('delay', 1))))
-        cli.require_readiness_gate(**cli._live_gate_kwargs(gate_config, subrun))
+        # Probe Start binds a measured observation receipt, not a prebuilt
+        # exploration tree. Authenticate that owning contract before Repair.
+        # The shared reservation gate separately checks the exact POST intent.
+        manifest_path = Path(root) / 'run_manifest.json'
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.exists() else {}
+        if 'probe_preparation_sha256' in manifest.get('start_snapshot', {}):
+            _require_probe_repair_readiness(Path(root), subrun, gate_config, search_plan)
+        else:
+            cli.require_readiness_gate(**cli._live_gate_kwargs(gate_config, subrun))
         wait_path = subrun / REPAIR_PROGRESS_WAIT_FILE
         if wait_path.exists():
             wait = json.loads(wait_path.read_text(encoding='utf-8'))
@@ -472,6 +480,47 @@ class RepairRuntimeExecutor:
             recorder.append_jsonl("simulation_events.jsonl", {"event": "CHECKED", "alpha_id": alpha_id, **variant})
             checked[identity] = row
         return [checked[variant["expression_hash"]] for variant in variants]
+
+
+def _require_probe_repair_readiness(run, output, config, plan):
+    """Authenticate the ordinary probe Start, measured lineage and consumed plan.
+
+    No historical tree can stand in for the probe receipt. The actual submit
+    boundary still requires the scheduler journal and fresh exact POST intent.
+    """
+    import os
+    from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV, check_submission_allowed
+    from wqb.scout_rounds import _authority
+    from wqb.tree_runtime import verify_adaptive_import
+    from wqb.repair_policy import verify_consumed_plan
+    from wqb.run_readiness import ReadinessReport, ReadinessIssue, write_readiness_reports
+    from wqb.cli import ReadinessGateError
+    run=Path(run).absolute()
+    issues=[]
+    try:
+        if (os.environ.get(CONTROL_ENV)!=str(run) or not os.environ.get(DEADLINE_ENV)
+                or Path(config['active_workflow_run_dir']).resolve()!=run.resolve()):
+            raise ValueError('probe Repair readiness lacks owned runtime')
+        check_submission_allowed()
+        _,_,_,frozen=_authority(run)
+        _,view=verify_adaptive_import(run,require_publication=False)
+        if frozen.get('deterministic_probe') is not True or view.get('incumbent') is None:
+            raise ValueError('probe Repair requires a measured incumbent under original Start')
+        manifest=json.loads((run/'run_manifest.json').read_text(encoding='utf-8'))
+        if (manifest['run_id']!=run.name
+                or Path(manifest['knowledge_root']).resolve()!=Path(config['knowledge_root']).resolve()
+                or any(manifest['selected_scope'][key]!=config[key] for key in ('region','delay','universe'))):
+            raise ValueError('probe Repair readiness scope or knowledge origin changed')
+        receipt=verify_consumed_plan(run,plan)
+        if receipt.get('status')!='consumed' or len(receipt.get('variants',[]))!=1:
+            raise ValueError('probe Repair requires a consumed single-variant plan')
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        issues.append(ReadinessIssue('block','invalid_probe_repair_context',str(error),str(run),
+                                     'Restore the owning probe/Repair receipts.'))
+    report=ReadinessReport('research',datetime.now(timezone.utc).isoformat(),not issues,bool(issues),issues)
+    json_path,markdown_path=write_readiness_reports(Path(output),report)
+    if report.blocked:
+        raise ReadinessGateError('Probe Repair readiness blocked',json_path,markdown_path)
 
 
 def verify_probe_repair_dispatch(run,payload):

@@ -1096,22 +1096,28 @@ def _adaptive_policy(run, snapshot, manifest_digest):
                 or resources.get('expression_tool_version') != 1
                 or resources.get('technical_exploration_version',0) != policy_flags.get('technical_exploration_version',0)
                 or task['identity']['scope'] != scope or resources['settings'] != incumbent['settings']
-                or task['identity']['config'].get('repair_search_policy') != config.get('repair_search_policy')):
+                or task['identity']['config'].get('repair_search_policy') != config.get('repair_search_policy')
+                or task['identity']['config'].get('repair_diagnostic_catalog') != config.get('repair_diagnostic_catalog')):
             raise ValueError('adaptive Repair resource scope or original policy changed')
         # The completed task carries the source bytes selected by the real broker.
         # Recompile both arms to prove the finite recipe uses that same context.
         verify_resources(resources, scope)
-        design, = output['answer']['designs']
-        if resources.get('expression_repair_recipes') != [design['repair_recipe']]:
-            raise ValueError('adaptive Repair recipe differs from selected design')
-        compiled = validate_exploration(design,resources,scope)['compiled']
+        designs=output['answer']['designs']
+        if resources.get('expression_repair_recipes') != [design['repair_recipe'] for design in designs]:
+            raise ValueError('adaptive Repair recipe differs from selected design family')
         pairs = output['review_resources']['compiled_pairs']
-        if len(pairs) != 1 or compiled != next(iter(pairs.values())):
+        if len(pairs) != len(designs):
+            raise ValueError('adaptive Repair design family differs from checked compilation')
+        compiled_designs=[validate_exploration(design,resources,scope)['compiled'] for design in designs]
+        if any(compiled not in pairs.values() for compiled in compiled_designs):
             raise ValueError('adaptive Repair resources differ from checked compilation')
-        treatment = next(arm for arm in compiled['experiment']['arms'] if arm['arm_id']=='treatment')
+        matches=[compiled for compiled in compiled_designs if next(arm for arm in compiled['experiment']['arms'] if arm['arm_id']=='treatment')['binding']['bound_expression']==incumbent['expression']]
+        if len(matches)!=1:
+            raise ValueError('adaptive Repair incumbent does not uniquely identify its checked design')
+        treatment = next(arm for arm in matches[0]['experiment']['arms'] if arm['arm_id']=='treatment')
         if treatment['binding']['bound_expression'] != incumbent['expression']:
             raise ValueError('adaptive Repair incumbent expression changed')
-        policy = _repair_policy(resources,config.get('repair_search_policy'))
+        policy = _repair_policy(resources,config.get('repair_search_policy'),diagnostic_catalog=config.get('repair_diagnostic_catalog'))
         if policy != output['repair_search_policy']:
             raise ValueError('adaptive Repair finite policy changed')
         validate_proposed_wrappers(policy)

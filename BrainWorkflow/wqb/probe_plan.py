@@ -81,30 +81,73 @@ def prepare_probe_plan(rows,operator_rows,resources,scope,settings,*,period,limi
     for card in cards:by_field[tuple(card['source'])].append(card)
     queues={p:deque(_rotate(by_field[p],cursor+i)) for i,p in enumerate(order)}
     seen=set(excluded);candidates=[];diagnostics=[];duplicates=0;rejected=0
-    while len(candidates)<limit and any(queues.values()):
-        for pair in order:
-            q=queues[pair]
-            while q:
-                card=q.popleft()
-                compiled=compile_expression(card['ast'],resources,scope)
-                if not compiled['valid']:
-                    rejected+=1
-                    if len(diagnostics)<16:
-                        diagnostics.append(dict(feature_id=card['feature_id'],
-                            source=card['source'],diagnostics=compiled['diagnostics']))
-                    continue
-                expression=compiled['expression']
-                identity=simulation_identity_hash(expression,settings)
-                if identity in seen:
-                    duplicates+=1;continue
-                seen.add(identity)
-                candidates.append(dict(feature_id=card['feature_id'],recipe=card['recipe'],
-                    source=card['source'],source_domain=card['source_domain'],
-                    observation_sha256=card['observation_sha256'],scope=deepcopy(scope),settings=deepcopy(settings),
-                    expression=expression,simulation_identity=identity,compiler_receipt=compiled,
-                    hypothesis_status='not_proposed'))
-                break
-            if len(candidates)>=limit:break
+    def emit(card,probe_kind='single',sources=None):
+        nonlocal rejected,duplicates
+        compiled=compile_expression(card['ast'],resources,scope)
+        if not compiled['valid']:
+            rejected+=1
+            if len(diagnostics)<16:
+                diagnostics.append(dict(feature_id=card['feature_id'],source=card['source'],
+                                        diagnostics=compiled['diagnostics']))
+            return False
+        expression=compiled['expression']
+        identity=simulation_identity_hash(expression,settings)
+        if identity in seen:
+            duplicates+=1;return False
+        seen.add(identity)
+        candidates.append(dict(feature_id=card['feature_id'],recipe=card['recipe'],
+            source=card['source'],sources=sources or [card['source']],probe_kind=probe_kind,
+            source_domain=card['source_domain'],observation_sha256=card['observation_sha256'],
+            scope=deepcopy(scope),settings=deepcopy(settings),expression=expression,simulation_identity=identity,
+            compiler_receipt=compiled,hypothesis_status='not_proposed'))
+        return True
+    def singles(target):
+        while len(candidates)<target and any(queues.values()):
+            for pair in order:
+                q=queues[pair]
+                while q:
+                    if emit(q.popleft()):break
+                if len(candidates)>=target:break
+    # At most one fifth of the budget tests simple, centered interactions or
+    # conditional measurements of distinct source variables. These are
+    # descriptive probes, not guessed economic hypotheses or a Cartesian scan.
+    from wqb.feature_catalog import _regular_signatures
+    from wqb.feature_engineering import call,binary,literal
+    signatures=_regular_signatures(operator_rows)
+    levels={pair:next((c for c in by_field[pair] if c['recipe']=='level'),None) for pair in order}
+    eligible=[pair for pair in order if levels[pair] is not None]
+    interaction_limit=min(limit//5,len(eligible)//2) if 'rank(x)' in signatures else 0
+    singles(limit-interaction_limit)
+    if interaction_limit and len(candidates)>=limit-interaction_limit:
+        count=0;used_pairs=set()
+        for index,pair in enumerate(eligible):
+            if count>=interaction_limit:break
+            first=levels[pair]
+            other_order=_rotate(eligible,index+1)
+            other_order.sort(key=lambda other:levels[other]['source_domain']==first['source_domain'])
+            for other in other_order:
+                if other==pair or tuple(sorted((pair,other))) in used_pairs:continue
+                second=levels[other]
+                # Two independent source operands, rank-centred so a raw
+                # amount does not silently dominate the interaction.
+                a=binary('-',call('rank',first['ast']),literal(.5))
+                b=binary('-',call('rank',second['ast']),literal(.5))
+                conditional=(cursor+index)%2==1 and 'if_else(condition,x,y)' in signatures
+                if conditional:
+                    ast=call('if_else',binary('>',call('rank',second['ast']),literal(.8)),a,literal(0))
+                    recipe='conditional_relative_level';kind='conditional'
+                else:
+                    ast=binary('*',a,b);recipe='joint_relative_level';kind='interaction'
+                identity=dict(recipe=recipe,sources=[first['feature_id'],second['feature_id']],ast=ast)
+                card=dict(feature_id=_digest(identity),recipe=recipe,source=first['source'],
+                    source_domain=first['source_domain'] if first['source_domain']==second['source_domain'] else None,
+                    observation_sha256=_digest([first['observation_sha256'],second['observation_sha256']]),ast=ast)
+                used_pairs.add(tuple(sorted((pair,other))))
+                if emit(card,kind,[first['source'],second['source']]):
+                    count+=1;break
+    # Missing legal interaction operators are never a reason to leave a
+    # valid univariate slot unused.
+    singles(limit)
     identity=dict(rows=rows,operator_rows=operator_rows,resources=resources,scope=scope,
                   settings=settings,period=period,limit=limit,cursor=cursor,excluded=sorted(set(excluded)),exposure=exposure)
     plan=dict(origin='deterministic_probe',model_dispatch='not_requested',input_sha256=_digest(identity),
@@ -197,12 +240,24 @@ def select_probe_anchor(plan,rows,period,*,run_dir=None,technical_rejections=(),
     if len(seen)+len(rejected)+len(unscorable_ids)!=len(expected):
         return dict(result,status='awaiting_evidence')
     promising=[]
+    tiers={}
     for key,row in seen.items():
         benchmark=benchmark_alpha_record(row,run_dir=run_dir)
-        if benchmark.label in ('hard_pass','repairable_signal') and row['metrics']['returns']>0:
-            metrics=row['metrics']
-            promising.append((benchmark.label=='hard_pass',benchmark.score,metrics['fitness'],
-                              metrics['sharpe'],key))
+        metrics=row['metrics']
+        if metrics['returns']<=0:continue
+        # Scout's entry threshold is deliberately weaker than Repair's
+        # qualification/recoverability threshold. It is a heuristic for
+        # spending model reasoning, not a platform gate or robust evidence.
+        if benchmark.label in ('hard_pass','repairable_signal'):
+            tier=benchmark.label
+        elif (benchmark.label=='weak_discard' and metrics['sharpe']>=.6 and metrics['fitness']>=.15
+                and .01<=metrics['turnover']<=.70
+                and not any(reason.startswith('non_repairable_check:') for reason in benchmark.reasons)):
+            tier='weak_signal'
+        else:continue
+        tiers[key]=tier
+        promising.append((tier=='hard_pass',tier=='repairable_signal',benchmark.score,metrics['fitness'],
+                          metrics['sharpe'],key))
     if not promising:
         return dict(result,status='no_promising_signal')
     key=max(promising)[-1]
@@ -211,4 +266,4 @@ def select_probe_anchor(plan,rows,period,*,run_dir=None,technical_rejections=(),
     fields=sorted({(v['dataset_id'],v['field_id'],v['field_type']) for v in bindings.values()})
     return dict(result,status='anchor_selected',anchor=dict(row=deepcopy(row),
                  fields=[list(item) for item in fields],feature_id=candidate['feature_id'],
-                 recipe=candidate['recipe'],origin='deterministic_probe'))
+                 recipe=candidate['recipe'],origin='deterministic_probe',signal_tier=tiers[key]))

@@ -10,13 +10,14 @@ from hashlib import sha256
 import json
 import math
 
-from wqb.feature_engineering import compile_feature, documented_strength_kind, literal, call
+from wqb.feature_engineering import compile_feature, literal, call
+from wqb.data_preparation import prepare_observations
 from wqb.live_research_resources import _check_field_scope
 
 # ID: (semantic relation, optional trading-session window, exact documented
 # signatures needed to advertise the prepared feature). New relationships can
 # always use the existing open graph/typed compiler, with no catalog entry.
-FEATURE_RECIPES = {
+BASE_RECIPES = {
     'level': ('level', None, ()),
     'peer_level': ('peer_level', None, ('rank(x)',)),
     'peer_deviation': ('peer_deviation', None, ('zscore(x)',)),
@@ -26,6 +27,35 @@ FEATURE_RECIPES = {
     'history_deviation_20': ('history_deviation', 20, ('ts_zscore(x,d)',)),
     'relative_change_20': ('relative_change', 20, ('ts_delta(x,d)','ts_delay(x,d)','abs(x)','if_else(condition,x,y)')),
 }
+
+# Preparation alternatives have a small, informative feature grid. The raw
+# and representative mean retain every base recipe. No exhaustive product.
+PREPARATION_FEATURES={
+    'vector_total':('level','peer_level','change_5','history_deviation_20'),
+    'vector_count':('level','peer_level','change_5','history_deviation_20'),
+    'carry_forward_5':('level','peer_level','change_5','history_deviation_20'),
+    'carry_forward_20':('level','peer_level','change_5','history_deviation_20'),
+    'missing_indicator':('level','change_5','history_level_20'),
+    'winsorized':('level','peer_deviation','change_5')
+}
+FEATURE_RECIPES={**BASE_RECIPES,**{
+    prep+'__'+recipe:BASE_RECIPES[recipe]
+    for prep,recipes in PREPARATION_FEATURES.items() for recipe in recipes}}
+
+def feature_projection(recipe):
+    prep=recipe.split('__')[0] if '__' in recipe else ''
+    return 'raw' if prep in ('vector_total','vector_count') else 'level'
+
+def preparation_term(recipe,role):
+    if '__' not in recipe:return role
+    prep=recipe.split('__')[0]
+    def op(name,*args):return ['open',name,list(args),{}]
+    if prep=='vector_total':return op('vec_sum',role)
+    if prep=='vector_count':return op('vec_count',role)
+    if prep.startswith('carry_forward_'):return op('ts_backfill',role,int(prep.rsplit('_',1)[1]))
+    if prep=='missing_indicator':return op('if_else',op('is_nan',role),1,0)
+    if prep=='winsorized':return op('winsorize',role)
+    raise ValueError('unknown data preparation')
 
 
 def _digest(value):
@@ -38,6 +68,7 @@ def feature_term(recipe, role):
     if recipe not in FEATURE_RECIPES:
         raise ValueError('unknown feature recipe')
     relation, window, _ = FEATURE_RECIPES[recipe]
+    role=preparation_term(recipe,role)
     return role if relation=='level' else [relation, role] if window is None else [relation, role, window]
 
 
@@ -115,26 +146,27 @@ def build_feature_cards(rows, operator_rows, scope):
         if pair in conflicts:continue
         field_type=row.get('type',row.get('field_type'))
         leaf=dict(kind='field',dataset_id=pair[0],field_id=pair[1])
-        if field_type=='MATRIX':
-            base=leaf
-            kind=('scalar' if row.get('description_truncated') is True else
-                  documented_strength_kind(row.get('description',row.get('field_description'))))
-            projection='level'
-        elif field_type=='VECTOR' and 'vec_avg(x)' in signatures:
-            base=call('vec_avg',leaf);kind='scalar';projection='level'
-        else:continue
-        for recipe,(relation,window,required) in FEATURE_RECIPES.items():
-            if not set(required)<=signatures:continue
-            if relation=='level':ast,output=base,kind
-            else:
-                nodes=[base] if window is None else [base,literal(window)]
-                kinds=[kind] if window is None else [kind,'nonnegative']
-                ast,output=compile_feature(relation,nodes,kinds)
-            body=dict(source=list(pair),recipe=recipe,scope=deepcopy(scope),ast=deepcopy(ast),
-                      field_type=field_type,projection=projection,kind=output)
-            cards.append(dict(body,feature_id=_digest(body),observation_sha256=digest,
-                              timing_status='unknown',measurement_status='unmeasured',
-                              source_domain=observed_source_domain(row),
-                              source_coverage=_coverage(row,'coverage'),
-                              source_date_coverage=_coverage(row,'dateCoverage')))
+        for prepared in prepare_observations(row,signatures,leaf):
+            prep=prepared['preparation_id']
+            base=prepared['ast'];kind=prepared['kind'];projection=prepared['projection']
+            primary=prep in ('raw','vector_mean')
+            names=BASE_RECIPES if primary else PREPARATION_FEATURES.get(prep,())
+            for name in names:
+                relation,window,required=BASE_RECIPES[name]
+                if not set(required)<=signatures:continue
+                recipe=name if primary else prep+'__'+name
+                if relation=='level':ast,output=base,kind
+                else:
+                    nodes=[base] if window is None else [base,literal(window)]
+                    kinds=[kind] if window is None else [kind,'nonnegative']
+                    ast,output=compile_feature(relation,nodes,kinds)
+                body=dict(source=list(pair),recipe=recipe,scope=deepcopy(scope),ast=deepcopy(ast),
+                          field_type=field_type,projection=projection,kind=output,
+                          preparation_id=prep,measurement=prepared['measurement'],
+                          missing_policy=prepared['missing_policy'],scale_status=prepared['scale_status'])
+                cards.append(dict(body,feature_id=_digest(body),observation_sha256=digest,
+                                  timing_status='unknown',measurement_status='unmeasured',
+                                  source_domain=observed_source_domain(row),
+                                  source_coverage=_coverage(row,'coverage'),
+                                  source_date_coverage=_coverage(row,'dateCoverage')))
     return cards

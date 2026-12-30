@@ -71,6 +71,51 @@ class FeatureCatalogTests(unittest.TestCase):
         level=next(c for c in build_feature_cards([row],OPS,SCOPE) if c['recipe']=='level')
         self.assertEqual(level['kind'],'scalar')
 
+    def test_prepared_data_is_measured_before_feature_transform(self):
+        from wqb.feature_catalog import build_feature_cards
+        row=dict(resource('a'),description='Latest reported total assets, updated monthly; last observation remains valid until next release')
+        ops=OPS+[operator('ts_backfill','ts_backfill(x,lookback=d,k=1,ignore="NAN")'),
+                 operator('is_nan','is_nan(x)'),operator('if_else','if_else(condition,x,y)')]
+        cards=build_feature_cards([row],ops,SCOPE)
+        idx={c['recipe']:c for c in cards}
+        self.assertEqual(idx['level']['preparation_id'],'raw')
+        self.assertEqual(idx['carry_forward_20__change_5']['ast'],
+                         call('ts_delta',call('ts_backfill',field('a'),literal(20)),literal(5)))
+        self.assertEqual(idx['carry_forward_20__change_5']['missing_policy'],'bounded_past_fill_not_pit_proof')
+        self.assertEqual(idx['missing_indicator__level']['ast']['operator'],'if_else')
+        self.assertTrue(all(c['timing_status']=='unknown' for c in cards))
+        vector=dict(resource('v','VECTOR'),description='Individual monetary amounts per event, one record per event')
+        vcards=build_feature_cards([vector],OPS+[operator('vec_sum','vec_sum(x)'),operator('vec_count','vec_count(x)')],SCOPE)
+        v={c['recipe']:c for c in vcards}
+        self.assertEqual(v['vector_total__peer_level']['ast'],call('rank',call('vec_sum',field('v'))))
+        self.assertEqual(v['vector_count__level']['projection'],'raw')
+
+    def test_prepared_feature_selector_cannot_claim_unoffered_semantics(self):
+        from unittest.mock import patch
+        from wqb.retrieval_research_planning import validate_prepared_feature_selection
+        graph=dict(roles=[dict(meaning='state',proxies=[dict(dataset='d',field='a')],projection='level')],
+                   nodes=[dict(kind='feature',index=0,recipe='carry_forward_20__level')],base=0,treatment=0)
+        row=dict(resource('a'),description='Unspecified level')
+        ops=OPS+[operator('ts_backfill','ts_backfill(x,lookback=d,k=1,ignore="NAN")')]
+        task=dict(status='completed',identity=dict(scope=SCOPE,config={}),
+                  result=dict(resources=dict(field_rows=[row],operator_rows=ops)))
+        with patch('wqb.live_research_resources.verify_resources'):
+            with self.assertRaisesRegex(ValueError,'not prepared'):
+                validate_prepared_feature_selection(task,graph)
+            row['description']='Latest reported total assets, updated monthly; last observation remains valid until next release'
+            validate_prepared_feature_selection(task,graph)
+
+    def test_prepared_vector_features_lower_exactly_to_script_ast(self):
+        from wqb.scout_relation_graph import generate_graph_pairs
+        graph=dict(roles=[dict(meaning='Collection of event amounts',proxies=[dict(dataset='d',field='v')],projection='raw')],
+                   nodes=[dict(kind='feature',index=0,recipe='vector_total__level'),
+                          dict(kind='feature',index=0,recipe='vector_count__level')],base=0,treatment=1)
+        self.assertEqual(generate_graph_pairs(graph,None,lambda n:n,incremental=False),
+                         [(call('vec_sum',field('v')),call('vec_count',field('v')))])
+        graph['roles'][0]['projection']='level'
+        with self.assertRaises(ValueError):
+            generate_graph_pairs(graph,None,lambda n:n,incremental=False)
+
     def test_exact_graph_feature_selector_matches_existing_compiler_relation(self):
         from wqb.scout_relation_graph import generate_graph_pairs
         graph=dict(roles=[dict(meaning='A measured observation',proxies=[dict(dataset='d',field='a')],projection='level')],

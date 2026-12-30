@@ -45,22 +45,42 @@ def verified_returned_rejection(directory, claim_sha):
     if any(_safe(attempt/name).exists() for name in ('planning_fault.json','codex_last_message.json')):
         raise ValueError('Scout returned rejection has unknown or conflicting worker evidence')
     receipt,receipt_hash=_document(paths[0])
+    attempts=receipt.get('attempts',[])
     if (receipt.get('input_sha256')!=hashlib.sha256(raw).hexdigest()
             or receipt.get('checkpoint_type')!='retrieval_research_plan'
-            or len(receipt.get('attempts',[]))!=1
-            or receipt['attempts'][0].get('status')!='measured'):
+            or not isinstance(attempts,list) or not 1<=len(attempts)<=4
+            or any(row.get('status')!='measured' for row in attempts)):
         raise ValueError('Scout rejected draft receipt is not input-bound and measured')
     usage=_planning_tokens(paths)
-    if (usage['measured_attempts']!=1 or usage['uncertain_attempts'] or usage['unreadable_receipts']
+    if (usage['measured_attempts']!=len(attempts) or usage['uncertain_attempts'] or usage['unreadable_receipts']
             or usage['measured_input_plus_output_tokens'] is None):
         raise ValueError('Scout rejected draft usage is uncertain')
     raw_draft,draft_hash=_document(attempt/'planning_last_draft.json')
     feedback,feedback_hash=_document(attempt/'planning_feedback.json')
-    if (not isinstance(raw_draft,dict) or not isinstance(feedback,list) or len(feedback)!=1
-            or not isinstance(feedback[0],dict) or feedback[0].get('attempt')!=1
-            or not isinstance(feedback[0].get('diagnostics'),list) or not feedback[0]['diagnostics']):
+    phases=[row.get('phase','draft') for row in attempts]
+    if not phases or phases[0]!='draft' or phases.count('draft')>2 or any(
+            phase not in ('draft','economic_audit') or (phase=='economic_audit' and phases[i-1]!='draft')
+            for i,phase in enumerate(phases)):
+        raise ValueError('invalid economic review attempt order')
+    audit_hashes=[]
+    from wqb.scout_economic_audit import digest,validate_audit
+    for ordinal,row in enumerate(attempts,1):
+        if row.get('phase')!='economic_audit':continue
+        context,_=_document(attempt/f'audit-input-{ordinal}.json')
+        reply,_=_document(attempt/f'audit-result-{ordinal}.json');reply=validate_audit(reply)
+        if (context.get('task_input_sha256')!=task['input_sha256'] or context.get('draft_sha256')!=row.get('draft_sha256')
+                or digest(context)!=row.get('audit_input_sha256') or digest(reply)!=row.get('audit_result_sha256')
+                or reply['verdict']!=row.get('verdict')):
+            raise ValueError('economic rejected draft audit evidence changed')
+        audit_hashes.append(digest(dict(context=context,reply=reply)))
+        if ordinal==len(attempts) and row['draft_sha256']!=digest(raw_draft):
+            raise ValueError('economic audit does not bind returned rejected draft')
+    if (not isinstance(raw_draft,dict) or not isinstance(feedback,list) or len(feedback)!=phases.count('draft')
+            or not all(isinstance(item,dict) and item.get('attempt')==index and
+                       isinstance(item.get('diagnostics'),list) and item['diagnostics']
+                       for index,item in enumerate(feedback,1))):
         raise ValueError('Scout rejected draft lacks returned JSON or explicit diagnostics')
-    summary='planning_incomplete: '+json.dumps(feedback[0],ensure_ascii=False)[:1000]
+    summary='planning_incomplete: '+json.dumps(feedback[-1],ensure_ascii=False)[:1000]
     expected=dict(summary=summary,selection=[],history_selection=[],designs=[],
                   tree=dict(roots=[],nodes=[]),data_characteristics=[])
     output,output_hash=_document(attempt/'output.json')
@@ -74,4 +94,5 @@ def verified_returned_rejection(directory, claim_sha):
         raise ValueError('Scout rejected outcome does not prove a blocked, undispatched draft')
     return dict(task_sha256=task['state_sha256'],input_sha256=hashlib.sha256(raw).hexdigest(),
                 usage_sha256=receipt_hash,draft_sha256=draft_hash,feedback_sha256=feedback_hash,
-                output_sha256=output_hash,outcome_sha256=outcome_hash)
+                output_sha256=output_hash,outcome_sha256=outcome_hash,
+                **({'economic_audit_hashes':audit_hashes} if audit_hashes else {}))

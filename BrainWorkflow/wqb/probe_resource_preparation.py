@@ -27,7 +27,7 @@ def _rebuild(responses,scope,settings,*,period,limit,cursor,excluded,exposure):
     for response in responses:
         if response['scope']!=scope:
             raise ValueError('probe metadata scope changed')
-        if response['source']['method']!='GET' or response['tool'] not in ('get_operators','get_datasets','get_datafields'):
+        if not (response['source']['method']=='GET' and response['tool'] in ('get_operators','get_datasets','get_datafields') or response['source']['method']=='OPTIONS' and response['tool']=='get_platform_setting_options' and response['source']['path']=='/simulations'):
             raise ValueError('unexpected probe resource operation')
         payload=response['payload']
         if response['tool']=='get_datasets':
@@ -71,11 +71,17 @@ def _rebuild(responses,scope,settings,*,period,limit,cursor,excluded,exposure):
     return dict(body,receipt_sha256=_digest(body))
 
 
-def collect_probe_preparation(reader,scope,settings,*,period,limit,cursor,excluded=(),exposure=None):
+def collect_probe_preparation(reader,scope,settings,*,period,limit,cursor,excluded=(),exposure=None,settings_choices=False):
     """Fetch only bounded GETs via caller's task-owned resource reader."""
     if reader.scope!=scope or reader.cache or reader.requests or reader.max_requests<2:
         raise ValueError('probe preparation requires a fresh scoped resource reader with bounded GET allowance')
     reader.query('get_operators',{})
+    if settings_choices and reader.max_requests>=4:
+        # Optional documented settings choices; do not retry failures or assume applicability.
+        import requests
+        try:reader.query('get_platform_setting_options',{})
+        except requests.HTTPError as error:
+            if error.response is None or error.response.status_code not in (400,404,405):raise
     chosen=[]
     page_size=50
     if reader.requests+1<reader.max_requests:

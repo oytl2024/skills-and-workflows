@@ -81,12 +81,12 @@ def remaining_root_config(config, budget, cost, *, elapsed_seconds, initial_toke
                 or budget['task_limit']!=cap or cost['limit']!=limit):
             return None
         sims=min(cap-used,daily);remaining_tokens=limit-tokens;seconds=runtime-elapsed_seconds
-        if sims<2 or remaining_tokens<max(1,initial_tokens) or seconds<240:
+        if sims<3 or remaining_tokens<max(1,initial_tokens) or seconds<240:
             return None
         result=deepcopy(config)
-        # A descriptive scan that found no anchor must not simply scan again.
-        # The next ordinary Start independently originates an economic root.
-        result.pop('deterministic_probe',None)
+        # Every new economic root begins with fresh descriptive probes under
+        # the original remaining budget; no theory-only escape path.
+        result['deterministic_probe']=True
         result.update(task_simulation_cap=sims,planning_token_budget=remaining_tokens,
                       max_runtime_seconds=seconds,parallel_workflows=1,initial_hypotheses=1)
         result['research_policy'].update(parallel_workflows=1,initial_hypotheses=1)

@@ -45,6 +45,7 @@ def fictional_scout_hypothesis(text):
     """Test fixture only; real economic claims are supplied by the software LLM."""
     return dict(omission='Fictional omitted condition.',mechanism=text,
         state_a='Higher observed condition',state_b='Lower observed condition',
+        fixed_variables='Keep the original measured variables and evaluation settings fixed.',
         expected_return_a_vs_b='higher',alternative='Fictional alternative.',
         falsifier='Reject if state A has no higher return.')
 

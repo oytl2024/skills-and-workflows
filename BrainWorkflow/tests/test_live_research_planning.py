@@ -335,8 +335,9 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 calls.append(directory)
                 self.assertEqual((brief['plan_depth'], brief['max_width']), (1, 1))
                 self.assertEqual(brief['scout_fork_limit'], 4)
-                self.assertEqual(brief['historical_exploration']['unique_projected_identities'],1)
-                self.assertNotIn('private_old_field',json.dumps(brief['historical_exploration']))
+                self.assertNotIn('historical_exploration',brief)
+                self.assertNotIn('recent_scout_outcomes',brief)
+                self.assertNotIn('private_old_field',json.dumps(brief))
                 query_design_task(directory, 'get_datafields', {})
                 query_design_task(directory, 'get_operators', {})
                 extra = deepcopy(answer)
@@ -413,7 +414,13 @@ class LiveResearchPlanningTests(unittest.TestCase):
         return response
 
     def _incremental_console_prepare(self, launch=False, cap=8, lanes=1, depth=4, parent_case=None, token_budget=None, expect_preparation_block=False, lookup_budget=None, initial_retry=False, field_object_wire=False, tool_scope_failure=False, research_conflict=None, reasoning_effort=None, broker_failure=False, seal_sharing=False, root_hint=False, ir_wire=False, documented_strength=False, typed_predicate=False, measurement_fork=False, implementation_width=1):
-        """Actual task registration, Console Start worker and callback; fake model/HTTP only."""
+        """Construct synthetic pre-migration sealed inputs for historical continuity regressions.
+
+        The current normal application entry is covered in test_probe_start; the mock
+        below reconstructs only the retired FICTION/OFFLINE Start contract for testing
+        persisted usage, recovery, compilation and reservation semantics. It is not
+        a test of the current initial workflow, and never uses a real server.
+        """
         from tests.test_console_start import PreplannedConsoleStartTests
         from wqb import console_start, console_server
         from wqb.console_jobs import create_job, finish_job
@@ -603,7 +610,11 @@ class LiveResearchPlanningTests(unittest.TestCase):
                     error.winerror=5
                     raise error
             return original_replace(source,target)
-        with (patch('wqb.runtime_control.os.replace',side_effect=replace_with_sharing),
+        self.assertEqual(host.case.scope['region'],'FICTION')
+        self.assertEqual(host.case.scope['universe'],'OFFLINE')
+        with (patch.object(console_start,'_configure_live_probe',return_value=None),
+              patch('wqb.preplanned_start._require_probe_first',return_value=None),
+              patch('wqb.runtime_control.os.replace',side_effect=replace_with_sharing),
               patch.object(research_tool_service,'_write',side_effect=write_with_failure),
               patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
               patch('wqb.client.WQBClient',return_value=client),
@@ -680,10 +691,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(len(models),1)
         self.assertFalse((Path(task['group_dir'])/'worker_start.json').exists())
 
-    def test_second_initial_lane_not_planned_if_first_overshoots_shared_budget(self):
+    def test_compat_second_initial_lane_not_planned_if_first_overshoots_shared_budget(self):
         self._incremental_console_prepare(launch=True,lanes=2,token_budget=200,expect_preparation_block=True)
 
-    def test_incremental_independent_console_start_prepares_but_cannot_launch_preview(self):
+    def test_compat_incremental_independent_console_start_prepares_but_cannot_launch_preview(self):
         self._incremental_console_prepare()
 
     def test_normal_live_start_refuses_external_research_inputs_before_planning(self):
@@ -701,23 +712,23 @@ class LiveResearchPlanningTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'Autonomous.*model'):
                     load_start_config(host.paths)
 
-    def test_initial_technical_failure_is_corrected_by_the_same_model_within_budget(self):
+    def test_compat_initial_technical_failure_is_corrected_by_the_same_model_within_budget(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,initial_retry=True)
         self.assertEqual(len(models),2)
         self.assertEqual(models[0],models[1])
         from wqb.scout_token_budget import inspect_budget
         self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=480,reason=None))
 
-    def test_research_conflicts_do_not_spend_a_second_model_call_as_technical_repair(self):
+    def test_compat_research_conflicts_do_not_spend_a_second_model_call_as_technical_repair(self):
         for conflict in ('sent','unknown','economic'):
             with self.subTest(conflict=conflict):
                 self._incremental_console_prepare(launch=True,research_conflict=conflict,
                     token_budget=16000,expect_preparation_block=True)
 
-    def test_initial_technical_failure_does_not_bypass_token_budget(self):
+    def test_compat_initial_technical_failure_does_not_bypass_token_budget(self):
         self._incremental_console_prepare(launch=True,initial_retry=True,token_budget=300,expect_preparation_block=True)
 
-    def test_normal_start_seals_only_after_model_receipt(self):
+    def test_compat_normal_start_seals_only_after_model_receipt(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True)
         self.assertEqual(len(models),1)
         from wqb.scout_token_budget import inspect_budget
@@ -725,17 +736,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
         from wqb.scout_field_contract import verified_preregistered_initials
         self.assertEqual(verified_preregistered_initials(scoped.runs_root),[])
 
-    def test_normal_start_seals_after_transient_windows_task_file_lock_without_model_replay(self):
+    def test_compat_normal_start_seals_after_transient_windows_task_file_lock_without_model_replay(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,seal_sharing=True,reasoning_effort='medium')
         self.assertEqual(len(models),1)
         from wqb.scout_token_budget import inspect_budget
         self.assertEqual(inspect_budget(scoped.runs_root,16000,1),dict(limit=16000,used_tokens=240,reason=None))
 
-    def test_initial_model_gets_exact_preexisting_root_exclusion_and_can_choose_another_field(self):
+    def test_compat_initial_model_gets_exact_preexisting_root_exclusion_and_can_choose_another_field(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,parent_case='hidden',root_hint=True)
         self.assertEqual(len(models),1)
 
-    def test_ir_locally_skips_existing_initial_identity_without_second_model_call(self):
+    def test_compat_ir_locally_skips_existing_initial_identity_without_second_model_call(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(
             launch=True,parent_case='hidden',root_hint=True,ir_wire=True)
         self.assertEqual(len(models),1)
@@ -746,7 +757,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(node['expected']['baseline']['expression'],'rank(noise1)')
         self.assertIn('trade_when(noise1 > 0',node['expected']['treatment']['expression'])
 
-    def test_normal_start_seals_shared_control_multiple_implementations(self):
+    def test_compat_normal_start_seals_shared_control_multiple_implementations(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(
             launch=True,depth=3,cap=10,parent_case="hidden",root_hint=True,ir_wire=True,implementation_width=3)
         from wqb.research_tree import _load
@@ -758,7 +769,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(len({n['expected']['baseline']['simulation_identity'] for n in nodes}),1)
         self.assertEqual(len(tree['tree']['simulation_identities']),len(nodes)+1)
 
-    def test_normal_ir_documented_nonnegative_strength_is_not_rewritten_or_guessed(self):
+    def test_compat_normal_ir_documented_nonnegative_strength_is_not_rewritten_or_guessed(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(
             launch=True,parent_case='field_object_fixture',documented_strength=True)
         self.assertEqual(len(models),1)
@@ -769,7 +780,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(node['expected']['baseline']['expression'],'signal')
         self.assertEqual(node['expected']['treatment']['expression'],'signal + 0.1 * novel')
 
-    def test_normal_typed_positive_predicate_vector_roles_forms_one_pair(self):
+    def test_compat_normal_typed_positive_predicate_vector_roles_forms_one_pair(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(
             launch=True,parent_case='field_object_fixture',typed_predicate=True)
         self.assertEqual(len(models),1)
@@ -781,7 +792,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertIn('if_else(vec_avg(novel) > 0',node['expected']['treatment']['expression'])
         self.assertIn('abs(vec_avg(novel))',node['expected']['treatment']['expression'])
 
-    def test_normal_relative_predicate_handles_matrix_base_and_vector_proxy(self):
+    def test_compat_normal_relative_predicate_handles_matrix_base_and_vector_proxy(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(
             launch=True,parent_case='field_object_fixture',typed_predicate='relative')
         self.assertEqual(len(models),1)
@@ -792,7 +803,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(node['expected']['baseline']['expression'],'rank(signal)')
         self.assertEqual(node['expected']['treatment']['expression'],'if_else(rank(vec_avg(novel)) > 0.75, rank(signal), 0)')
 
-    def test_normal_same_field_measurement_fork_seals_without_new_field(self):
+    def test_compat_normal_same_field_measurement_fork_seals_without_new_field(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,measurement_fork=True)
         self.assertEqual(len(models),1)
         from wqb.research_tree import _load
@@ -802,7 +813,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(node['expected']['baseline']['expression'],'rank(signal)')
         self.assertEqual(node['expected']['treatment']['expression'],'ts_delta(signal, 5)')
 
-    def test_normal_start_accepts_exact_graph_field_pairs_in_one_model_response(self):
+    def test_compat_normal_start_accepts_exact_graph_field_pairs_in_one_model_response(self):
         host,scoped,task,group,_,models=self._incremental_console_prepare(launch=True,
             parent_case='field_object_fixture',field_object_wire=True)
         self.assertEqual(len(models),1)
@@ -812,17 +823,17 @@ class LiveResearchPlanningTests(unittest.TestCase):
         scope=json.loads(receipt.read_text())['research_tool_scope']
         self.assertEqual(scope,dict(configured_servers=2,disabled_unrelated_servers=1,brain_research_enabled=True))
 
-    def test_unverified_tool_scope_never_dispatches_a_model(self):
+    def test_compat_unverified_tool_scope_never_dispatches_a_model(self):
         self._incremental_console_prepare(launch=True,tool_scope_failure=True,expect_preparation_block=True)
 
-    def test_persistent_broker_progress_failure_is_confirmed_pre_model_no_dispatch(self):
+    def test_compat_persistent_broker_progress_failure_is_confirmed_pre_model_no_dispatch(self):
         self._incremental_console_prepare(launch=True,broker_failure=True,expect_preparation_block=True)
 
 
-    def test_zero_remaining_lookup_disables_only_per_process_brain_server(self):
+    def test_compat_zero_remaining_lookup_disables_only_per_process_brain_server(self):
         self._incremental_console_prepare(launch=True,lookup_budget=3)
 
-    def test_incremental_launch_opt_in_is_frozen_in_new_independent_start(self):
+    def test_compat_incremental_launch_opt_in_is_frozen_in_new_independent_start(self):
         self._incremental_console_prepare(launch=True)
 
     def test_incremental_launch_config_rejects_noninteger_or_missing_prerequisites(self):
@@ -888,10 +899,10 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(worker['start_revision'],current['request_revision'])
         return host,scoped,task,current,run,worker,client
 
-    def test_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
+    def test_compat_incremental_launch_requires_original_second_start_and_dispatches_actual_worker(self):
         self._incremental_console_dispatch()
 
-    def test_completed_lane_waits_for_owned_worker_exit_before_closing_group(self):
+    def test_compat_completed_lane_waits_for_owned_worker_exit_before_closing_group(self):
         from wqb.research_task_console import refresh_task
         from wqb.research_group import read_group
         from wqb.runtime_control import update_runtime_status
@@ -908,7 +919,7 @@ class LiveResearchPlanningTests(unittest.TestCase):
         self.assertEqual(ended['status'],'completed_no_candidate')
         self.assertEqual(read_group(Path(group['group_dir']))['desired_state'],'paused')
 
-    def test_application_maintenance_resume_retains_task_and_original_start(self):
+    def test_compat_application_maintenance_resume_retains_task_and_original_start(self):
         """Fictional supervisor evidence, real app command/registry/verification/launch fences."""
         import subprocess
         from types import SimpleNamespace
@@ -1684,25 +1695,25 @@ class LiveResearchPlanningTests(unittest.TestCase):
             self.assertEqual(filters[2]['dataset.id'],['new'])
             print('Fictional parent lookup paths:',json.dumps(filters))
 
-    def test_normal_initial_family_runs_one_control_two_treatments_and_one_hypothesis(self):
+    def test_compat_normal_initial_family_runs_one_control_two_treatments_and_one_hypothesis(self):
         self._incremental_normal_driver(cap=4,depth=1,bounded_case=True,ir_wire=True,implementation_width=3)
 
-    def test_normal_ir_initial_and_feedback_choose_only_one_legal_relation_each(self):
+    def test_compat_normal_ir_initial_and_feedback_choose_only_one_legal_relation_each(self):
         self._incremental_normal_driver(cap=3,depth=2,ir_wire=True)
 
-    def test_normal_feedback_same_variable_new_measurement_reuses_control(self):
+    def test_compat_normal_feedback_same_variable_new_measurement_reuses_control(self):
         self._incremental_normal_driver(cap=3,depth=2,measurement_feedback=True)
 
-    def test_normal_feedback_child_waits_through_platform_retry_after_over_two_minutes(self):
+    def test_compat_normal_feedback_child_waits_through_platform_retry_after_over_two_minutes(self):
         self._incremental_normal_driver(cap=3,depth=2,slow_feedback=True)
 
-    def test_normal_model_stop_after_invalid_preview_preserves_evidence_without_an_extra_call_or_post(self):
+    def test_compat_normal_model_stop_after_invalid_preview_preserves_evidence_without_an_extra_call_or_post(self):
         self._incremental_normal_driver(cap=3,depth=2,preview_stop=True)
 
-    def test_normal_scout_rejected_form_with_only_another_field_does_not_post(self):
+    def test_compat_normal_scout_rejected_form_with_only_another_field_does_not_post(self):
         self._incremental_normal_driver(cap=3,depth=2,repeat_form=True)
 
-    def test_normal_saved_scout_reasoning_effort_is_frozen_for_initial_and_feedback(self):
+    def test_compat_normal_saved_scout_reasoning_effort_is_frozen_for_initial_and_feedback(self):
         self._incremental_normal_driver(cap=3,depth=2,reasoning_effort='medium')
 
     def test_invalid_scout_reasoning_effort_rejected_before_start(self):
@@ -1717,72 +1728,72 @@ class LiveResearchPlanningTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'scout_reasoning_effort'):
             load_start_config(host.paths)
 
-    def test_measured_rejection_preserves_parent_economic_hypothesis_in_next_model(self):
+    def test_compat_measured_rejection_preserves_parent_economic_hypothesis_in_next_model(self):
         self._incremental_normal_driver(cap=4,depth=3,economic_feedback=True)
 
-    def test_late_parent_outside_sample_is_fetched_and_new_factor_remains_searchable(self):
+    def test_compat_late_parent_outside_sample_is_fetched_and_new_factor_remains_searchable(self):
         self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden')
 
-    def test_open_graph_feedback_uses_returned_new_field(self):
+    def test_compat_open_graph_feedback_uses_returned_new_field(self):
         self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden',raw_feedback=True)
 
-    def test_explicit_typed_matrix_projection_survives_feedback_preview_and_dispatch(self):
+    def test_compat_explicit_typed_matrix_projection_survives_feedback_preview_and_dispatch(self):
         self._incremental_normal_driver(cap=3,depth=2,parent_case='hidden',scalar_feedback=True)
 
-    def test_late_parent_missing_or_changed_stops_before_model(self):
+    def test_compat_late_parent_missing_or_changed_stops_before_model(self):
         for case in ('missing','changed'):
             with self.subTest(case=case):
                 self._incremental_normal_driver(cap=3,depth=2,parent_case=case)
 
-    def test_large_raw_metrics_do_not_stop_incremental_scout_before_next_fork(self):
+    def test_compat_large_raw_metrics_do_not_stop_incremental_scout_before_next_fork(self):
         self._incremental_normal_driver(cap=4,depth=3,large_feedback=True)
 
-    def test_realistic_duplicate_theme_and_threshold_warning_pair_retires_without_check_retry(self):
+    def test_compat_realistic_duplicate_theme_and_threshold_warning_pair_retires_without_check_retry(self):
         self._incremental_normal_driver(cap=2,depth=1,bounded_case=True,theme_case=True)
 
-    def test_normal_strong_cost_signal_routes_to_repair_before_another_model_call(self):
+    def test_compat_normal_strong_cost_signal_routes_to_repair_before_another_model_call(self):
         self._incremental_normal_driver(cap=3,depth=2,bounded_case=True,cost_case=True,invalid_feedback=True)
 
-    def test_measured_high_turnover_signal_reaches_bounded_repair_via_normal_worker(self):
+    def test_compat_measured_high_turnover_signal_reaches_bounded_repair_via_normal_worker(self):
         self._incremental_normal_driver(cap=3,depth=1,bounded_case=True,cost_case=True)
 
-    def test_model_generated_pair_drives_actual_worker_at_small_budget(self):
+    def test_compat_model_generated_pair_drives_actual_worker_at_small_budget(self):
         self._incremental_normal_driver(cap=2,depth=1,bounded_case=True)
 
-    def test_negative_pair_with_no_reverse_and_overshot_tokens_retires(self):
+    def test_compat_negative_pair_with_no_reverse_and_overshot_tokens_retires(self):
         self._incremental_normal_driver(token_case='overshoot',negative_pair=True)
 
-    def test_negative_pair_with_no_reverse_can_inform_next_fork(self):
+    def test_compat_negative_pair_with_no_reverse_can_inform_next_fork(self):
         self._incremental_normal_driver(negative_pair=True)
 
-    def test_overshot_initial_plan_still_runs_pair_and_retires_without_next_model(self):
+    def test_compat_overshot_initial_plan_still_runs_pair_and_retires_without_next_model(self):
         self._incremental_normal_driver(token_case='overshoot')
 
-    def test_missing_initial_receipt_stops_new_model_but_preserves_pair(self):
+    def test_compat_missing_initial_receipt_stops_new_model_but_preserves_pair(self):
         self._incremental_normal_driver(token_case='missing')
 
-    def test_lanes_share_measured_token_budget_before_next_claim(self):
+    def test_compat_lanes_share_measured_token_budget_before_next_claim(self):
         self._incremental_normal_driver(lanes=2,cap=6,depth=3,token_case='shared')
 
-    def test_cumulative_late_usage_stops_third_fork(self):
+    def test_compat_cumulative_late_usage_stops_third_fork(self):
         self._incremental_normal_driver(cap=4,depth=3,token_case='late')
 
-    def test_normal_qualified_scout_reaches_one_candidate_report_without_submission(self):
+    def test_compat_normal_qualified_scout_reaches_one_candidate_report_without_submission(self):
         self._incremental_normal_driver(cap=2,depth=1,qualified_case=True)
 
-    def test_incremental_normal_start_drives_actual_worker_to_terminal_using_fake_http(self):
+    def test_compat_incremental_normal_start_drives_actual_worker_to_terminal_using_fake_http(self):
         self._incremental_normal_driver()
 
-    def test_incremental_two_normal_lanes_share_exact_task_budget(self):
+    def test_compat_incremental_two_normal_lanes_share_exact_task_budget(self):
         self._incremental_normal_driver(lanes=2,cap=5,depth=2)
 
-    def test_incremental_first_lane_cannot_spend_second_lanes_initial_pair(self):
+    def test_compat_incremental_first_lane_cannot_spend_second_lanes_initial_pair(self):
         self._incremental_normal_driver(lanes=2,cap=4,depth=4)
 
-    def test_incremental_normal_worker_does_not_replay_unknown_child(self):
+    def test_compat_incremental_normal_worker_does_not_replay_unknown_child(self):
         self._incremental_normal_driver(unknown_child=True)
 
-    def test_incremental_normal_worker_honors_task_stop_during_late_model(self):
+    def test_compat_incremental_normal_worker_honors_task_stop_during_late_model(self):
         self._incremental_normal_driver(stop_during_model=True)
 
     def test_validate_reports_exact_shared_root_before_seal(self):

@@ -416,7 +416,7 @@ def _save(path: Path, state: dict) -> None:
     _write(path, state)
 
 
-def _repair_policy(resource: dict, supplied: dict | None = None, *, rulebook: dict | None = None) -> dict:
+def _repair_policy(resource: dict, supplied: dict | None = None, *, rulebook: dict | None = None, diagnostic_catalog: dict | None = None) -> dict:
     """Input: already raw-validated compiler resource dict. Output: finite Repair policy dict.
 
     Field types are source facts, not evidence of noise, cadence or exposure.
@@ -431,7 +431,7 @@ def _repair_policy(resource: dict, supplied: dict | None = None, *, rulebook: di
         rules=[dict(deepcopy(rule),grid=deepcopy(catalog[rule['edit']+'_grid'])) for rule in catalog['rules']]
         if supplied is not None:
             rules=deepcopy(supplied['rules'])
-        return compile_policy(resource,resource.get('expression_repair_recipes',[]),dict(rules=rules))
+        return compile_policy(resource,[] if diagnostic_catalog is not None else resource.get('expression_repair_recipes',[]),dict(rules=rules),diagnostic_catalog=diagnostic_catalog)
     from wqb.repair_search import _policy, compile_repair_search_policy
     if knowledge_catalog_admission(resource):
         resource = _technical_repair_resources(resource)
@@ -518,6 +518,11 @@ def _unchanged_group(state: dict) -> dict:
     return group
 
 
+def _require_probe_first(config):
+    if config.get('scout_launch') is True and config.get('deterministic_probe') is not True:
+        raise ValueError('ordinary live research requires probe-first preparation')
+
+
 def prepare_preplanned_start(paths, selected_option: dict, authority: dict, config: dict, *, model_runner,
                              retrieval_model_runner=None, check_cancelled=None) -> dict:
     """Input: paths with knowledge_root/run_root Paths, option/authority/config dicts, injected callable.
@@ -541,6 +546,7 @@ def prepare_preplanned_start(paths, selected_option: dict, authority: dict, conf
     """
     result = dict(status='blocked', reason='', missing_facts=[], warnings=[], prepared_lanes=0)
     try:
+        _require_probe_first(config)
         if config.get('deterministic_probe') is True:
             from wqb.probe_start import prepare_probe_start
             return prepare_probe_start(paths,selected_option,authority,config,

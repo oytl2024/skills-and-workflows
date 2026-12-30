@@ -15,7 +15,15 @@ def benchmark_resource_run(run: Path, subrun: Path) -> Path:
     manifest_path = Path(run) / 'run_manifest.json'
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        if package_enabled(manifest.get('start_snapshot', {})):
+        snapshot=manifest.get('start_snapshot', {})
+        if 'probe_preparation_sha256' in snapshot:
+            from wqb.tree_runtime import verify_adaptive_import
+            from wqb.benchmark_rules import load_run_benchmark_rules
+            _,view=verify_adaptive_import(Path(run),require_publication=False)
+            if view.get('incumbent') is None or load_run_benchmark_rules(run) is None:
+                raise ValueError('probe Repair benchmark requires measured owner and frozen rules')
+            return Path(run)
+        if package_enabled(snapshot):
             load_execution_package(Path(run))
             return Path(run)
     return Path(subrun)

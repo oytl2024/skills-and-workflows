@@ -476,7 +476,8 @@ def render_report(task: dict) -> str:
                         cumulative_checked=len(archived['original_checked_rows'])),
                         adaptive_round_decisions=[dict(round=index,comparison=row['comparison'],
                             **(dict(implementation_comparisons=[r['comparison'] for r in row['implementations']],selected_implementation=row['selected_implementation']) if row.get('implementations') else {}),
-                            observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'])
+                            observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'],
+                            **{k:row[k] for k in ('economic_audit','ablation') if k in row})
                             for index,row in enumerate(archived['round_decisions'],2)]))
                     continue
                 tree, view = verify_adaptive_import(lane, require_publication=False)
@@ -492,7 +493,8 @@ def render_report(task: dict) -> str:
                     **{k:tree[k] for k in ('unscorable_count','technical_rejected_count') if k in tree}),
                     adaptive_round_decisions=[dict(round=index,comparison=row['comparison'],
                         **(dict(implementation_comparisons=[r['comparison'] for r in row['implementations']],selected_implementation=row['selected_implementation']) if row.get('implementations') else {}),
-                        observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'])
+                        observed_uplift=row['observed_uplift'],independent_confirmation=row['independent_confirmation'],
+                            **{k:row[k] for k in ('economic_audit','ablation') if k in row})
                         for index,row in enumerate(decisions,1 if view.get('origin')=='deterministic_probe' else 2)]))
             except (OSError, ValueError, TypeError, KeyError, StopIteration, RuntimeError):
                 errors.append(dict(code='unverified_incremental_scout', lane=lane.name))

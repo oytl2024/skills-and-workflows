@@ -313,6 +313,16 @@ class LiveResearchResourcesTests(unittest.TestCase):
                 self.assertEqual(reader.requests, 1)
                 self.assertFalse(reader.cache)
 
+    def test_neutralization_options_bound_to_exact_platform_material(self):
+        from wqb.live_research_resources import selected_resources,verify_resources
+        self.client.request.return_value.json.return_value={'actions':{'POST':{'settings':{'children':{'neutralization':{'choices':[{'value':'INDUSTRY'},'MARKET','UNVERIFIED']}}}}}}
+        self.reader.query('get_platform_setting_options',{})
+        resources=selected_resources(list(self.reader.cache.values()),[],self.scope,{})
+        self.assertEqual(resources['neutralization_options'],['INDUSTRY','MARKET'])
+        verify_resources(resources,self.scope)
+        resources['neutralization_options'].append('SECTOR')
+        with self.assertRaises(ValueError):verify_resources(resources,self.scope)
+
     def test_settings_only_uses_options_not_simulation_post(self):
         self.client.request.return_value.json.return_value = dict(actions={})
         result = self.reader.query('get_platform_setting_options', {})

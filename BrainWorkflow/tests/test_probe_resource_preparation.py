@@ -32,7 +32,7 @@ class ProbeResourcePreparationTests(unittest.TestCase):
         self.assertEqual(result['model_dispatch'],'not_requested')
         self.assertTrue(result['plan']['candidates'])
         self.assertEqual(len(result['plan']['candidates']),5)
-        self.assertEqual({c['source_domain'] for c in result['plan']['candidates']},{'fundamental','price_volume'})
+        self.assertEqual({c['source_domain'] for c in result['plan']['candidates'] if c['probe_kind']=='single'},{'fundamental','price_volume'})
         self.assertTrue(all(c['scope']==SCOPE for c in result['plan']['candidates']))
         self.assertEqual(client.post_json.call_count,0)
         resources=result['inputs']['resources']

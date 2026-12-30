@@ -4,7 +4,7 @@
 
 Open the installed BrainWorkflow application, select a research option and its
 scope, then Start. Each Start is a separate task. Stop affects the selected task.
-The model plans before simulation; no gate/stage clicks or chat relay are needed.
+Deterministic data probes run on WQ before the model plans from a measured weak anchor; no stage clicks or chat relay are needed.
 A task may end with no signal, a technical limitation, an external failure or a
 qualified candidate. An ended task is not a promise of successful research.
 Final Alpha submission still needs separate explicit authorization.
@@ -28,18 +28,18 @@ original identities even when the old inventory is retired.
 | Owner | Inputs and outputs |
 | --- | --- |
 | console_start | Selected option/scope -> task-owned preplanned configuration. No full-vault capture/compile. |
-| retrieval_research_planning | One initial model plan per lane; task rules, Skill, resources and diagnostics -> exactly one initial paired fork and finite Repair recipes. Further forks use measured results. |
+| retrieval_research_planning | Model only after measured probe anchor; task rules, indexed Skill, source facts and diagnostics -> one paired economic fork. Independent audit and required ablation precede treatment. Further forks use measured results. |
 | research_mcp / research_tool_service | Task-bound named read tools and local construction/validation; original owner checks, Stop and query accounting. |
 | live_research_resources | WQBClient GET/OPTIONS -> bounded resource pages and provenance. Same-query memoization is task-local, not a global inventory. |
-| research_skill_resources | Only research Skill/report Markdown -> paged guidance. Text is untrusted data, not execution authority. |
+| research_skill_resources | Only research Skill Markdown -> categorized selective guidance; reports are independent maintenance inputs only. Text is untrusted data, not execution authority. |
 | expression_tools / existing tree compiler | Structural AST and selected returned facts -> expressions/type-known or type-unknown diagnostics, then tree validation. |
 | preplanned_start / exploration_eligibility / execution_package | Script-selected facts and plan -> existing source-bound paused group/seal. No raw/machine/wiki lookup for the new mode. |
-| existing execution / Seed / Repair | Frozen package and measured results -> routed experiments, bounded deterministic search and checks. No late-model decisions. |
+| existing execution / Seed / Repair | Frozen package and measured feedback -> incremental Scout, bounded deterministic diagnostic Repair and checks. No model in Repair. |
 | research_task_report | Terminal task -> one knowledge/researchreport/ Markdown file; no model needed for formatting. |
 
 Planner resource tools: get_datasets, get_datafields, get_operators,
 get_documentations, get_documentation_page and get_platform_setting_options.
-read_research_skill reads methods/reports; query exposes contract, compile and
+read_research_skill reads indexed methods and supported findings from Skill; query exposes contract, compile and
 validate. It cannot submit simulations or Alphas. This is a CNHK-compatible
 adapter, not the third-party package's full server.
 

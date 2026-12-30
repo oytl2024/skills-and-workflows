@@ -46,20 +46,28 @@ class ResearchSkillResourcesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 query_skill(root, dict(path='researchreport/case.md'))
 
-    def test_autonomous_model_guidance_excludes_explicitly_externally_seeded_reports(self):
-        import json
+    def test_autonomous_research_only_reads_skill_never_report_header_or_body(self):
+        from unittest.mock import patch
         with TemporaryDirectory() as temporary:
             root=Path(temporary)
             directory=root/'researchreport';directory.mkdir()
-            for name,model_cost in [('external',{'preregistered_contrast_without_cli_model_count':1}),
-                                    ('ordinary',{'measured_attempts':2})]:
-                metadata=dict(task_id=name,status='completed_no_candidate',model_cost_evidence=model_cost)
-                (directory/(name+'.md')).write_text('<!-- research-task-report:v1 -->\n\n# '+name+
-                    '\n\n```json\n'+json.dumps(metadata)+'\n```\n',encoding='utf-8')
-            listed=query_skill(root,{},autonomous=True)
-            self.assertEqual([item['path'] for item in listed['items']],['researchreport/ordinary.md'])
-            self.assertIn('External',self._denied_external(root))
-            self.assertIn('external',query_skill(root,dict(path='researchreport/external.md'))['text'])
+            (directory/'ordinary.md').write_text('private measured trajectory',encoding='utf-8')
+            skill=root/'skills/brain-research';skill.mkdir(parents=True)
+            (skill/'SKILL.md').write_text('method guidance',encoding='utf-8')
+            original_open=Path.open
+            def guarded_open(path,*args,**kwargs):
+                if path.is_relative_to(directory):
+                    raise AssertionError('research must not read report headers or bodies')
+                return original_open(path,*args,**kwargs)
+            with patch.object(Path,'open',guarded_open):
+                listed=query_skill(root,{},autonomous=True)
+                self.assertEqual([item['path'] for item in listed['items']],['skills/brain-research/SKILL.md'])
+                for args in (dict(path='researchreport/ordinary.md'),
+                             dict(path='researchreport/ordinary.md',summary=True)):
+                    with self.assertRaises(ValueError):
+                        query_skill(root,args,autonomous=True)
+                self.assertEqual(query_skill(root,dict(path='skills/brain-research/SKILL.md'),autonomous=True)['text'],'method guidance')
+            self.assertEqual(query_skill(root,dict(path='researchreport/ordinary.md'))['text'],'private measured trajectory')
 
     def test_report_headers_accept_both_line_endings_without_losing_provenance(self):
         import hashlib
@@ -79,11 +87,6 @@ class ResearchSkillResourcesTests(unittest.TestCase):
                 self.assertEqual(query_skill(root,{},autonomous=True)['items'],[])
                 with self.assertRaises(ValueError):
                     query_skill(root,dict(path='researchreport/case.md',summary=True),autonomous=True)
-
-    def _denied_external(self,root):
-        with self.assertRaises(ValueError) as error:
-            query_skill(root,dict(path='researchreport/external.md'),autonomous=True)
-        return str(error.exception)
 
     def test_discovery_is_bounded_and_does_not_read_other_directories(self):
         with TemporaryDirectory() as temporary:

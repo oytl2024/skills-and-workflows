@@ -6,6 +6,7 @@ New Scout tasks default to preview; only a newly sealed independent task with an
 explicit launch grant and acknowledged second Start enters the group driver.
 """
 from datetime import datetime, timezone
+from copy import deepcopy
 from pathlib import Path
 import hashlib
 import json
@@ -345,6 +346,8 @@ def _current_feedback(history, index, limit, forks, *, include_attempt_checks=Tr
                          r['expression_hash']),reverse=True)
         history=dict(history,rows=ordered[:8]+history['rows'][count:])
     compact = _feedback(history, index, limit)
+    if history.get('last_ablation'):
+        compact['last_ablation']=history['last_ablation']
     if len(forks) != index-1:
         raise ValueError('incremental Scout hypothesis prefix differs from verified rounds')
     parent = history['parent']['row']['expression_hash']
@@ -400,6 +403,13 @@ def _implementation_dir(directory,nodes,node):
     return directory if len(nodes)==1 else _safe(directory,f"implementations/slot-{nodes.index(node)+1}")
 
 
+def _diagnostic_evidence(run,directory,claim,package,history):
+    if 'economic_audit' not in package:return {}
+    from wqb.scout_ablation import read_ablation
+    return dict(economic_audit=deepcopy(package['economic_audit']),
+                ablation=read_ablation(run,directory,package,claim,history))
+
+
 def _single_record(run, directory, claim, package, node, child, location, history):
     _verify_usage(directory, package)
     _parent_matches(node, history['parent'])
@@ -410,7 +420,8 @@ def _single_record(run, directory, claim, package, node, child, location, histor
     comparison = _compared(run, node, [history['parent']['row'], child])
     return dict(claim_sha256=_digest(claim), package_sha256=_digest(package),
         previous_sha256=_digest(history), child=measured, comparison=comparison,
-        independent_confirmation='untested', observed_uplift='exploratory' if comparison['outcome']=='accepted' else None)
+        independent_confirmation='untested', observed_uplift='exploratory' if comparison['outcome']=='accepted' else None,
+        **_diagnostic_evidence(run,directory,claim,package,history))
 
 
 def _round_record(run,directory,claim,package,child,location,history,*,hypothesis_forks=None):
@@ -470,6 +481,19 @@ def _history(run, index, *, readonly=False, hypothesis_forks=None):
             raise ValueError('incremental Scout round evidence changed')
         _verify_reconciled_round(run,directory,claim,package,result)
         history['rows'].extend(r['child']['row'] for r in result.get('implementations',[result]))
+        diagnostic=result.get('ablation')
+        if diagnostic:
+            if diagnostic['source']=='fresh':
+                if diagnostic['row']['expression_hash'] in {r['expression_hash'] for r in history['rows']}:
+                    raise ValueError('diagnostic ablation identity is not unique')
+                if diagnostic['scorable']:
+                    history['rows'].append(diagnostic['row'])
+                else:
+                    history.setdefault('ablation_unscorable',[]).append(diagnostic['row']['expression_hash'])
+            history['last_ablation']=dict(kind=diagnostic['kind'],source=diagnostic['source'],
+                scorable=diagnostic['scorable'],expression=diagnostic['row']['expression'],
+                metrics={k:diagnostic['row']['metrics'].get(k) for k in ('sharpe','fitness','returns','turnover')})
+
         if result['comparison']['outcome']=='accepted':
             history['parent']=result['child']
         history['comparison']=result['comparison']
@@ -744,6 +768,10 @@ def _execute_family(run,directory,claim,owner,package,config,history,*,resuming=
     """
     from wqb.scout_execution import _nodes
     nodes=_nodes(run,package,claim,directory=directory)
+    if 'economic_audit' in package:
+        from wqb.scout_ablation import execute_ablation
+        status=execute_ablation(run,directory,claim,owner,package,config,history)
+        if status!='checked':return status
     for index,node in enumerate(nodes):
         workdir=_implementation_dir(directory,nodes,node)
         checked=_safe(workdir,'checked.json')
@@ -845,6 +873,7 @@ def _finish_rejected_if_known(run,index,history=None):
         group=group_for_run(run)
         owned={key:row for key,row in _ledger(run).items() if row.get('group_id')==group['group_id'] and row.get('run_id')==run.name}
         expected={row['expression_hash'] for row in actual['rows']}
+        expected.update(actual.get('ablation_unscorable',[]))
         rejected=set()
         if actual.get('probe_origin') is not None:
             from wqb.probe_runtime import read_measured_probe
@@ -1025,7 +1054,7 @@ def advance_incremental(run):
         return dict(status='unresolved',round=index,reason='runtime deadline')
     from wqb.scout_implementation import bounded_width
     width=bounded_width(_allowance(run),limit-index+1,maximum=config.get('scout_implementation_width',1))
-    limits=dict(model_calls=1,resource_queries=min(12,config.get('retrieval_max_queries',12)),
+    limits=dict(model_calls=4 if config.get('deterministic_probe') is True else 1,resource_queries=min(12,config.get('retrieval_max_queries',12)),
         validations=min(4,config.get('retrieval_max_validations',4)),returned_bytes=min(32768,config.get('retrieval_max_returned_bytes',32768)),
         planning_seconds=120,simulations=width)
     if limits['resource_queries']<4 or limits['validations']<1:
@@ -1048,8 +1077,12 @@ def advance_incremental(run):
         # Bind the available child runtime at claim time, after the shared
         # model lock. Never extend the original worker deadline, reserve the
         # existing two-minute planning allowance, and let WQ use normal polls.
+        if config.get('deterministic_probe') is True:
+            limits['planning_seconds']=min(600,remaining-120)
         limits['execution_seconds'] = remaining - limits['planning_seconds']
-        limits['simulations']=bounded_width(_allowance(run),limit-index+1,maximum=config.get('scout_implementation_width',1))
+        if config.get('deterministic_probe') is True:
+            limits['ablation_simulations']=int(_allowance(run)>=2)
+        limits['simulations']=bounded_width(_allowance(run)-limits.get('ablation_simulations',0),limit-index+1,maximum=config.get('scout_implementation_width',1))
         if limits['simulations']<1:return _finish(run,history,index,'budget')
         cost = inspect_budget(run.parent, token_limit(config,len(group['lanes'])),len(group['lanes']))
         if cost['reason']:
@@ -1115,6 +1148,10 @@ def verify_probe_scout_dispatch(run,payload):
         owner=dict(mode='incremental_scout',runs_root=str(run.parent),claim_sha256=_digest(claim),settings=claim['settings'])
         history=verify_round_owner(directory,owner,sealed=True)
         nodes=_nodes(run,package,claim,directory=directory)
+        if 'economic_audit' in package:
+            from wqb.scout_ablation import verify_ablation_dispatch
+            if verify_ablation_dispatch(run,directory,package,claim,history,payload):
+                return True
         for node in nodes:
             workdir=_implementation_dir(directory,nodes,node)
             if _safe(workdir,'checked.json').exists():

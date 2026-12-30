@@ -11,7 +11,6 @@
   "batch_size": 30,
   "max_simulation_budget": 30,
   "live_api_enabled": false,
-  "deterministic_probe": true,
   "submit_policy": "blocked",
   "research_policy": {
     "paired_scout": true,

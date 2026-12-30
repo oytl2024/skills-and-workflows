@@ -38,7 +38,7 @@ class ConstructiveScoutWireTests(unittest.TestCase):
                   call('group_neutralize',self.a,self.b)):
             with self.subTest(b=b),self.assertRaises(ValueError):self.resolve(self.a,b)
     def test_invalid_hypothesis_fields(self):
-        for patch in (dict(state_b=self.hypothesis['state_a']),dict(falsifier=''),dict(expected_return_a_vs_b='unknown')):
+        for patch in (dict(state_b=self.hypothesis['state_a']),dict(falsifier=''),dict(expected_return_a_vs_b='unknown'),dict(fixed_variables='')):
             with self.assertRaises(ValueError):
                 normalize_scout_wire(self.schema,wire_graph(dict(self.hypothesis,**patch),self.a,call('multiply',self.a,self.b)),incremental=False)
     def test_bad_parent_path(self):

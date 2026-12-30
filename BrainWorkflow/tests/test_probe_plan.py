@@ -41,6 +41,16 @@ class ProbePlanTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_probe_plan(damaged,fields,ops,resources,SCOPE,settings,period=PERIOD,limit=5,cursor=0)
 
+    def test_small_interaction_allocation_retains_single_source_majority(self):
+        from wqb.probe_plan import prepare_probe_plan
+        fields,ops,resources,settings=fixture()
+        plan=prepare_probe_plan(fields,ops,resources,SCOPE,settings,period=PERIOD,limit=5,cursor=0)
+        interactive=[c for c in plan['candidates'] if c.get('probe_kind') in ('interaction','conditional')]
+        self.assertEqual(len(interactive),1)
+        self.assertEqual(len(interactive[0]['sources']),2)
+        self.assertEqual(len({tuple(c['source']) for c in plan['candidates'][:4]}),4)
+        self.assertEqual(plan['model_dispatch'],'not_requested')
+
     def test_previously_measured_identity_is_never_rescheduled_and_unknown_domain_not_gated(self):
         from wqb.probe_plan import prepare_probe_plan
         fields,ops,resources,settings=fixture()
@@ -80,6 +90,9 @@ class ProbePlanTests(unittest.TestCase):
         self.assertEqual(result['status'],'anchor_selected')
         self.assertEqual(result['anchor']['row'],rows[1])
         self.assertEqual(result['hypothesis_status'],'not_proposed')
+        weak_signal=select_probe_anchor(plan,[measured(0,.2,.02),measured(1,.75,.31),measured(2,.1,.01)],period)
+        self.assertEqual(weak_signal['status'],'anchor_selected')
+        self.assertEqual(weak_signal['anchor']['signal_tier'],'weak_signal')
         weak=[measured(i,.2,.02) for i in range(3)]
         self.assertEqual(select_probe_anchor(plan,weak,period)['status'],'no_promising_signal')
         wrong=deepcopy(rows);wrong[1]['settings']=dict(settings,decay=99)

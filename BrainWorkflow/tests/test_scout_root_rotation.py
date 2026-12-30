@@ -255,7 +255,7 @@ class ProbeFallbackBudgetTests(unittest.TestCase):
         self.assertEqual(result['task_simulation_cap'],18)
         self.assertEqual(result['planning_token_budget'],400000)
         self.assertEqual(result['max_runtime_seconds'],3300)
-        self.assertIsNot(result.get('deterministic_probe'),True)
+        self.assertIs(result.get('deterministic_probe'),True)
         self.assertEqual(result['selected_scope'],config['selected_scope'])
         self.assertIsNone(remaining_root_config(dict(config,deterministic_probe=False),budget,cost,
                                                 elapsed_seconds=300,initial_tokens=0))

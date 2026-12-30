@@ -20,7 +20,7 @@ def _scalar(value):
     return type(value) in (str,bool,int,float) and (type(value) is not float or math.isfinite(value))
 
 
-def compile_policy(resources: dict, recipes: list, base_policy: dict | None = None) -> dict:
+def compile_policy(resources: dict, recipes: list, base_policy: dict | None = None, *, diagnostic_catalog: dict | None = None) -> dict:
     """Input: selected resources/finite proposals/optional default settings policy. Output: frozen technical search policy."""
     rules=[]
     proposed=[deepcopy(rule) for rule in (base_policy or {}).get('rules',[])]
@@ -43,16 +43,23 @@ def compile_policy(resources: dict, recipes: list, base_policy: dict | None = No
                     for row in resources['field_rows']],
         operator_rows=[{key:deepcopy(row[key]) for key in ('operator','definition','definition_basis') if key in row}
                        for row in resources['operator_rows'] if isinstance(row.get('definition'),dict) or resources.get('technical_exploration_version') == 1])
+    if diagnostic_catalog is not None:
+        from wqb.repair_diagnostic_rules import validate_diagnostic_catalog
+        diagnostic_catalog=validate_diagnostic_catalog(diagnostic_catalog)
+        if 'neutralization_options' in resources:
+            context['neutralization_options']=deepcopy(resources['neutralization_options'])
     if resources.get('technical_exploration_version') == 1:
         context['technical_exploration_version']=1
     if resources.get('call_shape_version') == 1:
         context['call_shape_version'] = 1
         raw = {row['operator']: row for row in resources['operator_rows']}
-        source_keys=('raw_definition','raw_description') + (('operator_scope',) if any(rule['edit']=='operator' for rule in rules) else ())
+        source_keys=('raw_definition','raw_description') + (('operator_scope',) if diagnostic_catalog is not None or any(rule['edit']=='operator' for rule in rules) else ())
         for row in context['operator_rows']:
             row.update({k: raw[row['operator']][k] for k in source_keys if k in raw[row['operator']]})
-    return validate_policy(dict(schema_version=POLICY_VERSION,expression_tool_version=1,rulebook_id='frozen-expression-search-v1',
-        rules=rules,traits={},resources=context))
+    policy=dict(schema_version=POLICY_VERSION,expression_tool_version=1,rulebook_id='frozen-expression-search-v1',
+        rules=rules,traits={},resources=context)
+    if diagnostic_catalog is not None: policy['diagnostic_catalog']=diagnostic_catalog
+    return validate_policy(policy)
 
 
 def validate_policy(policy: dict) -> dict:
@@ -64,6 +71,13 @@ def validate_policy(policy: dict) -> dict:
     if len(json.dumps(policy,allow_nan=False).encode())>MAX_POLICY_BYTES:
         raise ValueError('Repair policy exceeds byte budget')
     result=deepcopy(policy)
+    if 'diagnostic_catalog' in result:
+        from wqb.repair_diagnostic_rules import validate_diagnostic_catalog
+        from wqb.repair_policy import NEUTRALIZATIONS
+        result['diagnostic_catalog']=validate_diagnostic_catalog(result['diagnostic_catalog'])
+        options=result['resources'].get('neutralization_options',[])
+        if not isinstance(options,list) or any(v not in NEUTRALIZATIONS for v in options):
+            raise ValueError('invalid observed neutralization options')
     seen=set()
     for rule in result['rules']:
         if (rule.get('edit') not in SETTING_EDITS|{'wrap','parameter','operator'} or
@@ -187,13 +201,17 @@ def prepare_search(parent: dict, history: list, allowance: int, policy: dict) ->
         result['evidence_digest']=expression_digest(dict(parent=parent,history=history,policy=frozen,allowance=allowance))
         if frozen.get('stop') or parent.get('hard_pass') or allowance==0:
             return dict(result,status='stopped',stop_reason='stopped' if frozen.get('stop') else 'already_qualified' if parent.get('hard_pass') else 'allowance_exhausted')
-        if len(history)>=sum(len(rule['grid']) for rule in frozen['rules']):
+        if 'diagnostic_catalog' not in frozen and len(history)>=sum(len(rule['grid']) for rule in frozen['rules']):
             return dict(result,status='exhausted',stop_reason='search_space_exhausted',remaining_candidates=0)
         context=frozen['resources']
         source=expression_ast(parent['expression'],context)
         from wqb.scout_hypothesis import exact_fields
         source_fields=exact_fields(source)
-        for rule in frozen['rules']:
+        rules=frozen['rules']
+        if 'diagnostic_catalog' in frozen:
+            from wqb.repair_diagnostic_rules import concrete_rules
+            rules=sorted(rules+concrete_rules(frozen['diagnostic_catalog'],source,parent,context,history),key=lambda r:(r['priority'],r['rule_id']))
+        for rule in rules:
             if not isinstance(parent.get('metrics'),dict) or not isinstance(parent['metrics'].get(rule['target_metric']),(int,float)):
                 result['skipped'].append(dict(rule_id=rule['rule_id'],reason='target_unmeasured')); continue
             if 'trigger' in rule:
@@ -233,6 +251,10 @@ def prepare_search(parent: dict, history: list, allowance: int, policy: dict) ->
                         target_direction=rule['target_direction'],basis='project_hypothesis',rationale=rule['rationale'],
                         evidence_refs=[],applicability='Frozen structural recipe; unknown data properties remain unknown',
                         parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'])
+                    if 'diagnostic_rule_id' in rule:
+                        decision.update(diagnostic_rule_id=rule['diagnostic_rule_id'],protect=deepcopy(rule['protect']),
+                            diagnostic_evidence=deepcopy(rule['diagnostic_evidence']),ast_path=deepcopy(rule.get('path',[])),
+                            applicability='Measured failure and frozen diagnostic edit; candidate requires server verification')
                     variant=dict(expression=expression,settings=settings,expression_hash=identity,simulation_identity=identity,
                         parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'],
                         repair_action='deterministic_'+rule['edit'],decision=decision,binding=compiled['binding'])

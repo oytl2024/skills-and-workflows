@@ -49,7 +49,7 @@ def _check_bundles(bundles, config):
 def _manifest(paths,run,bundle,selected_option,config,scope,period,policy,now):
     rules = default_benchmark_rules()
     from wqb.preplanned_start import _repair_policy
-    repair=_repair_policy(bundle['inputs']['resources'],config.get('repair_search_policy'))
+    repair=_repair_policy(bundle['inputs']['resources'],config.get('repair_search_policy'),diagnostic_catalog=config.get('repair_diagnostic_catalog'))
     frozen_policy=dict(config.get('research_policy',{}), **policy,
                        paired_scout=True, exploration_scout=True,
                        exploration_policy_version=1, preplanned_tree_version=1,
@@ -164,10 +164,9 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
     cap=config.get('task_simulation_cap')
     if type(cap) is not int or cap<3*lanes:
         raise ValueError('probe Start requires a separate descriptive allowance plus theory reserve')
-    # Use a substantial share of the original task budget, not a new budget.
-    # Reserve at least half for subsequent economic Scout and Repair, always
-    # leaving two measurable arms per lane for theory-first fallback.
-    allowance=min(5000,cap//(2*lanes),cap//lanes-2)
+    # Bounded batch, with the remaining original budget available either to
+    # economic Scout/Repair or another fresh probe batch.
+    allowance=min(48,cap//(2*lanes),cap//lanes-2)
     identity=dict(owner=owner,option=selected_option,authority=authority,config=config,allowance=allowance)
     directory=_safe(root,'start_preflight/probe')
     directory.mkdir(parents=True,exist_ok=True)
@@ -183,11 +182,9 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
         reservations=canonical/'research_groups'/'simulation_reservations.json'
         if reservations.exists():
             exclusions.update(_read(reservations))
-        from wqb.historical_exploration import _recent_probe_observations
-        from wqb.research_tasks import list_tasks
-        from wqb.resource_feedback import probe_exposure_counts
-        exposure=probe_exposure_counts(_recent_probe_observations(canonical,list_tasks(canonical),scope),
-                                       scope,build_settings(config),period)
+        from wqb.scout_experience import read_skill_allocation
+        profile=read_skill_allocation(paths.knowledge_root,scope,build_settings(config),period)
+        exposure={row[0]:row[1] for row in profile.get('probe_stats',{}).get('fields',[])}
         # Rotate between independent ordinary tasks and lanes deterministically.
         cursor=int(_digest(owner)[:8],16)
         bundles=[]
@@ -200,7 +197,7 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                 client=WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory)
                 reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=24)
                 bundle=collect_probe_preparation(reader,scope,build_settings(config),period=period,
-                    limit=allowance,cursor=cursor+index,excluded=exclusions,exposure=exposure)
+                    limit=allowance,cursor=cursor+index,excluded=exclusions,exposure=exposure,settings_choices='repair_diagnostic_catalog' in config)
                 check_cancelled()
                 _write(receipt,bundle)
             bundles.append(bundle)

@@ -1,0 +1,441 @@
+{
+  "rules": [
+    {
+      "rule_id": "turnover-window",
+      "priority": 3,
+      "trigger": {
+        "checks": [
+          "HIGH_TURNOVER"
+        ],
+        "metric": "turnover",
+        "operator": "gt",
+        "threshold": 0.4
+      },
+      "selector": {
+        "kind": "window",
+        "operators": [
+          "ts_delta",
+          "ts_mean",
+          "ts_rank",
+          "ts_zscore",
+          "ts_sum",
+          "ts_decay_linear"
+        ],
+        "arg_index": 1
+      },
+      "edit": {
+        "kind": "parameter",
+        "operator": null,
+        "grid": [
+          2,
+          3,
+          5,
+          10,
+          20,
+          40,
+          60
+        ],
+        "direction": "increase"
+      },
+      "target_metric": "turnover",
+      "target_direction": "decrease",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "Test a longer existing measurement window; preserve its economic variable and relation.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "turnover-smoothing",
+      "priority": 5,
+      "trigger": {
+        "checks": [
+          "HIGH_TURNOVER"
+        ],
+        "metric": "turnover",
+        "operator": "gt",
+        "threshold": 0.4
+      },
+      "selector": {
+        "kind": "root",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "wrap",
+        "operator": "ts_mean",
+        "grid": [
+          2,
+          3,
+          5,
+          10
+        ],
+        "direction": "any"
+      },
+      "target_metric": "turnover",
+      "target_direction": "decrease",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "Test finite positive averaging, retaining original signal; decay can harm fast signals.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "low-turnover-response",
+      "priority": 7,
+      "trigger": {
+        "checks": [
+          "LOW_TURNOVER"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "window",
+        "operators": [
+          "ts_delta",
+          "ts_mean",
+          "ts_rank",
+          "ts_zscore",
+          "ts_sum",
+          "ts_decay_linear"
+        ],
+        "arg_index": 1
+      },
+      "edit": {
+        "kind": "parameter",
+        "operator": null,
+        "grid": [
+          2,
+          3,
+          5,
+          10,
+          20
+        ],
+        "direction": "decrease"
+      },
+      "target_metric": "fitness",
+      "target_direction": "increase",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "A shorter existing window can improve responsiveness; actual checks decide.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "concentration-shape",
+      "priority": 8,
+      "trigger": {
+        "checks": [
+          "CONCENTRATED_WEIGHT"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "root",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "wrap",
+        "operator": "signed_power",
+        "grid": [
+          0.5,
+          0.75
+        ],
+        "direction": "any"
+      },
+      "target_metric": "fitness",
+      "target_direction": "increase",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "Change relative signal magnitudes with sign-preserving compression, not constant scaling.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "concentration-clipping",
+      "priority": 9,
+      "trigger": {
+        "checks": [
+          "CONCENTRATED_WEIGHT"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "root",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "wrap",
+        "operator": "winsorize",
+        "grid": [
+          2,
+          3,
+          4
+        ],
+        "direction": "any"
+      },
+      "target_metric": "fitness",
+      "target_direction": "increase",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "Test bounded extreme-value influence; do not infer distribution from field names.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "fitness-window-response",
+      "priority": 16,
+      "trigger": {
+        "checks": [
+          "LOW_FITNESS",
+          "LOW_RETURNS"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "window",
+        "operators": [
+          "ts_delta",
+          "ts_mean",
+          "ts_rank",
+          "ts_zscore",
+          "ts_sum",
+          "ts_decay_linear"
+        ],
+        "arg_index": 1
+      },
+      "edit": {
+        "kind": "parameter",
+        "operator": null,
+        "grid": [
+          2,
+          3,
+          5,
+          10,
+          20,
+          40
+        ],
+        "direction": "decrease"
+      },
+      "target_metric": "fitness",
+      "target_direction": "increase",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "Test faster response to an existing measurement, not a new mechanism.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "sharpe-window-averaging",
+      "priority": 22,
+      "trigger": {
+        "checks": [
+          "LOW_SHARPE",
+          "LOW_2Y_SHARPE",
+          "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "window",
+        "operators": [
+          "ts_delta",
+          "ts_mean",
+          "ts_rank",
+          "ts_zscore",
+          "ts_sum",
+          "ts_decay_linear"
+        ],
+        "arg_index": 1
+      },
+      "edit": {
+        "kind": "parameter",
+        "operator": null,
+        "grid": [
+          3,
+          5,
+          10,
+          20,
+          40,
+          60
+        ],
+        "direction": "increase"
+      },
+      "target_metric": "sharpe",
+      "target_direction": "increase",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "Test a competing longer-window signal-stability explanation.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "normalization-alternative",
+      "priority": 11,
+      "trigger": {
+        "checks": [
+          "CONCENTRATED_WEIGHT",
+          "LOW_SUB_UNIVERSE_SHARPE",
+          "LOW_ROBUST_UNIVERSE_RETURNS"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "call",
+        "operators": [
+          "rank",
+          "zscore"
+        ],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "operator",
+        "operator": null,
+        "grid": [
+          "rank",
+          "zscore"
+        ],
+        "direction": "any"
+      },
+      "target_metric": "fitness",
+      "target_direction": "increase",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "Compare relative shape using the same operands and legal signatures.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "robustness-neutralization",
+      "priority": 6,
+      "trigger": {
+        "checks": [
+          "LOW_SUB_UNIVERSE_SHARPE",
+          "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO",
+          "LOW_ROBUST_UNIVERSE_RETURNS"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "setting",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "setting",
+        "operator": "neutralization",
+        "grid": [
+          "SUBINDUSTRY",
+          "INDUSTRY",
+          "SECTOR",
+          "MARKET"
+        ],
+        "direction": "any"
+      },
+      "target_metric": "sharpe",
+      "target_direction": "increase",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "Test a documented alternative risk grouping only when the exact setting option is observed; no claim that exposure is causal.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    }
+  ]
+}

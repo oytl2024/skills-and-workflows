@@ -166,8 +166,12 @@ def lower_graph(graph,*,incremental,selected=None,parent=None):
         children=[]
         if kind in ('role','feature'):
             if not 0<=node['index']<len(roles):raise ValueError('Scout graph role index out of range')
-            if kind=='feature' and roles[node['index']]['projection']=='raw':
-                raise ValueError('engineered feature requires representative scalar projection, not raw')
+            if kind=='feature':
+                from wqb.feature_catalog import feature_projection
+                required=feature_projection(node['recipe'])
+                actual=roles[node['index']]['projection']
+                if (required=='raw' and actual!='raw') or (required=='level' and actual=='raw'):
+                    raise ValueError('engineered feature requires its declared raw or representative scalar projection')
         elif kind in ('relation','predicate'):
             children=node['args']
             if len(children)!=RELATION_ARITY[node['op']]:raise ValueError('Scout graph relation arity mismatch')

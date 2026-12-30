@@ -68,39 +68,76 @@ def _report_summary(path: Path, relative: str) -> dict:
     return result
 
 
-def _externally_seeded_report(path):
-    """Recognize explicit prior typed research provenance without reading trajectory."""
-    with path.open('rb') as stream:
-        head=stream.read(MAX_REPORT_HEADER_BYTES)
-    block=re.match(rb'<!-- research-task-report:v1 -->\r?\n\r?\n# [A-Za-z0-9_-]+\s+```json\r?\n(.*?)\r?\n```',head,re.S)
-    if not block:
-        return False
+def _guidance(root,arguments,context):
+    """Compact Scout guidance from Skill only, preserving whole evidence boundaries."""
+    if set(arguments)-{'guidance','length'} or arguments.get('guidance') is not True:
+        raise ValueError('invalid Skill guidance request')
+    length=arguments.get('length',MAX_TEXT_CHARS)
+    if type(length) is not int or not 1<=length<=MAX_TEXT_CHARS:
+        raise ValueError('invalid Skill guidance length')
+    from wqb.scout_experience import read_experience
     try:
-        metadata=json.loads(block.group(1))
-        cost=metadata.get('model_cost_evidence',{})
-        return (metadata.get('research_origin')=='externally_seeded_backend_diagnostic'
-                or (type(cost.get('preregistered_contrast_without_cli_model_count')) is int
-                    and cost['preregistered_contrast_without_cli_model_count']>0))
-    except (ValueError,TypeError,AttributeError):
-        return False
+        entries=read_experience(root)['lessons']
+    except (OSError,ValueError,TypeError,KeyError):
+        entries=[]
+    def terms(text):
+        text=text.casefold()
+        words=set(re.findall(r'[a-zA-Z0-9_]{3,}',text))
+        for phrase in re.findall(r'[\u4e00-\u9fff]{2,}',text):
+            words.update(phrase[i:i+2] for i in range(len(phrase)-1))
+        return words
+    words=terms(str(context or '')[:4000])
+    def score(row):
+        text=' '.join(row[k] for k in ('title','scope','condition','action'))+' '+' '.join(row['categories'])
+        return (len(words.intersection(terms(text))),row['kind']=='method')
+    ranked=sorted((row for row in entries if row['status']!='retired'),key=score,reverse=True)
+    method=''
+    for rel in ('skills/brain-research/references/research-method.md','skills/brain-research/SKILL.md'):
+        path=_path(root,rel)
+        if path.is_file():
+            with path.open('rb') as stream:raw=stream.read(MAX_TEXT_BYTES+1)
+            if len(raw)>MAX_TEXT_BYTES:raise ValueError('Skill method exceeds byte budget')
+            method=raw.decode('utf-8');break
+    result=method[:max(1,length//4)] if ranked else method[:length]
+    if ranked:
+        categories=list(dict.fromkeys(c for row in ranked for c in row['categories']))
+        index='\nSkill categories (index=true for all): '
+        for c in categories:
+            if len(index)+len(c)+2>max(80,length//4):break
+            index+=c+'; '
+        if len(result)+len(index)<length:result+=index
+    for row in ranked:
+        evidence='; '.join(e['type']+': '+e['ref']+' ('+e['observation']+')' for e in row['evidence'])
+        item=('\nExperience '+row['id']+' ['+row['status']+']; scope: '+row['scope']+
+              '; when: '+row['condition']+'; method: '+row['action']+'; why: '+row['rationale']+
+              '; boundary: '+row['boundary']+'; next: '+row['next_research']+'; evidence: '+evidence)
+        if len(result)+len(item)<=length:result+=item
+    return dict(text=result,start=0,next_start=None,total_chars=len(result),
+                sha256=hashlib.sha256(result.encode('utf-8')).hexdigest(),
+                authority='research_guidance_not_platform_proof')
 
-
-def query_skill(root: Path, arguments: dict, *, autonomous: bool=False) -> dict:
+def query_skill(root: Path, arguments: dict, *, autonomous: bool=False, context=None) -> dict:
     """Input: knowledge Path and paging/path dict. Output: Markdown guidance page or bounded path listing."""
     root = Path(root)
     if not isinstance(arguments, dict):
         raise ValueError('Skill arguments must be an object')
+    if any(key in arguments for key in ('index','category','lesson_id')):
+        from wqb.scout_experience import read_experience
+        from wqb.scout_skill_index import experience_index
+        return experience_index(read_experience(root),arguments)
+    if 'guidance' in arguments:
+        return _guidance(root,arguments,context)
     if 'path' in arguments:
         if set(arguments) - {'path', 'start', 'length', 'summary'} or type(arguments.get('summary', False)) is not bool:
             raise ValueError('unknown Skill read arguments')
         start, length = arguments.get('start', 0), arguments.get('length', MAX_TEXT_CHARS)
         if type(start) is not int or start < 0 or type(length) is not int or not 1 <= length <= MAX_TEXT_CHARS:
             raise ValueError('invalid Skill text page')
+        if autonomous and (not isinstance(arguments["path"], str) or not arguments["path"].startswith("skills/brain-research/")):
+            raise ValueError("Research reads only Skill; report access belongs to independent knowledge maintenance")
         path = _path(root, arguments['path'])
         if path.suffix != '.md' or not path.is_file():
             raise ValueError('Skill resources must be existing Markdown files')
-        if autonomous and arguments['path'].startswith('researchreport/') and _externally_seeded_report(path):
-            raise ValueError('External-input backend diagnostics are excluded from autonomous model guidance')
         if arguments.get('summary'):
             if not arguments['path'].startswith('researchreport/') or set(arguments) != {'path', 'summary'}:
                 raise ValueError('summary requires a report path and no paging arguments')
@@ -122,7 +159,7 @@ def query_skill(root: Path, arguments: dict, *, autonomous: bool=False) -> dict:
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError('invalid Skill discovery page')
     items = []
-    for prefix in ROOTS:
+    for prefix in ROOTS[:1] if autonomous else ROOTS:
         directory = _path(root, prefix)
         for parent, directories, names in os.walk(directory, followlinks=False):
             directories[:] = sorted(name for name in directories
@@ -132,8 +169,6 @@ def query_skill(root: Path, arguments: dict, *, autonomous: bool=False) -> dict:
                 if path.suffix == '.md':
                     relative = path.relative_to(root).as_posix()
                     _path(root, relative)
-                    if autonomous and relative.startswith('researchreport/') and _externally_seeded_report(path):
-                        continue
                     items.append(dict(path=relative))
                     if len(items) > MAX_DISCOVERY_FILES:
                         raise ValueError('Skill discovery exceeds file budget')

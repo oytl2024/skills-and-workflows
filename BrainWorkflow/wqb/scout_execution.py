@@ -22,6 +22,10 @@ def _nodes(run, package, claim, *, directory):
             or sorted(package['identities']) != tree['simulation_identities'] or len(set(package['identities'])) != 1+len(nodes)
             or any(v['settings'] != claim['settings'] for n in nodes for v in n['expected'].values())):
         raise ValueError('review seal changed')
+    if task['identity']['config'].get('deterministic_probe') is True:
+        from wqb.scout_economic_audit import verify_passed_audit
+        if package.get('economic_audit')!=verify_passed_audit(directory,task):
+            raise ValueError('economic audit seal changed')
     return nodes
 
 

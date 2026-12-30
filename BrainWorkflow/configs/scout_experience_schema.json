@@ -1,0 +1,145 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "lessons",
+    "limitations"
+  ],
+  "properties": {
+    "lessons": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "categories",
+          "kind",
+          "scope",
+          "condition",
+          "action",
+          "rationale",
+          "boundary",
+          "next_research",
+          "evidence",
+          "status"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1200
+          },
+          "condition": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1200
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1200
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1200
+          },
+          "boundary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1200
+          },
+          "next_research": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1200
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,95}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "categories": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "method",
+              "finding"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "advisory",
+              "limited",
+              "supported",
+              "contradicted",
+              "retired"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "ref",
+                "observation"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "forum_experience",
+                    "real_report",
+                    "independent_report",
+                    "user_expertise"
+                  ]
+                },
+                "ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "observation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1200
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1200
+      }
+    }
+  }
+}

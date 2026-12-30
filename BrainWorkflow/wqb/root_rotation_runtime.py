@@ -61,12 +61,12 @@ def _completed_root(run):
     if retirement_boundary(run):
         from wqb.execution_package_lifecycle import load_retired_summary
         adaptive=load_retired_summary(run).get('adaptive_scout',{})
-        if adaptive.get('stop_reason') in ('root_evidence_insufficient','depth_limit'):
+        if adaptive.get('stop_reason') in ('root_evidence_insufficient','depth_limit','probe_no_anchor','draft_rejected','model_stop','repair_ready','qualified'):
             return dict(reason=adaptive['stop_reason'],sha256=_digest(adaptive),forks=adaptive['forks_completed'])
         return None
     from wqb.tree_runtime import verify_adaptive_import
     _,view=verify_adaptive_import(run,require_publication=False)
-    if view.get('stop_reason') in ('root_evidence_insufficient','depth_limit','probe_no_anchor'):
+    if view.get('stop_reason') in ('root_evidence_insufficient','depth_limit','probe_no_anchor','draft_rejected','model_stop','repair_ready','qualified'):
         return dict(reason=view['stop_reason'],sha256=_digest(view),forks=view.get('forks_completed',1+len(view['rounds'])))
     return None
 

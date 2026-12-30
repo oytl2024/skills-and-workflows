@@ -22,6 +22,9 @@ class ResearchMCPTests(unittest.TestCase):
             'get_documentation_page','get_platform_setting_options','read_research_skill'})
         self.assertEqual(tools[0]['inputSchema']['properties']['operation']['enum'], ['contract','compile','validate'])
         self.assertTrue(all(row['annotations']['readOnlyHint'] for row in tools))
+        skill=next(row for row in tools if row['name']=='read_research_skill')
+        self.assertNotIn('summary',skill['inputSchema']['properties'])
+        self.assertIn('Skill Markdown only',skill['description'])
 
     def test_current_scout_exposes_only_one_complete_draft_preview_plus_resource_reads(self):
         from wqb.research_mcp import task_tools, serve

@@ -284,7 +284,7 @@ class ScoutEconomicExtensionRejected(ValueError):
 
 def economic_hypothesis_schema():
     """A small scientific prediction, not an operator/category label."""
-    keys=('omission','mechanism','state_a','state_b','expected_return_a_vs_b','alternative','falsifier')
+    keys=('omission','mechanism','fixed_variables','state_a','state_b','expected_return_a_vs_b','alternative','falsifier')
     fields={k:dict(type='string') for k in keys}
     fields['expected_return_a_vs_b']['enum']=['higher','lower','stronger_signal','weaker_signal','conditional']
     fields['expected_return_a_vs_b']['description']='Higher/lower returns, stronger/weaker signal magnitude, or return conditional on stated sign/regime.'
@@ -297,7 +297,7 @@ def render_economic_hypothesis(value):
     _check_schema(economic_hypothesis_schema(),value)
     claims={key:part.strip() for key,part in value.items()}
     if any(not part or len(part.encode('utf-8'))>600 for part in claims.values()):
-        raise ScoutEconomicExtensionRejected('economic hypothesis requires compact nonempty mechanism, states, alternative and falsifier')
+        raise ScoutEconomicExtensionRejected('economic hypothesis requires compact nonempty mechanism, fixed variables, states, alternative and falsifier')
     if ' '.join(claims['state_a'].split()).casefold()==' '.join(claims['state_b'].split()).casefold():
         raise ScoutEconomicExtensionRejected('economic prediction requires two distinct observable states')
     if sum(len(part.encode('utf-8')) for part in claims.values())>2000:
@@ -312,7 +312,7 @@ def render_economic_hypothesis(value):
     else:
         prediction=f'A vs B expected return: {direction}.'
     return (prediction+' '
-            f"A: {claims['state_a']}. B: {claims['state_b']}. "
+            f"Fixed: {claims['fixed_variables']}. A: {claims['state_a']}. B: {claims['state_b']}. "
             f"Mechanism: {claims['mechanism']}. Omission: {claims['omission']}. "
             f"Alternative: {claims['alternative']}. Falsifier: {claims['falsifier']}.")
 

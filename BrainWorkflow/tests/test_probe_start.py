@@ -247,7 +247,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -255,8 +255,9 @@ class ProbeStartTests(unittest.TestCase):
         from wqb.research_task_console import refresh_task
         host=PreplannedConsoleStartTests();host.setUp();self.addCleanup(host.doCleanups)
         config=dict(host.config,independent_tasks_version=1,pause_after_seal=True,
-            task_simulation_cap=12,parallel_workflows=1,plan_depth=5,initial_hypotheses=1,
-            live_mcp_version=1,expression_tool_version=1,live_api_enabled=True,deterministic_probe=True)
+            task_simulation_cap=12,parallel_workflows=lanes,plan_depth=5,initial_hypotheses=1,
+            live_mcp_version=1,expression_tool_version=1,live_api_enabled=True,deterministic_probe=False)
+        if token_budget is not None:config['planning_token_budget']=token_budget
         config['research_policy']=dict(preplanned_tree_version=1,execution_package_version=1,
             retrieval_design_version=1,direct_knowledge_version=1,live_mcp_version=1)
         (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config))
@@ -271,6 +272,7 @@ class ProbeStartTests(unittest.TestCase):
                                               dict(resource('f1_b'),dataset=dict(id='f1'))])
             raise AssertionError(path)
         client.get_json.side_effect=fetch
+        client.request.return_value.json.return_value={'actions':{'POST':{'settings':{'children':{'neutralization':{'choices':[{'value':'INDUSTRY'},{'value':'SUBINDUSTRY'}]}}}}}}
         jobs=[]
         def background(scoped,form,action):
             job=create_job(scoped.job_root,action,['fictional-preparation'],scoped.workflow_root)
@@ -295,7 +297,9 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(task['status'],'prepared')
             group=read_group(Path(task['group_dir']))
             self.assertEqual(group['desired_state'],'paused')
-            lane=scoped.runs_root/group['lanes'][0]['run_id']
+            all_lanes=[scoped.runs_root/item['run_id'] for item in group['lanes']]
+            self.assertEqual(len(all_lanes),lanes)
+            lane=all_lanes[0]
             self.assertTrue((lane/'runtime/probe_preparation.json').exists())
             self.assertFalse((lane/'runtime/experiment_tree.json').exists())
             self.assertEqual(client.post_json.call_count,0)
@@ -311,7 +315,7 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(launched['status'],'accepted',launched)
             current=read_group(Path(group['group_dir']))
             self.assertEqual(current['desired_state'],'running')
-            spawn.assert_called_once()
+            self.assertEqual(spawn.call_count,lanes)
         # Real SDK, shared reservation ledger and ordinary worker. Only the
         # HTTP transport itself is fictional; weak probes must complete, not
         # invoke a guessed parent or create a spurious economic fork.
@@ -323,30 +327,76 @@ class ProbeStartTests(unittest.TestCase):
         from urllib.parse import urlsplit
         import os
         probe=json.loads((lane/'runtime/probe_preparation.json').read_text())
-        candidates=probe['plan']['candidates']
+        candidates=[c for run in all_lanes for c in json.loads((run/'runtime/probe_preparation.json').read_text())['plan']['candidates']]
+        self.assertEqual(len(candidates),len({c['simulation_identity'] for c in candidates}))
         metrics={c['simulation_identity']:dict(sharpe=.2,fitness=.1,returns=.01,turnover=.2) for c in candidates}
         if anchor_case:
             from wqb.cli import simulation_identity_hash
             anchor=candidates[0]
-            metrics[anchor['simulation_identity']].update(sharpe=1.1,fitness=.65,returns=.03)
-            child_expression=f"ts_delta({anchor['expression']}, 5)"
+            metrics[anchor['simulation_identity']].update(sharpe=.75 if audit_reject else 1.1,fitness=.31 if audit_reject else .65,returns=.03)
+            child_expression=f"ts_delta({anchor['expression']}, 7)"
+            if ablation_case:
+                from wqb.expression_tools import expression_ast,compile_expression
+                from tests.test_expression_tools import call,literal
+                res=probe['inputs']['resources'];scope=probe['inputs']['scope']
+                base_ast=expression_ast(anchor['expression'],res)
+                source=next(c['source'][1] for c in candidates if c['source'][1]!=anchor['source'][1])
+                diagnostic_ast=call('ts_delta',dict(kind='field',dataset_id='f1',field_id=source),literal(15))
+                treatment_ast=dict(kind='binary',operator='*',left=base_ast,right=diagnostic_ast)
+                child_expression=compile_expression(treatment_ast,res,scope)['expression']
+                diagnostic_expression=compile_expression(diagnostic_ast,res,scope)['expression']
+                diagnostic_id=simulation_identity_hash(diagnostic_expression,anchor['settings'])
+                metrics[diagnostic_id]=dict(sharpe=.2,fitness=.1,returns=.01,turnover=.2)
             child_id=simulation_identity_hash(child_expression,anchor['settings'])
-            metrics[child_id]=dict(sharpe=1.8,fitness=1.2,returns=.12,turnover=.2)
+            self.assertNotIn(child_id,metrics,'fixture treatment must not be a probe identity')
+            if not audit_reject:metrics[child_id]=dict(sharpe=1.8,fitness=1.2,returns=.12,turnover=.2)
+            if two_forks:
+                metrics[child_id]=dict(sharpe=1.20,fitness=.75,returns=.07,turnover=.2)
+                second_expression=f'ts_delta({child_expression}, 11)'
+                second_child=simulation_identity_hash(second_expression,anchor['settings'])
+                self.assertNotIn(second_child,metrics)
+                metrics[second_child]=dict(sharpe=1.8,fitness=1.2,returns=.12,turnover=.2)
+        if repair_case:
+            from wqb.cli import simulation_identity_hash
+            import re
+            anchor=next(c for c in candidates if re.fullmatch(r'ts_delta\(\w+, (5|20)\)',c['expression']))
+            window=int(re.search(r', (\d+)\)',anchor['expression']).group(1))
+            next_window={5:10,20:40}[window]
+            repair_expression=anchor['expression'].replace(f', {window})',f', {next_window})')
+            repair_id=simulation_identity_hash(repair_expression,anchor['settings'])
+            self.assertNotIn(repair_id,metrics)
+            metrics[anchor['simulation_identity']].update(sharpe=1.9,fitness=.82,returns=.15,turnover=.82,after_cost=.2)
+            metrics[repair_id]=dict(sharpe=1.95,fitness=1.3,returns=.15,turnover=.35,after_cost=1.1)
         transport=OfflineResearchTransport(metrics)
         original=transport.request
+        unknown_posts=[]
         def request(method,url,**kw):
             path=urlsplit(url).path
             import requests
+            if method=='POST' and path=='/authentication':
+                self.assertTrue(repair_case,'only fixture Repair should re-authenticate')
+                response=requests.Response();response.status_code=201;response._content=b'{}'
+                return response
             if method=='GET' and path in ('/operators','/data-sets','/data-fields'):
                 response=requests.Response();response.status_code=200
                 response._content=json.dumps(fetch(url[url.index(path):])).encode()
                 return response
+            if unknown_child and method=='POST' and path=='/simulations' and set(transport.posted)=={c['simulation_identity'] for c in candidates}:
+                unknown_posts.append(kw['json'])
+                raise requests.Timeout('fictional lost child POST response')
             if method=='GET' and path.startswith('/alphas/') and not path.endswith('/check'):
                 m=transport.details[path.split('/')[2]]['is']
                 m['checks']=[dict(name=name,result='FAIL' if (name=='LOW_SHARPE' and m['sharpe']<1.25)
                     or (name=='LOW_FITNESS' and m['fitness']<1.) else 'PASS') for name in sorted(BASELINE_REQUIRED_CHECKS)]
+                if repair_case and path.split('/')[2] in ('a'+anchor['simulation_identity'][:20],'a'+repair_id[:20]):
+                    checks={c['name']:c for c in m['checks']}
+                    for name,metric,limit in (('LOW_SHARPE','sharpe',1.58),('LOW_FITNESS','fitness',1.),('HIGH_TURNOVER','turnover',.7)):
+                        value=m[metric]
+                        checks[name]=dict(name=name,value=value,limit=limit,result='FAIL' if (value>limit if name=='HIGH_TURNOVER' else value<limit) else 'PASS')
+                    checks['HT_AFTER_COST_SHARPE']=dict(name='HT_AFTER_COST_SHARPE',value=m['after_cost'],limit=1.,result='PASS' if m['after_cost']>=1 else 'WARNING')
+                    m['checks']=list(checks.values())
             response=original(method,url,**kw)
-            if anchor_case and method=='GET' and path.endswith('/check'):
+            if (anchor_case or repair_case) and method=='GET' and path.endswith('/check'):
                 response._content=json.dumps({'is':{'checks':[dict(name=name,result='PASS')
                        for name in ('SELF_CORRELATION','PROD_CORRELATION')]}}).encode()
             return response
@@ -362,19 +412,36 @@ class ProbeStartTests(unittest.TestCase):
         import subprocess
         from wqb import codex_ai_worker
         from tests.test_live_research_planning import fixture_cli_inventory
-        model_calls=[]
+        model_calls=[];audit_calls=[]
         def model_transport(argv,*args):
             if not anchor_case:raise AssertionError('weak probe must not call a model')
             if '--output-last-message' not in argv:
                 with patch.object(codex_ai_worker.sys,'argv',['worker',argv[-2],argv[-1]]):
                     code=codex_ai_worker.main()
                 return subprocess.CompletedProcess(argv,code,'','worker error' if code else '')
-            self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
-            directory=lane/'scout_rounds'/'round-1'
+            expected_posts={c['simulation_identity'] for c in candidates}
+            if two_forks and child_id in transport.posted:expected_posts.add(child_id)
+            self.assertEqual(set(transport.posted),expected_posts)
+            output_path=Path(argv[argv.index('--output-last-message')+1])
+            if output_path.name.startswith('audit-result-'):
+                audit_calls.append(output_path.name)
+                output_path.write_text(json.dumps(dict(verdict='reject' if audit_reject else 'pass',reason='Fictional measured level and change differ',
+                    fixed_variables_assessment='Same observed field, unchanged settings',
+                    falsifier_assessment='No improvement rejects the proposed change',
+                    ablation='new_variable_only' if ablation_case else 'parent_only',ablation_reason='Separate new factor contribution' if ablation_case else 'Measured original level is the control')))
+                return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
+                    usage=dict(input_tokens=30,cached_input_tokens=0,output_tokens=10))),'')
+            round_number=len(model_calls)+1
+            directory=lane/'scout_rounds'/f'round-{round_number}'
             claim=json.loads((directory/'claim.json').read_text())
-            self.assertEqual(claim['parent']['row']['expression'],anchor['expression'])
-            self.assertEqual(claim['feedback']['previous_outcome'],'not_compared')
-            self.assertEqual(claim['feedback']['metric_changes'],{})
+            self.assertEqual(claim['parent']['row']['expression'],anchor['expression'] if round_number==1 else child_expression)
+            if round_number==1:
+                self.assertEqual(claim['feedback']['previous_outcome'],'not_compared')
+                self.assertEqual(claim['feedback']['metric_changes'],{})
+            else:
+                self.assertTrue(two_forks)
+                self.assertEqual(claim['feedback']['previous_outcome'],'accepted')
+                self.assertGreater(claim['feedback']['parent']['metrics']['fitness'],.65)
             model_calls.append(claim)
             from wqb.retrieval_research_planning import read_design_task
             from wqb.expression_tools import expression_ast
@@ -384,11 +451,17 @@ class ProbeStartTests(unittest.TestCase):
                                     for d,f,_ in claim['parent']['fields']]))
             answer=dict(summary='Fictional measurement-change hypothesis.',designs=[dict(
                 hypothesis='The change of the observed signal reflects repricing rather than the absolute level.',
-                baseline=base,treatment=call('ts_delta',base,literal(5)),repair_recipe={})])
+                baseline=base,treatment=treatment_ast if ablation_case else call('ts_delta',base,literal(7 if round_number==1 else 11)),repair_recipe={})])
             brief=read_design_task(directory)['brief']
             self.assertEqual(brief['resource_feedback']['probe_observations'],len(candidates))
-            self.assertEqual(brief['resource_feedback']['pairs'],0)
+            if round_number==1:self.assertEqual(brief['resource_feedback']['pairs'],0)
             wire=scout_wire_answer(brief['output_schema'],answer,incremental=True)
+            wire.pop('repair_recipe',None)
+            if stop_during_model:
+                from wqb.research_task_console import stop_task
+                self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
+            schema_path=Path(argv[argv.index('--output-schema')+1])
+            self.assertNotIn('repair_recipe',json.loads(schema_path.read_text())['properties'])
             Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(wire))
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
                 usage=dict(input_tokens=100,cached_input_tokens=30,output_tokens=20))),'')
@@ -400,20 +473,115 @@ class ProbeStartTests(unittest.TestCase):
                   codex_ai_worker.scoped_research_mcp,runner=fixture_cli_inventory)),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex')):
             result=driver.run_group_lane(paths,Path(group['group_dir']),lane,config=cfg)
-        if anchor_case:
+            if unknown_child:replay=driver.run_group_lane(paths,Path(group['group_dir']),lane,config=cfg)
+            for peer in all_lanes[1:]:
+                peer_worker=json.loads((peer/'runtime/group_worker.json').read_text())
+                peer_cfg=json.loads((Path(peer_worker['evidence_dir'])/'config.json').read_text())['config']
+                peer_result=driver.run_group_lane(paths,Path(group['group_dir']),peer,config=peer_cfg)
+                self.assertEqual(peer_result['runtime_status'],'completed',peer_result)
+        if lanes>1:
+            self.assertEqual(result['runtime_status'],'completed',result)
+            self.assertEqual(set(transport.posted),set(metrics))
+            self.assertEqual(len(transport.posted),len(metrics))
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(metrics))
+            self.assertEqual(len(model_calls),0)
+            self.assertEqual(len(audit_calls),0)
+            for peer in all_lanes:
+                _,view=verify_adaptive_import(peer)
+                self.assertEqual(view['stop_reason'],'probe_no_anchor')
+                self.assertEqual(view['forks_completed'],0)
+                peer_worker=json.loads((peer/'runtime/group_worker.json').read_text())
+                (peer/'runtime/group_worker.json').write_text(json.dumps(dict(peer_worker,status='exited')))
+            from wqb.root_rotation_runtime import make_rotation_receipt
+            terminal=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(terminal['status'],'completed_no_candidate',terminal)
+            rotation=make_rotation_receipt(host.paths.runs_root,task['task_id'])
+            self.assertEqual(rotation['config']['task_simulation_cap'],12-len(metrics))
+            self.assertEqual(rotation['measured_budget']['raw_tokens'],0)
+            return
+        if repair_case:
+            self.assertEqual(len(model_calls),0)
+            self.assertEqual(len(audit_calls),0)
             self.assertEqual(result['runtime_status'],'waiting_for_user',result)
+            self.assertEqual(set(transport.posted),set(metrics))
+            self.assertEqual(len(transport.posted),len(metrics))
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(metrics))
+            ended=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(ended['status'],'awaiting_submission',ended)
+            report=Path(ended['report_path']).read_text()
+            self.assertIn('turnover-window',report)
+            self.assertIn(repair_expression,report)
+            self.assertFalse(any(method=='POST' and '/alphas/' in path for method,path in transport.calls))
+            return
+        if token_budget==120:
             self.assertEqual(len(model_calls),1)
+            self.assertEqual(len(audit_calls),0)
+            self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(candidates))
+            from wqb.scout_token_budget import inspect_budget
+            self.assertEqual(inspect_budget(scoped.runs_root,120,1),dict(limit=120,used_tokens=120,reason='token_budget'))
+            self.assertNotEqual(result['runtime_status'],'waiting_for_user')
+            return
+        if stop_during_model:
+            self.assertEqual(len(model_calls),1)
+            self.assertEqual(len(audit_calls),0)
+            self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(candidates))
+            self.assertEqual(refresh_task(host.paths,task['task_id'])['status'],'stopped')
+            from wqb.research_task_console import start_task
+            self.assertEqual(start_task(host.paths,dict(action='start',task_id=task['task_id']))['status'],'refused')
+            return
+        if unknown_child:
+            self.assertEqual(len(model_calls),1)
+            self.assertEqual(len(audit_calls),1)
+            self.assertEqual(len(unknown_posts),1)
+            self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(candidates)+1)
+            ledger=json.loads((host.paths.runs_root/'research_groups'/'simulation_reservations.json').read_text())
+            self.assertEqual(ledger[child_id]['submission_status'],'unknown')
+            self.assertNotEqual(result['runtime_status'],'completed')
+            return
+        if audit_reject:
+            self.assertEqual(result['runtime_status'],'completed',result)
+            self.assertEqual(len(model_calls),1)
+            self.assertEqual(len(audit_calls),1)
+            self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
+            tree,view=verify_adaptive_import(lane)
+            self.assertEqual(view['stop_reason'],'draft_rejected')
+            return
+        if anchor_case:
+            if result['runtime_status']!='waiting_for_user':
+                round_dir=lane/'scout_rounds/round-1'
+                diagnostics={}
+                for f in round_dir.rglob('*.json'):
+                    if f.name in ('task.json','outcome.json','planning_fault.json','planning_feedback.json','planning_token_usage.json','economic_audit_pass.json'):
+                        try:
+                            value=json.loads(f.read_text(encoding='utf-8'))
+                            if f.name=='task.json':
+                                value={k:value.get(k) for k in ('status','reason')}
+                            diagnostics[f.name]=value
+                        except (OSError,ValueError):pass
+                self.fail(str(dict(runtime=result['runtime_status'],round_diagnostics=diagnostics,model_calls=len(model_calls),audit_calls=len(audit_calls))))
+            self.assertEqual(result['runtime_status'],'waiting_for_user',result)
+            self.assertEqual(len(model_calls),2 if two_forks else 1)
+            self.assertEqual(len(audit_calls),2 if two_forks else 1)
             self.assertEqual(transport.posted.count(anchor['simulation_identity']),1)
             self.assertEqual(set(transport.posted),set(metrics))
             self.assertEqual(read_daily_budget(lane)['task_used'],len(metrics))
             tree,view=verify_adaptive_import(lane)
-            self.assertEqual(view['forks_completed'],1)
-            self.assertEqual(view['incumbent']['expression_hash'],child_id)
+            self.assertEqual(view['forks_completed'],2 if two_forks else 1)
+            self.assertEqual(view['incumbent']['expression_hash'],second_child if two_forks else child_id)
             ended=refresh_task(host.paths,task['task_id'])
             self.assertEqual(ended['status'],'awaiting_submission')
             report=Path(ended['report_path']).read_text()
-            self.assertIn('"forks_completed": 1',report)
+            self.assertIn(f'"forks_completed": {2 if two_forks else 1}',report)
+            self.assertIn(f'"measured_input_plus_output_tokens": {320 if two_forks else 160}',report)
             self.assertIn('"model_free_probe_preparations": 1',report)
+            if ablation_case:
+                self.assertEqual(transport.posted.count(diagnostic_id),1)
+                self.assertIn(diagnostic_id,{r['expression_hash'] for r in view['rows']})
+                self.assertIn('new_variable_only',report)
+                self.assertIn('economic_audit',report)
             self.assertFalse(any(method=='POST' and '/alphas/' in path for method,path in transport.calls))
             return
         self.assertEqual(result['runtime_status'],'completed',result)
@@ -425,7 +593,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual(tree['forks_completed'],0)
         self.assertIsNone(view['incumbent'])
         # The ordinary observer sees a terminal lane and grants only the
-        # narrowed remainder to theory-first continuation.
+        # narrowed remainder to another probe batch.
         from wqb.root_rotation_runtime import make_rotation_receipt
         (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
         terminal=refresh_task(host.paths,task['task_id'])
@@ -436,15 +604,53 @@ class ProbeStartTests(unittest.TestCase):
         rotation=make_rotation_receipt(host.paths.runs_root,task['task_id'])
         self.assertIsNotNone(rotation)
         self.assertEqual(rotation['config']['task_simulation_cap'],12-len(metrics))
-        self.assertNotIn('deterministic_probe',rotation['config'])
+        self.assertIs(rotation['config'].get('deterministic_probe'),True)
         self.assertEqual(rotation['measured_budget']['raw_tokens'],0)
         self.assertEqual(rotation['root_evidence'][0]['reason'],'probe_no_anchor')
+
+    def test_current_live_start_rejects_too_small_budget_and_direct_theory_entry(self):
+        from tests.test_console_start import PreplannedConsoleStartTests
+        from wqb.console_start import load_start_config
+        from wqb.preplanned_start import prepare_preplanned_start
+        host=PreplannedConsoleStartTests();host.setUp();self.addCleanup(host.doCleanups)
+        config=dict(host.config,independent_tasks_version=1,pause_after_seal=True,
+            task_simulation_cap=2,parallel_workflows=1,plan_depth=5,initial_hypotheses=1,
+            live_mcp_version=1,expression_tool_version=1,live_api_enabled=True,deterministic_probe=False)
+        config['research_policy']=dict(preplanned_tree_version=1,execution_package_version=1,
+            retrieval_design_version=1,direct_knowledge_version=1,live_mcp_version=1)
+        (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError,'three simulation attempts per lane'):
+            load_start_config(host.paths)
+        old=dict(config,scout_launch=True)
+        model=Mock(side_effect=AssertionError('must not start a model'))
+        result=prepare_preplanned_start(self.paths,self.option,self.authority,old,model_runner=model)
+        self.assertEqual(result['status'],'blocked')
+        self.assertIn('probe-first',result['reason'])
+        model.assert_not_called()
 
     def test_application_first_start_uses_model_free_probe_preparation(self):
         self._application_probe_driver()
 
     def test_application_probe_anchor_feeds_first_measured_economic_fork(self):
         self._application_probe_driver(anchor_case=True)
+
+    def test_current_probe_two_lanes_share_budget_and_unique_measurements(self):
+        self._application_probe_driver(lanes=2)
+
+    def test_current_probe_budget_denies_audit_and_treatment_after_draft_uses_cap(self):
+        self._application_probe_driver(anchor_case=True,token_budget=120)
+
+    def test_current_probe_repair_uses_measured_turnover_and_exact_window_without_model(self):
+        self._application_probe_driver(repair_case=True)
+
+    def test_current_probe_start_does_not_dispatch_treatment_after_user_stop(self):
+        self._application_probe_driver(anchor_case=True,stop_during_model=True)
+
+    def test_current_probe_start_never_reposts_unknown_treatment(self):
+        self._application_probe_driver(anchor_case=True,unknown_child=True)
+
+    def test_application_second_fork_reads_measured_feedback_without_baseline_repost(self):
+        self._application_probe_driver(anchor_case=True,two_forks=True)
 
     def test_peer_probe_reserves_its_whole_probe_and_theory_minimum(self):
         from wqb.research_group import create_group
@@ -458,3 +664,9 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual(result['task_remaining'],14)
         self.assertEqual(result['task_lane_remaining'],8)
         self.assertEqual(group['lanes'][1]['minimum_attempts'],7)
+
+    def test_application_runs_required_ablation_before_treatment(self):
+        self._application_probe_driver(anchor_case=True,ablation_case=True)
+
+    def test_application_rejected_economic_audit_never_dispatches_treatment(self):
+        self._application_probe_driver(anchor_case=True,audit_reject=True)

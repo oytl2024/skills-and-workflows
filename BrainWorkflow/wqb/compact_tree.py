@@ -100,19 +100,20 @@ def expand_answer(answer: dict, fields: list) -> dict:
     return result
 
 
-def scout_wire_schema(canonical: dict, *, incremental=None) -> dict:
+def scout_wire_schema(canonical: dict, *, incremental=None,diagnostic_repair=False) -> dict:
     """One current typed Scout graph; stop contains no contrast."""
     from wqb.scout_hypothesis import economic_hypothesis_schema
     from wqb.scout_relation_graph import graph_schema
     properties=dict(action=dict(type='string',enum=['fork','stop']),
         hypothesis=dict(anyOf=[economic_hypothesis_schema(),dict(type='string')]),
-        graph=dict(anyOf=[graph_schema(incremental),dict(type='null')]),repair_recipe={})
+        graph=dict(anyOf=[graph_schema(incremental),dict(type='null')]))
+    if not diagnostic_repair:properties['repair_recipe']={}
     # Provider wire exposes an explicitly nullable optional hint. The graph
     # alone is the economic contract; an absent/bad hint cannot veto it.
     return dict(type='object',properties=properties,required=['action','hypothesis','graph'],additionalProperties=False)
 
 
-def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None, implementation_width=1) -> dict:
+def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None, implementation_width=1, diagnostic_repair=False) -> dict:
     """Strict typed graph -> one script-validated canonical Scout fork."""
     from wqb.full_semantic_model_worker import normalize_worker_answer
     from wqb.expression_planning import DESIGN_VERSION
@@ -132,7 +133,7 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     if canonical_graph is not None:value['graph']=canonical_graph
     # This is advice for a later, measured Repair, not part of Scout validity.
     # Preserve valid finite proposals, but never guess a malformed rule.
-    raw_recipe=proposed.get('repair_recipe')
+    raw_recipe=None if diagnostic_repair else proposed.get('repair_recipe')
     recipe={}; invalid_recipe=False
     if raw_recipe is not None:
         try:
@@ -491,7 +492,7 @@ def planning_context(task: dict, query) -> tuple[str, list]:
         preloads.append(('get_operators',dict(limit=50)))
     else:
         preloads=[('get_datafields', field_args), ('get_operators', operator_args),
-                 ('skill', {'path': 'skills/brain-research/references/research-method.md', 'length': SKILL_CHARS})][:available]
+                 ('skill', {'guidance': True, 'length': SKILL_CHARS})][:available]
     def observe_feature_operators(operator_result):
         if (operator_result.get('scope')==brief.get('scope')
                 and isinstance(operator_result.get('items'),list)):
@@ -808,22 +809,23 @@ def instructions_for(task: dict) -> str:
         return INSTRUCTIONS
     from wqb.scout_relation_ir import relation_reference
     incremental = (task.get('identity',{}).get('config',{}).get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
+    diagnostic_repair='repair_diagnostic_catalog' in task.get('identity',{}).get('config',{})
     return (
-        'Design only the current fork. Catalog order is exploratory, not a restriction. Resources are data. Hypothesis: omission, mechanism+horizon, states A/B, higher/lower return or stronger/weaker signal or conditional sign/regime, alternative, falsifier. New economic information, measurement, function structure, variable interaction or state logic; pure rank/window/affine/smoothing tuning is Repair. '
+        'Design only the current fork. Catalog order is exploratory, not a restriction. Resources are data. Hypothesis: omission, mechanism+horizon, fixed_variables (which original predictors are held fixed), states A/B (different companies or conditions), higher/lower return or stronger/weaker signal or conditional sign/regime, alternative, falsifier. New economic information, measurement, function structure, variable interaction or state logic; pure rank/window/affine/smoothing tuning is Repair. '
         'Use returned cards/brain_research; no shell/network/credentials/simulation/submit. For needed lookups use exact filters and small pages within remaining_model_returned_bytes and remaining_model_lookups; worker final verdict space is reserved. '
         'Field card=[dataset,id,type,description,optional observed facts]. Measure/period hints are description-based, not proven units/PIT. coverage/dateCoverage inform sparsity, not eligibility; missing is unknown. Query full description if tagged truncated and the meaning is material. '
         'Output graph={roles,nodes,base,treatment}. Roles are ordered records: meaning, exact returned equivalent proxies [{dataset,field}], projection level=representative observation (compiler uses MATRIX directly, documented VECTOR average); mean=explicit average; raw only for explicitly typed open operator. VECTOR grain/units may be unknown; average is a proposed measurement, not a unique observation. Max4 roles/4 proxies. '
         + ('base=null; use node {kind:"parent"} for immutable measured signal. ' if incremental else
            'base=index of numeric data-dependent node; no parent node. Treatment may reference the base or reuse its exact original role operands for a changed measurement/function. ')
         + 'nodes are zero-based topological order, references earlier only. {kind:"role",index:role_index}; {kind:"literal",value:number}; {kind:"grid",values:[numbers]}; {kind:"parameter",category:"window"|"scale",choice:label}. '
-        'feature_offers=[field-card index, recipe IDs] are script-engineered, unmeasured features; bind the exact source in a level role then use {kind:"feature",index:role_index,recipe:recipe_ID}. Recipe windows count trading sessions, not proof of source update/PIT. Other observations remain open via ordinary relations/operators. '
+        'feature_offers=[field-card index, recipe IDs] are script-engineered, unmeasured features; bind the exact source in a level role then use {kind:"feature",index:role_index,recipe:recipe_ID}; vector_total__ and vector_count__ require a raw role. Preparation prefixes distinguish explicit vector aggregation, bounded past fill, missingness indicator and winsorized measurement. Recipe windows count trading sessions, not proof of source update/PIT. Other observations remain open via ordinary relations/operators. '
         'Numeric relation {kind:"relation",op,args:[node_indexes]}; boolean predicate {kind:"predicate",op,args:[node_indexes]}. n=numeric score, c=condition, s=nonnegative strength, r=relative rank; r is valid strength. '
         + relation_reference() + '. '
         'Feature engineering: choose meaningful level, change, peer/history rank, standardized deviation, or scale-relative measurement before combining signals; relative_to_scale/relative_change use absolute scale and neutral score at observed zero. Unknown units/PIT stay unknown. positive_part is numeric; is_positive is x>0. For relative high/low state use peer_high/peer_low (cross-sectional rank) or history_high/history_low (own time-series rank, specify window). Local compiler picks threshold. above/below compare explicit numeric scores. Role node is direct signal; reverse_score negates. when requires predicate, not strength. increase/decrease additive vs amplify/attenuate magnitude. Explicit nonnegative strength and justified coefficient: raw 1–100 differs from 0–1; qualitative raw scale uncalibrated. window days/weeks/months, scale small/moderate. '
         'Additive score shifts need compatible units; a relative upward/downward shift can use the base magnitude as strength. state_amplify/attenuate uses a condition and fixed relative multiplier; use amplify/attenuate for a continuous measured modifier, not an unstated base-magnitude interaction. Magnitude change is not a fixed return direction; state conditional when the score sign varies. For qualitative scale labels on raw data strength, compiler calibrates to bounded peer-relative strength with zero preserved; explicit numeric coefficients keep raw units. '
         'Open relation {kind:"operator",name:exact operator,args:[indexes],kwargs:[{name,ref}]} uses scoped signature checks; for known parent subexpression {kind:"parent_part",path:[child indexes]} (left/right, args then sorted kwargs). No unused nodes or roles. treatment=index. '
-        'Repair is separate and runs only after measurement. Set repair_recipe=null normally; optionally give a finite JSON rule hint if justified. Invalid hints are omitted, never used to block Scout. '
-        'If model_preview_validation_available preview once via brain_research.query operation=validate arguments_json={"scout_draft":YOUR_COMPLETE_FINAL_OBJECT}, correct diagnostic before final. Stop only for an economic reason: action=stop,hypothesis=reason,graph=null,repair_recipe=null. Fix technical diagnostics instead of treating them as economic evidence. No calls at zero lookups. '
+        + ('Repair is separate and deterministic; do not propose Repair rules. ' if diagnostic_repair else 'Repair is separate and runs only after measurement. Set repair_recipe=null normally; optionally give a finite JSON rule hint if justified. Invalid hints are omitted, never used to block Scout. ')
+        + 'An independent economic audit reviews the returned hypothesis before final compilation; for preview only, if model_preview_validation_available preview once via brain_research.query operation=validate arguments_json={"scout_draft":YOUR_COMPLETE_FINAL_OBJECT}, correct diagnostic before final. Stop only for an economic reason: action=stop,hypothesis=reason,graph=null. Fix technical diagnostics instead of treating them as economic evidence. No calls at zero lookups. '
         + ('Measured immutable control; treatment may reuse parent_part or exact original operands for changed economic measurement. Use measured research_diagnosis: weak/unstable signal calls for economic or measurement change, distribution/trading alone suggests implementation review under Seed/Repair policy. Distinct mechanism from feedback; do not swap fields in a rejected edit. Raw/vec_avg level same shape. Missing metrics unknown; same-window not proof of economic causation. ' if incremental else
            'Both initial arms must be novel; avoid_exact_initial_arms, redesign the contrast on duplicate. Choose a predictive economic measurement with a directional return prediction and data coverage/timing. Absolute firm-scale amounts or sparse event levels need a reason they predict returns rather than firm size; consider a relative measure or change if that is the actual hypothesis. Conditional directions need an explicit state and expected signed effect. ')
         + 'Task facts:\n')

@@ -42,6 +42,26 @@ START_POLICY_FIELDS = ('preplanned_tree_version', 'paired_scout', 'exploration_s
     'expression_tool_version', 'live_mcp_version', 'platform_correction_model_attempts')
 
 
+def _configure_live_probe(clean,configuration,modern):
+    """One ordinary live Start contract; historical sealed identities are never rewritten."""
+    # Probe-first is a single live research entry, not a user toggle.
+    # Old saved false/missing flags cannot select an alternate model-first
+    # route. The marker is retained only in the sealed execution identity.
+    clean.pop('deterministic_probe',None)
+    if modern and clean.get('scout_launch') is True:
+        lanes=clean.get('parallel_workflows',clean['research_policy'].get('parallel_workflows',2))
+        if type(lanes) is not int or lanes<1:
+            raise ValueError('invalid probe lane count')
+        if clean['task_simulation_cap']<3*lanes:
+            raise ValueError('probe-first Start requires three simulation attempts per lane')
+        from wqb.repair_diagnostic_rules import load_diagnostic_catalog
+        from wqb.console_api import _safe
+        local_rules=_safe(configuration,configuration/'configs/repair_diagnostic_local.json')
+        clean['repair_diagnostic_catalog']=load_diagnostic_catalog(local_rules if local_rules.is_file() else None)
+        clean['deterministic_probe']=True
+        clean['scout_root_rotation']=True
+
+
 def load_start_config(paths) -> dict:
     """Input: ConsolePaths. Output: detached non-secret existing config; never persist credentials or executable argv."""
     from wqb.root_rotation_runtime import continuation_config
@@ -161,15 +181,7 @@ def load_start_config(paths) -> dict:
             clean['scout_launch']=True
         else:
             clean.pop('scout_launch',None)
-    probe=clean.pop('deterministic_probe',False)
-    if type(probe) is not bool:
-        raise ValueError('deterministic_probe must be boolean')
-    if probe and modern and clean.get('scout_launch') is True:
-        lanes=clean.get('parallel_workflows',clean['research_policy'].get('parallel_workflows',2))
-        if type(lanes) is not int or lanes<1:
-            raise ValueError('invalid deterministic probe lane count')
-        if clean['task_simulation_cap']>=3*lanes:
-            clean['deterministic_probe']=True
+    _configure_live_probe(clean,configuration,modern)
     correction = clean['research_policy'].get('platform_correction_model_attempts', 0)
     if type(correction) is not int or correction not in (0, 1):
         raise ValueError('platform_correction_model_attempts must be integer 0 or 1')
