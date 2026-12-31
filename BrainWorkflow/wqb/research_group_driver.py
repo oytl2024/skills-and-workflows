@@ -284,10 +284,19 @@ def active_maintenance_case(run):
     if control.get('desired_state')!='running' or (control.get('status')!='blocked' and not verified_release):
         return {}
     case=read_current_recovery_case(run)
+    snapshot=control.get('recovery_case') or {}
+    # The proof/case is committed before runtime release. During that small
+    # cross-file transition keep the task alive, but never grant Start until
+    # maintenance_resume_candidates sees ready state and all ownership proof.
+    releasing=(control.get('status')=='blocked'
+               and snapshot.get('status')=='maintenance_approved'
+               and case.get('status')=='resolved'
+               and snapshot.get('case_id')==case.get('case_id')
+               and snapshot.get('repair_approval')==case.get('repair_approval'))
     if (case.get('category')=='code_or_contract'
             and ((control.get('status')=='blocked' or verified_release) and case.get('status') in
                  {'awaiting_maintenance_confirmation','maintenance_approved'}
-                 or verified_release and case.get('status')=='resolved')):
+                 or (verified_release or releasing) and case.get('status')=='resolved')):
         return case
     return {}
 

@@ -13,6 +13,26 @@ from wqb.workflow_driver import run_workflow_driver
 
 
 class MaintenanceResolutionTests(unittest.TestCase):
+    def test_task_observer_preserves_resolved_case_during_release_transition(self):
+        """A durable proof is published before runtime release. The observer must not end the task."""
+        from wqb.maintenance_resolution import _finish_verified_release
+        from wqb.research_group_driver import active_maintenance_case
+        update_runtime_status(self.run, status='blocked', reason='maintenance-blocker')
+        approved = approve_repair(self.run, self.case['case_id'], 'confirmed')
+        def observe_before_release(run, case):
+            self.assertEqual(read_runtime_control(run)['status'], 'blocked')
+            self.assertEqual(read_current_recovery_case(run)['status'], 'resolved')
+            self.assertEqual(active_maintenance_case(run).get('case_id'), case['case_id'])
+            _finish_verified_release(run, case)
+        result = subprocess.CompletedProcess([], 0, '', 'Ran 12 tests in 1s\nOK\n')
+        with patch('wqb.maintenance_resolution.subprocess.run', return_value=result), \
+             patch('wqb.maintenance_resolution._finish_verified_release', side_effect=observe_before_release):
+            verify_and_resolve(self.run, self.case['case_id'], approved['repair_approval']['approval_id'])
+        self.assertEqual(read_runtime_control(self.run)['status'], 'ready')
+        self.assertEqual(active_maintenance_case(self.run).get('status'), 'resolved')
+        update_runtime_status(self.run, status='blocked', reason='runtime_budget_exhausted')
+        self.assertEqual(active_maintenance_case(self.run), {})
+
     def test_verified_code_repair_cannot_clear_simulation_or_round_boundaries(self):
         """Input: valid code proof at true resource limit. Output: assertions. Verification is not renewal authority."""
         approved = approve_repair(self.run, self.case['case_id'], 'human-confirmation')
