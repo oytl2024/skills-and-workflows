@@ -665,6 +665,34 @@ class ProbeStartTests(unittest.TestCase):
                     read_campaign_stage_measurements(lane)
             finally:
                 journal.write_bytes(content)
+            # Original checked Repair children remain evidence even when a
+            # later attempt has no terminal result; this does not certify the
+            # complete Repair stage or authorize the unknown attempt again.
+            from wqb.execution_retirement import _seed_and_repair,_checked
+            from wqb.tree_runtime import _canonical_rows
+            import hashlib
+            old_tree,old_view=verify_adaptive_import(lane,require_publication=False)
+            repair_path=lane/'stages/repair/repair_execution.json'
+            repair_bytes=repair_path.read_bytes()
+            original_repair=json.loads(repair_bytes);partial=deepcopy(original_repair)
+            partial.update(status='paused',blocker='fictional unresolved subsequent attempt',
+                budget_reserved=partial['budget_reserved']+1)
+            partial.pop('output_sha256',None)
+            partial['attempts'].append(dict(phase='blocked',status='started',children=[]))
+            try:
+                repair_path.write_text(json.dumps(partial),encoding='utf-8')
+                refs={};checked=_checked(lane,refs)
+                pkg=dict(snapshot=json.loads((lane/'run_manifest.json').read_text())['start_snapshot'])
+                projection=dict(old_tree,adaptive_scout=dict(checked_prefix_sha256=
+                    hashlib.sha256(_canonical_rows(old_view['rows']).encode()).hexdigest()))
+                with self.assertRaises(ValueError):
+                    _seed_and_repair(lane,pkg,projection,old_view['rows'],refs,checked)
+                _,confirmed=_seed_and_repair(lane,pkg,projection,old_view['rows'],refs,checked,confirmed_prefix_only=True)
+                self.assertEqual(confirmed['execution'],'confirmed_prefix_only')
+                self.assertEqual(confirmed['attempts'],original_repair['attempts'])
+                self.assertEqual(confirmed['unresolved_remaining'],1)
+            finally:
+                repair_path.write_bytes(repair_bytes)
             return
         if token_budget==120:
             self.assertEqual(len(model_calls),1)

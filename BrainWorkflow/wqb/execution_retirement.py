@@ -606,8 +606,12 @@ def _repair_source_inventory(run: Path, expected: set[Path]) -> None:
 
 
 def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list, refs: dict,
-                     checked: list) -> tuple[dict, dict]:
-    """Input: frozen package/tree/original rows/refs. Output: recomputed Seed and terminal Repair evidence."""
+                     checked: list, *, confirmed_prefix_only=False) -> tuple[dict, dict]:
+    """Recompute Seed and complete Repair, or explicitly only its proved checked prefix.
+
+    The prefix branch is used only by read-only campaign recovery of a
+    terminal, exited task; it never establishes task completion or retirement.
+    """
     from wqb.benchmark_rules import benchmark_rules_from_start_snapshot
     from wqb.benchmark import benchmark_alpha_record
     from wqb.stage_outcomes import research_benchmark_label
@@ -637,7 +641,8 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
         if checked != validate_checked_rows(originals) or (prefix_sha and refs[str(run/'all_alphas.jsonl')]['sha256']!=prefix_sha):
             raise ValueError('repair_unaccounted_checked_publication')
         return selection, dict(execution='skipped_no_eligible_seeds', attempts=[])
-    if (repair.get('run_id') != run.name or repair.get('status') != 'completed'
+    if repair.get('run_id')!=run.name:raise ValueError('repair_owner_changed')
+    if not confirmed_prefix_only and (repair.get('status') != 'completed'
             or repair.get('recovery_eligible') is not False or repair.get('blocker')
             or repair.get('unknown_result_count', 0) or repair.get('planning_waits')
             or repair.get('progress_retry_at') or repair.get('rate_limit_retry_at')):
@@ -647,19 +652,22 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
     from wqb.repair_frontier import enabled,projection as frontier_projection
     use_frontier=enabled(run)
     original_bytes = ''.join(json.dumps(row, sort_keys=True, allow_nan=False)+'\n' for row in originals).encode()
+    publication_sha=refs[str(run / 'all_alphas.jsonl')]['sha256']
     if (repair.get('input_sha256') != (prefix_sha or hashlib.sha256(original_bytes).hexdigest())
-            or repair.get('output_sha256') != refs[str(run / 'all_alphas.jsonl')]['sha256']
-            or repair.get('last_sha256') != repair.get('output_sha256')
             or repair.get('parent_keys') != [list(key) for key in parents]
-            or repair.get('unattempted_parent_count') != 0):
+            or repair.get('last_sha256') != publication_sha
+            or (not confirmed_prefix_only and (repair.get('output_sha256') != publication_sha
+                    or repair.get('unattempted_parent_count') != 0))):
         raise ValueError('repair_publication_or_parent_binding_changed')
     incumbents, histories = dict(parents), {key: [] for key in parents}
     prior, known = {key: [] for key in parents}, list(originals)
     stopped, qualified, sources = set(), set(), set()
     reserved = 0
+    verified_attempts=[]
     for index, attempt in enumerate(repair.get('attempts', [])):
         phase = attempt.get('phase', attempt.get('status'))
         if phase not in {'checked', 'completed', 'stopped', 'cached'}:
+            if confirmed_prefix_only:break
             raise ValueError('repair_attempt_not_terminal: ' + str(phase))
         plan = attempt.get('plan', {})
         digest = plan.get('evidence_digest', '')
@@ -728,6 +736,17 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
             if child.get('hard_pass'):
                 qualified.add(key)
         prior[key].append(attempt)
+        verified_attempts.append(attempt)
+    if confirmed_prefix_only:
+        # No claim about the unresolved suffix, its budget or source inventory.
+        # Every exported child must match a separately published checked row.
+        if (not {_digest(row) for row in known}<={_digest(row) for row in checked}
+                or type(repair.get('budget_reserved')) is not int
+                or type(repair.get('max_simulations')) is not int
+                or not 0<=reserved<=repair['budget_reserved']<=repair['max_simulations']):
+            raise ValueError('confirmed Repair prefix publication or accounting changed')
+        return selection,dict(execution='confirmed_prefix_only',attempts=verified_attempts,
+            unresolved_remaining=len(repair.get('attempts',[]))-len(verified_attempts))
     _repair_source_inventory(run, sources)
     if (sorted(_digest(row) for row in known) != sorted(_digest(row) for row in checked)
             or reserved != repair.get('budget_reserved')

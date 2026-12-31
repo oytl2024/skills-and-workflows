@@ -213,8 +213,13 @@ def read_campaign_stage_measurements(run):
         checked=_checked(run,refs)
         prefix=hashlib.sha256(_canonical_rows(view['rows']).encode()).hexdigest()
         snapshot=_read(_safe(run/'run_manifest.json'))['start_snapshot']
+        partial=_read(_safe(run/'stages/repair/repair_execution.json'))['status']!='completed'
+        if partial and (task['status'] not in ('failed','stalled','stopped') or
+                _read(_safe(run/'runtime/group_worker.json')).get('status')!='exited'):
+            raise ValueError('partial stage requires original terminal task with exited worker')
         _,repair=_seed_and_repair(run,dict(snapshot=snapshot),
-            dict(tree,adaptive_scout=dict(checked_prefix_sha256=prefix)),view['rows'],refs,checked)
+            dict(tree,adaptive_scout=dict(checked_prefix_sha256=prefix)),view['rows'],refs,checked,
+            confirmed_prefix_only=partial)
     else:
         from wqb.pending_check_recovery import verify_adaptive_check_recovery
         verify_adaptive_check_recovery(run,view['rows'])
