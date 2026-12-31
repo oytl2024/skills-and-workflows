@@ -1,6 +1,8 @@
-# Explicit Runtime Renewal
+# Research runtime
 
-When cumulative runtime reaches its authorized limit, normal Resume remains
+New normal live research tasks have no total runtime limit. Stop, daily and task simulation budgets, planning tokens, scientific stopping criteria, and per-request/model deadlines still apply. The persisted runtime limit of zero means unlimited; old sealed finite tasks are not revived or widened.
+
+For an existing finite-authority task only, when cumulative runtime reaches its authorized limit, normal Resume remains
 disabled. Select additional runtime (6 or 12 hours) in Workflow Progress and
 click **Authorize extension and resume**. This is explicit additional authority,
 not a reset. Simulation usage/cap, elapsed time, live permission, recovery limits

@@ -84,7 +84,7 @@ Initial research and independent knowledge compilation retain their separate sch
 
 Repair consumes certified finite settings/transform rules, preserves the accepted economic kernel and tests one permitted edit at a time. Missing sources, arbitrary operators/new fields and changed authority fail closed. The user approved retiring old AI Repair missions on Nov 3: they remain read-only evidence and are not automatically migrated. Independent eligible parents may advance within the existing reservations and platform policy.
 
-Driver-owned workers are cancellable on Stop and bounded by the remaining absolute runtime deadline, including the pre-POST gate. Pending baseline checks recover the saved AlphaID with paced bounded attempts; no simulation resubmission. Resource and long-wait notices are durable event-driven messages, not repair/renewal permission. Rule-change proposals and wiki compilation remain separate maintenance work. Live model/platform quality is not established by offline fixtures.
+Driver-owned workers are cancellable on Stop. New normal research tasks have no total wall-clock deadline, but every HTTP request remains bounded; historical finite-authority tasks retain their original absolute deadline, including the pre-POST gate. Pending baseline checks recover the saved AlphaID with paced bounded attempts; no simulation resubmission. Resource and long-wait notices are durable event-driven messages, not repair/renewal permission. Rule-change proposals and wiki compilation remain separate maintenance work. Live model/platform quality is not established by offline fixtures.
 # Deterministic Repair and maintenance feedback
 
 Repair does not build a model prompt. Exact field identifiers, source digests,

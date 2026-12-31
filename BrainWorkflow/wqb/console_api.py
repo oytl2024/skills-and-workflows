@@ -16,6 +16,7 @@ existing verified group, not membership or authority. experiment_tree.json and
 seed_selection.json are optional read-only attachments; absence creates no tree,
 qualification or migration. Existing legacy seed/progress/repair readers remain.
 """
+from wqb.runtime_control import runtime_limit
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -410,7 +411,7 @@ def project_group(group: Path) -> dict:
         elapsed = row['elapsed_seconds']
         if row.get('active_since'):
             elapsed += max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(row['active_since'])).total_seconds())
-        if elapsed >= row['authority']['max_runtime_seconds']:
+        if elapsed >= runtime_limit(row['authority']['max_runtime_seconds']):
             raise ValueError('group runtime authority exhausted')
         result['allowed_actions']['start'] = row['desired_state'] == 'paused'
         if row.get('scout_fork_limit') is not None:

@@ -207,6 +207,22 @@ class WorkflowDriverTests(unittest.TestCase):
         authorize.assert_not_called()
         self.assertEqual(summary['runtime_reason'], 'runtime_budget_exhausted')
 
+    def test_unlimited_research_continues_after_previous_six_hour_limit(self):
+        from wqb.runtime_control import update_runtime_status, has_runtime_authority, DEADLINE_ENV
+        request_runtime_state(self.run, 'running', enable_live_api=True, max_runtime_seconds=0)
+        update_runtime_status(self.run, elapsed_seconds=25000)
+        self.assertTrue(has_runtime_authority(self.run))
+        def step():
+            self.assertEqual(os.environ[DEADLINE_ENV], 'inf')
+            return {**self.status(), 'status': 'completed'}
+        result = run_workflow_driver(self.paths, {}, step=step, status_reader=self.status,
+                                     now_func=self.now, sleep_func=self.sleep)
+        self.assertEqual(result['runtime_status'], 'completed')
+        request_runtime_state(self.run, 'paused')
+        with patch.dict(os.environ, {'BRAIN_WORKFLOW_CONTROL_PATH':str(self.run), DEADLINE_ENV:'inf'}):
+            with self.assertRaises(RuntimePaused):
+                check_submission_allowed()
+
     def test_repair_cooldown_uses_receipt_and_resumes_without_click(self):
         request_runtime_state(self.run, 'running', enable_live_api=True)
         directory = self.run / 'stages' / 'repair'

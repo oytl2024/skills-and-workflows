@@ -6,6 +6,7 @@ the allowlisted ``-m wqb.research_group_driver lane`` helper before starting UI.
 Tree dispatch/plan authentication belongs to workflow_auto_continue, not here.
 """
 
+from wqb.runtime_control import runtime_limit
 import argparse
 from datetime import datetime, timezone
 import os
@@ -25,7 +26,7 @@ from wqb.runtime_control import (_write, read_runtime_control, request_runtime_s
     update_runtime_status, has_runtime_authority, utc_now)
 from wqb.source_run_lock import read_source_run_lock
 from wqb.research_retirement import retirement_boundary
-from wqb.owned_network_deadline import (OwnedExecutionTree, OwnedSubmissionFence, JOB_ENV, NONCE_ENV,
+from wqb.owned_network_deadline import (OwnedExecutionTree, OwnedSubmissionFence, JOB_ENV, NONCE_ENV, owner_runtime_deadline,
     DEFAULT_REQUEST_TIMEOUT_SECONDS, SUPERVISION_POLL_SECONDS, TERMINATION_WAIT_SECONDS,
     hex_identity, positive_number)
 
@@ -670,7 +671,7 @@ def _network_request(job, owner, now_func):
             or any(not hex_identity(v, 64) for v in row['simulation_identities'])):
         raise ValueError('owned request identity invalid')
     started, deadline = positive_number(row.get('started')), positive_number(row.get('deadline'))
-    if (not owner['supervision_started'] <= started <= now or deadline <= started or deadline > owner['runtime_deadline']
+    if (not owner['supervision_started'] <= started <= now or deadline <= started or deadline > owner_runtime_deadline(owner)
             or deadline > started + owner['request_timeout_seconds']):
         raise ValueError('owned request deadline invalid')
     return row
@@ -722,12 +723,12 @@ def supervise_group_lane(paths, group, run_dir, *, config, spawn_runner=subproce
     group_elapsed = float(row['elapsed_seconds'])
     if row.get('active_since'):
         group_elapsed += max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(row['active_since'])).total_seconds())
-    remaining = min(control['max_runtime_seconds'] - elapsed, row['authority']['max_runtime_seconds'] - group_elapsed)
+    remaining = min(runtime_limit(control['max_runtime_seconds']) - elapsed, runtime_limit(row['authority']['max_runtime_seconds']) - group_elapsed)
     # A linked root spends the predecessor's wall-clock remainder, even
     # when the console observer is unavailable. Preparation time also counts.
     from wqb.root_rotation_runtime import continuation_record, _stamp
     rotation=continuation_record(run.parent,allow_expired=True)
-    if rotation is not None:
+    if rotation is not None and rotation['deadline'] is not None:
         remaining=min(remaining,(_stamp(rotation['deadline'])-datetime.now(timezone.utc)).total_seconds())
     if row['desired_state'] != 'running' or control['desired_state'] != 'running':
         return dict(run_dir=str(run), runtime_status='paused', runtime_reason='user_paused')
@@ -736,7 +737,7 @@ def supervise_group_lane(paths, group, run_dir, *, config, spawn_runner=subproce
     clean = sanitize_worker_config(config)
     owner = dict(run_dir=str(run), job_id=job.name, supervisor_pid=os.getpid(), owner_nonce=uuid4().hex,
         supervision_started=started,
-        runtime_deadline=started + remaining,
+        runtime_deadline=None if remaining == float('inf') else started + remaining,
         request_timeout_seconds=positive_number(clean.get('request_timeout_seconds', DEFAULT_REQUEST_TIMEOUT_SECONDS)))
     argv = [sys.executable, '-m', 'wqb.research_group_driver', 'execute', '--run-dir', str(run),
         '--group-dir', str(group), '--job-id', job.name]
@@ -775,7 +776,7 @@ def supervise_group_lane(paths, group, run_dir, *, config, spawn_runner=subproce
             exit_code = tree.poll()
             if exit_code is not None:
                 break
-            if now_func() >= owner['runtime_deadline']:
+            if now_func() >= owner_runtime_deadline(owner):
                 reason = 'runtime_budget_exhausted'
                 break
             if request.get('state') == 'entered' and now_func() >= request['deadline']:

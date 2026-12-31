@@ -128,7 +128,7 @@ def execute_ablation(run,directory,claim,owner,package,config,history):
     from wqb.generator import simulation_payload
     from wqb.scout_rounds import verify_round_owner,_accepted_location,_history
     from wqb.scout_execution import fetch_measured_arm
-    from wqb.runtime_control import CONTROL_ENV,DEADLINE_ENV,check_submission_allowed
+    from wqb.runtime_control import CONTROL_ENV,DEADLINE_ENV,check_submission_allowed,runtime_limit
     from wqb.research_group import _read,_write,_digest
     from wqb.semantic_compilation import _safe
     import json,os,time
@@ -142,7 +142,7 @@ def execute_ablation(run,directory,claim,owner,package,config,history):
     prior=os.environ.get(DEADLINE_ENV)
     if os.environ.get(CONTROL_ENV)!=str(run) or not prior:return 'unresolved'
     elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(claim['claimed_at'])).total_seconds()
-    remaining=claim['limits']['planning_seconds']+claim['limits']['execution_seconds']-elapsed
+    remaining=claim['limits']['planning_seconds']+runtime_limit(claim['limits']['execution_seconds'])-elapsed
     deadline=min(float(prior),time.monotonic()+remaining)
     if deadline<=time.monotonic():return 'unresolved'
     seal=dict(package_sha256=_digest(package),plan_sha256=_digest(plan))

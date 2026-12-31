@@ -299,13 +299,15 @@ def watch_job(
     return completed
 
 
-def timeout_for_job(job: ConsoleJob, requested_timeout: int) -> int:
+def timeout_for_job(job: ConsoleJob, requested_timeout: int) -> int | None:
     """Input: job and requested seconds. Output: int. Keep managed runs alive through their runtime budget."""
     if job.action == "workflow-auto-continue" and requested_timeout == DEFAULT_TIMEOUT_SECONDS:
         if job.metadata.get('run_dir'):
             import math
             from wqb.runtime_control import read_runtime_control
             control = read_runtime_control(job.metadata['run_dir'])
+            if control.get('max_runtime_seconds') == 0:
+                return None
             remaining = float(control.get('max_runtime_seconds', DEFAULT_MAX_RUNTIME_SECONDS)) - float(control.get('elapsed_seconds', 0))
             return max(1, math.ceil(remaining)) + WORKFLOW_TIMEOUT_GRACE_SECONDS
         return DEFAULT_MAX_RUNTIME_SECONDS + WORKFLOW_TIMEOUT_GRACE_SECONDS

@@ -129,11 +129,14 @@ def make_rotation_receipt(root, task_id, *, now=None):
                 (0 if config.get('deterministic_probe') is True and cost['reason'] is None else None))!=cost['used_tokens']):
         return None
     created=_stamp(row['created_at'])
-    deadline=created+timedelta(seconds=config['max_runtime_seconds'])
+    deadline=created+timedelta(seconds=config['max_runtime_seconds']) if config['max_runtime_seconds'] else None
     if row['selection'].get('continuation'):
         parent=continuation_record(run_root,allow_expired=True)
-        deadline=min(deadline,_stamp(parent['deadline']))
-    elapsed=ceil(config['max_runtime_seconds']-(deadline-clock).total_seconds())
+        if deadline is not None:
+            deadline=min(deadline,_stamp(parent['deadline']))
+        elif parent['deadline'] is not None:
+            raise ValueError('Unlimited continuation cannot replace a finite parent deadline')
+    elapsed=ceil(config['max_runtime_seconds']-(deadline-clock).total_seconds()) if deadline is not None else max(0,ceil((clock-created).total_seconds()))
     initial=_initial_cost(run_root,len(lanes))
     narrowed=remaining_root_config(config,budget,cost,elapsed_seconds=elapsed,initial_tokens=initial)
     if narrowed is None:
@@ -145,7 +148,7 @@ def make_rotation_receipt(root, task_id, *, now=None):
     body=dict(parent_task_id=task_id,command_id='root-rotation:'+task_id,selection=selection,
               previous_request_sha256=_digest(request),root_evidence=evidence,
               config=narrowed,original_option=deepcopy(request['preplanned_option']),
-              deadline=deadline.isoformat(),issued_at=clock.isoformat(),
+              deadline=deadline.isoformat() if deadline else None,issued_at=clock.isoformat(),
               measured_budget=dict(task_limit=budget['task_limit'],task_used=budget['task_used'],
                   daily_remaining=budget['remaining'],raw_tokens=cost['used_tokens'],initial_tokens=initial,
                   elapsed_seconds=elapsed))
@@ -185,9 +188,11 @@ def continuation_record(run_root, *, allow_expired=False):
         dict(task_limit=measured['task_limit'],task_used=measured['task_used'],remaining=measured['daily_remaining']),
         dict(limit=config['planning_token_budget'],used_tokens=measured['raw_tokens'],reason=None),
         elapsed_seconds=measured['elapsed_seconds'],initial_tokens=measured['initial_tokens'])
-    if expected is None or expected!=receipt['config'] or _stamp(receipt['deadline'])>_stamp(parent['created_at'])+timedelta(seconds=config['max_runtime_seconds']):
+    if (expected is None or expected!=receipt['config']
+            or (receipt['deadline'] is None) != (config['max_runtime_seconds']==0)
+            or (receipt['deadline'] is not None and _stamp(receipt['deadline'])>_stamp(parent['created_at'])+timedelta(seconds=config['max_runtime_seconds']))):
         raise ValueError('Root continuation budget changed')
-    if not allow_expired and datetime.now(timezone.utc)>=_stamp(receipt['deadline']):
+    if not allow_expired and receipt['deadline'] is not None and datetime.now(timezone.utc)>=_stamp(receipt['deadline']):
         raise ValueError('Root continuation runtime budget exhausted')
     return receipt
 

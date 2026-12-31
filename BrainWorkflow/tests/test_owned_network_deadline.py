@@ -99,6 +99,19 @@ class OwnedRequestTests(unittest.TestCase):
             self.assertNotIn(secret, evidence)
         self.assertEqual(len(list((self.job / 'network_requests').glob('*.json'))), 2)
 
+    def test_unlimited_owner_preserves_finite_http_timeout(self):
+        from wqb.runtime_control import request_runtime_state
+        request_runtime_state(self.run, 'running', enable_live_api=True, max_runtime_seconds=0)
+        _write(self.job / 'network_owner.json', {**self.owner,'runtime_deadline':None})
+        def request(*args, **kwargs):
+            row=json.loads((self.job/'network_current.json').read_text())
+            self.assertGreater(row['deadline'], row['started'])
+            self.assertLessEqual(row['deadline']-row['started'],2)
+            return SimpleNamespace(status_code=200,headers={})
+        session=SimpleNamespace(headers={},request=request)
+        with patch.dict(os.environ,{**self.environment,DEADLINE_ENV:'inf'},clear=True):
+            self.assertEqual(WQBClient(session=session)._dispatch('GET','https://private-host/',timeout=5).status_code,200)
+
     def test_bad_nonce_pid_and_runtime_deadline_fail_before_dispatch(self):
         for field, value in [('owner_nonce', 'd' * 32), ('execution_pid', os.getpid() + 1),
                              ('runtime_deadline', float('nan'))]:

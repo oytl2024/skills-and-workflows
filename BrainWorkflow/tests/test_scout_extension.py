@@ -154,6 +154,7 @@ class ScoutExtensionTests(unittest.TestCase):
         (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config))
         loaded = load_start_config(host.paths)
         self.assertTrue(loaded.get('pause_after_seal'), loaded)
+        self.assertEqual(loaded['max_runtime_seconds'], 0)
         self.assertNotIn('scout_review_version', loaded)
         self.assertNotIn('scout_launch_version', loaded)
         # The user's ordinary live_api permission is the launch intent;

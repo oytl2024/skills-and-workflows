@@ -1,5 +1,6 @@
 """Thin N-lane coordination; child runs retain stage truth and shared accounting."""
 
+from wqb.runtime_control import runtime_limit
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -90,8 +91,8 @@ def create_group(runs_root: Path, plans: list[dict], authority: dict, *, task_si
     if (not isinstance(authority, dict) or set(authority) != {
             'enable_live_api', 'max_runtime_seconds', 'max_recoveries'}
             or type(authority['enable_live_api']) is not bool
-            or any(type(authority[k]) is not int or authority[k] <= 0
-                   for k in ('max_runtime_seconds', 'max_recoveries'))):
+            or type(authority['max_runtime_seconds']) is not int or authority['max_runtime_seconds'] < 0
+            or type(authority['max_recoveries']) is not int or authority['max_recoveries'] <= 0):
         raise ValueError('explicit bounded group authority required')
     if scout_fork_limit is not None and (type(scout_fork_limit) is not int or not 1 <= scout_fork_limit <= 16
             or task_simulation_cap is None or task_simulation_cap < 2 * len(plans)):
@@ -250,7 +251,7 @@ def resume_group(group: Path, expected_revision: str, *, request_revision: str |
         if (not isinstance(revision, str) or not REVISION.fullmatch(revision)
                 or revision == row['request_revision']):
             raise ValueError('invalid new group request revision')
-        if row['elapsed_seconds'] >= row['authority']['max_runtime_seconds']:
+        if row['elapsed_seconds'] >= runtime_limit(row['authority']['max_runtime_seconds']):
             raise ValueError('group runtime authority exhausted')
         if any(not has_runtime_authority(group.parent.parent / lane['run_id']) for lane in row['lanes']):
             raise ValueError('each lane requires existing validated runtime authority')
@@ -335,7 +336,7 @@ def require_group_running(run: Path) -> None:
     elapsed = row['elapsed_seconds']
     if row.get('active_since'):
         elapsed += max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(row['active_since'])).total_seconds())
-    if elapsed >= row['authority']['max_runtime_seconds']:
+    if elapsed >= runtime_limit(row['authority']['max_runtime_seconds']):
         raise RuntimeBudgetExhausted('group runtime budget exhausted')
 
 

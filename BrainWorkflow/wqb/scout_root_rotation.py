@@ -80,8 +80,8 @@ def remaining_root_config(config, budget, cost, *, elapsed_seconds, initial_toke
                 or (initial_tokens<1 and config.get('deterministic_probe') is not True)
                 or budget['task_limit']!=cap or cost['limit']!=limit):
             return None
-        sims=min(cap-used,daily);remaining_tokens=limit-tokens;seconds=runtime-elapsed_seconds
-        if sims<3 or remaining_tokens<max(1,initial_tokens) or seconds<240:
+        sims=min(cap-used,daily);remaining_tokens=limit-tokens;seconds=runtime-elapsed_seconds if runtime else 0
+        if sims<3 or remaining_tokens<max(1,initial_tokens) or (runtime and seconds<240):
             return None
         result=deepcopy(config)
         # Every new economic root begins with fresh descriptive probes under

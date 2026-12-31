@@ -1,4 +1,5 @@
 """Console adapter for independent tasks; reuse existing preparation and group drivers."""
+from wqb.runtime_control import runtime_limit
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -356,7 +357,7 @@ def refresh_task(paths, task_id: str) -> dict:
         if _safe(_directory(root,parent)/CANCELLED).exists():
             return finish_task(paths,task_id,'stopped','User stopped the root rotation campaign')
         receipt=continuation_record(Path(row['runs_root']),allow_expired=True)
-        if datetime.now(timezone.utc)>=_stamp(receipt['deadline']):
+        if receipt['deadline'] is not None and datetime.now(timezone.utc)>=_stamp(receipt['deadline']):
             return finish_task(paths,task_id,'stalled','Original root rotation runtime deadline exhausted')
     if row['status'] in TERMINAL:
         if not row.get('report_path'):
@@ -446,7 +447,7 @@ def refresh_task(paths, task_id: str) -> dict:
         elapsed = group['elapsed_seconds']
         if group.get('active_since'):
             elapsed += max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(group['active_since'])).total_seconds())
-        if elapsed >= group['authority']['max_runtime_seconds']:
+        if elapsed >= runtime_limit(group['authority']['max_runtime_seconds']):
             terminal = ('stalled', 'Original group runtime deadline exhausted')
         elif group['desired_state'] == 'paused':
             terminal = ('failed', 'Group paused before a terminal research result')

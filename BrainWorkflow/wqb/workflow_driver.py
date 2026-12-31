@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from wqb.runtime_control import runtime_limit
+
 from datetime import datetime, timezone
 import json
 import os
@@ -235,7 +237,7 @@ def run_workflow_driver(
     stored = read_runtime_control(run)
     elapsed_before = float(stored.get("elapsed_seconds", 0))
     prior_deadline = os.environ.get(DEADLINE_ENV)
-    os.environ[DEADLINE_ENV] = str(time.monotonic() + max(0, float(stored.get('max_runtime_seconds', 21600)) - elapsed_before))
+    os.environ[DEADLINE_ENV] = str(time.monotonic() + max(0, runtime_limit(stored.get('max_runtime_seconds', 21600)) - elapsed_before))
     try:
         for _ in range(int(config.get("runtime_max_steps", DEFAULT_MAX_STEPS))):
             try:
@@ -252,7 +254,7 @@ def run_workflow_driver(
                 runtime_status, reason = "paused", "user_paused"
                 break
             elapsed = elapsed_before + _seconds_until(now_func(), start)
-            if elapsed >= float(control.get("max_runtime_seconds", 21600)):
+            if elapsed >= runtime_limit(control.get("max_runtime_seconds", 21600)):
                 runtime_status, reason = "blocked", "runtime_budget_exhausted"
                 break
             update_runtime_status(run, status="running", next_wake_at="", elapsed_seconds=elapsed)
@@ -348,7 +350,7 @@ def run_workflow_driver(
                         raise ValueError('daily budget authority became invalid during wait')
                     if (current.get('desired_state') != 'running'
                             or read_current_recovery_case(run).get('status') in MAINTENANCE_BLOCKING_STATUSES
-                            or elapsed_before + _seconds_until(now_func(), start) >= float(current['max_runtime_seconds'])):
+                            or elapsed_before + _seconds_until(now_func(), start) >= runtime_limit(current['max_runtime_seconds'])):
                         break
                     if _daily_reconciliation_due(run, str(result.get('current_stage', '')), now_func()):
                         break
@@ -373,7 +375,7 @@ def run_workflow_driver(
                         break
                     if read_runtime_control(run).get("desired_state") != "running":
                         break
-                    if elapsed_before + _seconds_until(now_func(), start) >= float(control.get("max_runtime_seconds", 21600)):
+                    if elapsed_before + _seconds_until(now_func(), start) >= runtime_limit(control.get("max_runtime_seconds", 21600)):
                         break
                     sleep_func(min(WAIT_SLICE_SECONDS, _seconds_until(wake, now_func())))
                 try:
@@ -382,7 +384,7 @@ def run_workflow_driver(
                     continue
                 if read_runtime_control(run).get("desired_state") != "running":
                     continue
-                if elapsed_before + _seconds_until(now_func(), start) >= float(control.get("max_runtime_seconds", 21600)):
+                if elapsed_before + _seconds_until(now_func(), start) >= runtime_limit(control.get("max_runtime_seconds", 21600)):
                     runtime_status, reason = "blocked", "runtime_budget_exhausted"
                     break
                 if recoverable_rate_limit:

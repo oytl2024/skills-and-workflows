@@ -26,6 +26,11 @@ HEARTBEAT_INTERVAL_SECONDS = 5.0
 RUNTIME_RENEWAL_SECONDS = (21600, 43200)
 
 
+def runtime_limit(seconds):
+    """Zero means no overall research deadline; infinity is in-memory only."""
+    return float("inf") if type(seconds) is int and seconds == 0 else float(seconds)
+
+
 class RuntimePaused(RuntimeError):
     """A cooperative stop before a new request; submitted identities remain recoverable."""
 
@@ -137,7 +142,7 @@ def renew_runtime_budget(run_dir: str | Path, additional_seconds: int, expected_
         status = _read(run / 'runtime_status.json')
         elapsed = float(status.get('elapsed_seconds', 0))
         old_limit = previous['max_runtime_seconds']
-        if (status.get('status') != 'blocked' or status.get('reason') != 'runtime_budget_exhausted'
+        if (old_limit == 0 or status.get('status') != 'blocked' or status.get('reason') != 'runtime_budget_exhausted'
                 or not old_limit <= elapsed < old_limit + additional_seconds):
             raise ValueError('runtime is not eligible for this extension')
         revision = uuid4().hex
@@ -180,7 +185,8 @@ def runtime_authority_is_complete(control: dict[str, Any]) -> bool:
             and isinstance(control.get('enable_live_api'), bool)
             and isinstance(control.get('request_revision'), str) and bool(control['request_revision'])
             and all(type(control.get(key)) is int and control[key] > 0 for key in
-                    ('max_simulations', 'max_runtime_seconds', 'max_recoveries')))
+                    ('max_simulations', 'max_recoveries'))
+            and type(control.get('max_runtime_seconds')) is int and control['max_runtime_seconds'] >= 0)
 
 
 def has_runtime_authority(run_dir: str | Path) -> bool:
@@ -201,7 +207,7 @@ def has_runtime_authority(run_dir: str | Path) -> bool:
             return (bool(scope) and scope['scope_id'] == intent['original_batch_scope_id']
                     and intent['max_simulations'] <= len(scope['allowed_expressions']) * (scope['max_recoveries'] + 1)
                     and intent['max_recoveries'] <= scope['max_recoveries']
-                    and intent['max_runtime_seconds'] <= scope['max_runtime_seconds'])
+                    and 0 < intent['max_runtime_seconds'] <= scope['max_runtime_seconds'])
         except RuntimePaused:
             return False
     return True
@@ -263,6 +269,8 @@ def request_runtime_state(
                 if key == "enable_live_api":
                     if not isinstance(value, bool):
                         raise ValueError("enable_live_api must be bool")
+                elif key == "max_runtime_seconds" and type(value) is int and value == 0:
+                    pass
                 elif isinstance(value, bool) or int(value) <= 0:
                     raise ValueError(f"{key} must be positive")
                 row[key] = value if key == "enable_live_api" else int(value)

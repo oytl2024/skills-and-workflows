@@ -46,7 +46,7 @@ class ResearchGroupDriverTests(unittest.TestCase):
             knowledge_root=self.fixture.vault, run_root=self.fixture.root / 'runs')
         self.spawned = []
 
-    def prepared(self, count=1, live=True):
+    def prepared(self, count=1, live=True, runtime_seconds=3600):
         """Input: count int/live bool. Output: group dict; compile actual certified fixtures."""
         resources = []
         for index in range(count):
@@ -55,7 +55,7 @@ class ResearchGroupDriverTests(unittest.TestCase):
             resources.append(resource)
         group = create_group(self.paths.run_root,
             [dict(run_id='lane-' + str(i), plan_digest=_digest(row)) for i, row in enumerate(resources)],
-            dict(enable_live_api=live, max_runtime_seconds=3600, max_recoveries=3))
+            dict(enable_live_api=live, max_runtime_seconds=runtime_seconds, max_recoveries=3))
         rules = default_benchmark_rules()
         compiled = []
         for lane, resource in zip(group['lanes'], resources):
@@ -586,10 +586,10 @@ class ResearchGroupDriverTests(unittest.TestCase):
         self.assertEqual(json.loads((job / 'result.json').read_text())['runtime_status'], 'paused')
         self.assertEqual(json.loads((job / 'job.json').read_text())['status'], 'exited')
 
-    def supervise(self, mode='timeout', confirmed=True):
+    def supervise(self, mode='timeout', confirmed=True, unlimited=False):
         """Input: fake completion mode str/confirmation bool. Output: supervisor result and fake tree; no real transport."""
         from wqb import research_group_driver as driver
-        group = self.prepared()
+        group = self.prepared(runtime_seconds=0 if unlimited else 3600)
         started = driver.start_group_workers(self.paths, group, expected_revision=group['request_revision'],
             config={'request_timeout_seconds': 2}, spawn_runner=self.spawn)
         run = self.paths.run_root / 'lane-0'
@@ -597,7 +597,9 @@ class ResearchGroupDriverTests(unittest.TestCase):
         _write(run / 'runtime/group_worker.json', worker)
         job = Path(worker['evidence_dir'])
         self.addCleanup(driver._UNCONFIRMED_OWNERS.pop, str(job), None)
-        if mode == 'runtime-expiry':
+        if unlimited:
+            update_runtime_status(run, elapsed_seconds=25000)
+        elif mode == 'runtime-expiry':
             update_runtime_status(run, elapsed_seconds=3598)
         clock = [100.0]
         child = SimpleNamespace(pid=800123, returncode=None)
@@ -688,6 +690,17 @@ class ResearchGroupDriverTests(unittest.TestCase):
             result = driver.supervise_group_lane(self.paths, group, run, config={'request_timeout_seconds': 2},
                 spawn_runner=lambda *a, **k: child, now_func=lambda: clock[0], sleep_func=sleep)
         return result, tree, run, job
+
+    def test_unlimited_supervisor_keeps_request_timeout_and_stop(self):
+        result,tree,run,job=self.supervise(unlimited=True)
+        self.assertIsNone(json.loads((job/'network_owner.json').read_text())['runtime_deadline'])
+        self.assertEqual(result['runtime_reason'],'network_total_deadline_exceeded')
+        self.assertEqual(result['request_outcome'],'unknown')
+        self.assertEqual(read_daily_budget(run)['lifetime_attempts'],1)
+        self.setUp()
+        result,tree,run,job=self.supervise('stop',unlimited=True)
+        self.assertEqual(result['runtime_reason'],'user_paused')
+        self.assertTrue(result['termination_confirmed'])
 
     def test_request_published_during_read_reaches_its_total_deadline(self):
         result, tree, run, job = self.supervise('read-race')

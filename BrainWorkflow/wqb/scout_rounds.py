@@ -19,7 +19,7 @@ from wqb.experiment_tree import route_pair, validate_tree
 from wqb.research_group import _digest, _read, _write, group_for_run, check_account_cooldown
 from wqb.research_tasks import task_for_root
 from wqb.research_tree import _boundary, _load, _comparison, _measurements, _verify_plan
-from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV, check_submission_allowed
+from wqb.runtime_control import CONTROL_ENV, DEADLINE_ENV, check_submission_allowed, runtime_limit
 from wqb.semantic_compilation import _safe
 from wqb.stage_outcomes import validate_checked_rows
 
@@ -549,7 +549,10 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False, accepte
             or claim['scope'] != config.get('selected_scope')):
         raise ValueError('incremental Scout comparison context changed')
     elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(claim['claimed_at'])).total_seconds()
-    bound=claim['limits']['planning_seconds'] + (claim['limits']['execution_seconds'] if sealed else 0)
+    execution=claim['limits']['execution_seconds']
+    if type(execution) is not int or execution<0 or (execution==0 and group['authority']['max_runtime_seconds']!=0):
+        raise ValueError('invalid Scout execution deadline authority')
+    bound=claim['limits']['planning_seconds'] + (runtime_limit(execution) if sealed else 0)
     if not 0<=elapsed<bound:
         raise TimeoutError('incremental Scout round deadline')
     from wqb.llm_executor import scout_reasoning_effort
@@ -687,7 +690,7 @@ def _resume_candidate(run,directory,config,node,workdir):
     require_feedback_progress(run,claim['round'],node,history)
     _verify_usage(directory,package)
     elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(claim['claimed_at'])).total_seconds()
-    remaining=claim['limits']['planning_seconds']+claim['limits']['execution_seconds']-elapsed
+    remaining=claim['limits']['planning_seconds']+runtime_limit(claim['limits']['execution_seconds'])-elapsed
     deadline=min(float(prior),time.monotonic()+remaining)
     if deadline<=time.monotonic():
         return 'unresolved'
@@ -728,7 +731,7 @@ def _execute_candidate(run,directory,claim,owner,package,config,history,node,wor
     if os.environ.get(CONTROL_ENV)!=str(run) or not prior:
         return 'unresolved'
     elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(claim['claimed_at'])).total_seconds()
-    remaining=claim['limits']['planning_seconds']+claim['limits']['execution_seconds']-elapsed
+    remaining=claim['limits']['planning_seconds']+runtime_limit(claim['limits']['execution_seconds'])-elapsed
     deadline=min(float(prior),time.monotonic()+remaining)
     if deadline<=time.monotonic():return 'unresolved'
     def fence(lane,actual):
@@ -1071,7 +1074,11 @@ def advance_incremental(run):
     _safe(run.parent, 'scout_model_budget.guard')
     with json_lock_transition_guard(guard, 120, .1, 'Scout model budget busy'):
         group,task,start,config=_authority(run)
-        remaining = int(float(prior)-time.monotonic())
+        remaining = float(prior)-time.monotonic()
+        unlimited=remaining==float('inf')
+        if unlimited and group['authority']['max_runtime_seconds']!=0:
+            raise ValueError('unlimited Scout requires original unlimited Start authority')
+        if not unlimited:remaining=int(remaining)
         if remaining<240:
             return dict(status='unresolved',round=index,reason='runtime deadline after waiting for model budget')
         # Bind the available child runtime at claim time, after the shared
@@ -1079,7 +1086,7 @@ def advance_incremental(run):
         # existing two-minute planning allowance, and let WQ use normal polls.
         if config.get('deterministic_probe') is True:
             limits['planning_seconds']=min(600,remaining-120)
-        limits['execution_seconds'] = remaining - limits['planning_seconds']
+        limits['execution_seconds'] = 0 if unlimited else remaining - limits['planning_seconds']
         if config.get('deterministic_probe') is True:
             limits['ablation_simulations']=int(_allowance(run)>=2)
         limits['simulations']=bounded_width(_allowance(run)-limits.get('ablation_simulations',0),limit-index+1,maximum=config.get('scout_implementation_width',1))

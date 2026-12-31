@@ -29,6 +29,7 @@ children or retained-parent rollbacks only, never every measured/signal child.
 source_run_root, when present in Start, is the existing source batch history root;
 otherwise peer runs are scanned. Parent production wiring is intentionally external.
 """
+from wqb.runtime_control import runtime_limit
 from copy import deepcopy
 import hashlib
 import json
@@ -190,7 +191,7 @@ def _boundary(run: Path) -> None:
         raise RuntimePaused('user_paused_or_authority_missing')
     elapsed = control.get('elapsed_seconds')
     if (type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0 or
-            elapsed >= control['max_runtime_seconds']):
+            elapsed >= runtime_limit(control['max_runtime_seconds'])):
         raise RuntimePaused('runtime_budget_exhausted_or_unknown')
     # Existing accounting also checks the process's monotonic deadline at POST.
 

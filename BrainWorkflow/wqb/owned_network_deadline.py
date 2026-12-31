@@ -214,7 +214,7 @@ def owned_submission_gate(run: Path):
         while not grant.exists():
             from wqb.runtime_control import check_submission_allowed
             check_submission_allowed()
-            if time.monotonic() >= owner['runtime_deadline']:
+            if time.monotonic() >= owner_runtime_deadline(owner):
                 raise ValueError('owned POST admission runtime expired')
             time.sleep(SUPERVISION_POLL_SECONDS)
         if _read(grant) != row:
@@ -240,6 +240,13 @@ def positive_number(value) -> float:
     return float(value)
 
 
+def owner_runtime_deadline(owner):
+    """A null total deadline must be explicit; HTTP request bounds stay finite."""
+    if owner['runtime_deadline'] is None:
+        return float('inf')
+    return positive_number(owner['runtime_deadline'])
+
+
 def hex_identity(value, size=32) -> bool:
     """Input: unknown value/size int. Output: bool; accept only opaque lowercase hex identities."""
     return isinstance(value, str) and len(value) == size and all(c in '0123456789abcdef' for c in value)
@@ -262,7 +269,13 @@ def authenticated_context() -> tuple[Path, dict] | None:
             or worker.get('status') != 'running' or worker.get('pid') != os.getppid()
             or owner.get('supervisor_pid') != os.getppid() or owner.get('execution_pid') != os.getpid()):
         raise ValueError('owned network identity mismatch')
-    positive_number(owner.get('runtime_deadline'))
+    if 'runtime_deadline' not in owner:
+        raise ValueError('missing owned runtime deadline')
+    if owner['runtime_deadline'] is None:
+        from wqb.runtime_control import has_runtime_authority, read_runtime_control
+        if not has_runtime_authority(run) or read_runtime_control(run).get('max_runtime_seconds') != 0:
+            raise ValueError('unlimited owned runtime requires sealed authority')
+    owner_runtime_deadline(owner)
     positive_number(owner.get('request_timeout_seconds'))
     return job, owner
 
@@ -297,9 +310,11 @@ def owned_request(method: str, url: str, timeout_seconds, identities=None, *, st
         authenticated_context()
         started = time.monotonic()
         bound = min(positive_number(timeout_seconds), owner['request_timeout_seconds'])
-        deadline = min(started + bound, owner['runtime_deadline'])
+        deadline = min(started + bound, owner_runtime_deadline(owner))
         if os.environ.get(DEADLINE_ENV):
-            deadline = min(deadline, positive_number(float(os.environ[DEADLINE_ENV])))
+            stage_deadline=float(os.environ[DEADLINE_ENV])
+            if stage_deadline != float('inf') or owner['runtime_deadline'] is not None:
+                deadline = min(deadline, positive_number(stage_deadline))
         if deadline <= started:
             raise ValueError('owned network runtime expired before dispatch')
         verb = method.upper()

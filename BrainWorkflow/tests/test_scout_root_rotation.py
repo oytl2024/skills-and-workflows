@@ -115,6 +115,9 @@ class ContinuationBudgetTests(unittest.TestCase):
         self.assertEqual(result['research_policy']['parallel_workflows'],1)
         self.assertTrue(result['pause_after_seal'])
         self.assertEqual(config['task_simulation_cap'],16)
+        unlimited=remaining_root_config(dict(config,max_runtime_seconds=0),budget,cost,
+                                       elapsed_seconds=25000,initial_tokens=70000)
+        self.assertEqual((unlimited['task_simulation_cap'],unlimited['planning_token_budget'],unlimited['max_runtime_seconds']),(10,244661,0))
         for bad_b,bad_c,elapsed,estimate in ((dict(budget,task_used=15),cost,600,70000),
               (dict(budget,remaining=1),cost,600,70000),(budget,dict(cost,reason='token_usage_unknown'),600,70000),
               (budget,dict(cost,used_tokens=380000),600,70000),(budget,cost,3500,70000),
@@ -188,6 +191,39 @@ class RotationRuntimeTests(unittest.TestCase):
                 _write(child_path,child)
                 _write(path,receipt);(_directory(root,pid)/CANCELLED).write_text('{}')
                 with self.assertRaisesRegex(ValueError,'authority changed'):continuation_record(Path(child['runs_root']))
+
+    def test_child_with_unlimited_start_inherits_no_deadline_after_six_hours(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from wqb.research_tasks import create_task, update_task, _directory
+        from wqb.root_rotation_runtime import continuation_record, ROTATION
+        from wqb.research_group import _digest,_write
+        from wqb.scout_root_rotation import remaining_root_config
+        with TemporaryDirectory() as td:
+            root=Path(td)/'runs'
+            choice=dict(selected_option_id='option',scope=dict(region='USA',delay=1,universe='TOP3000'))
+            parent=create_task(root,'parent',choice);pid=parent['task_id']
+            update_task(root,pid,status='completed_no_candidate')
+            cfg=dict(scout_root_rotation=True,scout_launch=True,task_simulation_cap=10,planning_token_budget=400000,
+                     max_runtime_seconds=0,research_policy={},plan_depth=5,pause_after_seal=True)
+            source={'status':'completed','passed':True,'preplanned_config':cfg,
+                    'preplanned_option':dict(option_id='option'),'group_dispatch':dict(status='acknowledged')}
+            narrowed=remaining_root_config(cfg,dict(task_limit=10,task_used=4,remaining=100),
+                dict(limit=400000,used_tokens=100000,reason=None),elapsed_seconds=25000,initial_tokens=60000)
+            body=dict(parent_task_id=pid,command_id='root-rotation:'+pid,selection=choice,
+                config=narrowed,original_option=source['preplanned_option'],previous_request_sha256=_digest(source),
+                measured_budget=dict(task_limit=10,task_used=4,daily_remaining=100,raw_tokens=100000,
+                    initial_tokens=60000,elapsed_seconds=25000),deadline=None)
+            receipt=dict(body,receipt_sha256=_digest(body))
+            _write(_directory(root,pid)/ROTATION,receipt)
+            child=create_task(root,body['command_id'],dict(choice,continuation=dict(parent_task_id=pid,
+                receipt_sha256=receipt['receipt_sha256'])))
+            with patch('wqb.console_start.read_start_request',return_value=source):
+                verified=continuation_record(Path(child['runs_root']))
+                self.assertIsNone(verified['deadline'])
+                self.assertEqual(verified['config']['max_runtime_seconds'],0)
+                self.assertEqual(verified['config']['task_simulation_cap'],6)
 
     def test_ordinary_observer_only_auto_resumes_authenticated_linked_preparation(self):
         from pathlib import Path

@@ -147,6 +147,8 @@ def load_start_config(paths) -> dict:
             raise ValueError('scout_reasoning_effort requires incremental live Scout')
         scout_reasoning_effort(clean)
     if modern:
+        # Normal research Start has no total wall-clock cap. Old sealed runs retain their authority.
+        clean['max_runtime_seconds'] = 0
         if type(clean.get('independent_tasks_version')) is not int or clean['independent_tasks_version'] != 1:
             raise ValueError('incremental Scout requires independent tasks')
         if 'task_simulation_cap' not in clean:

@@ -1,5 +1,6 @@
 """Human-approved repair verification; never starts research or changes run intent."""
 
+from wqb.runtime_control import runtime_limit
 import argparse
 import hashlib
 import json
@@ -93,7 +94,7 @@ def _finish_verified_release(run_dir: Path, case: dict) -> None:
     boundary_reason = control.get('reason') if control.get('reason') in RESOURCE_ACTIONS else state.get('pause_reason', '')
     if boundary_reason not in RESOURCE_ACTIONS or released and boundary_reason == 'research_simulation_budget_exhausted':
         boundary_reason = ''
-    if float(control.get('elapsed_seconds', 0)) >= float(control.get('max_runtime_seconds', 21600)):
+    if float(control.get('elapsed_seconds', 0)) >= runtime_limit(control.get('max_runtime_seconds', 21600)):
         boundary_reason = 'runtime_budget_exhausted'
     update_runtime_status(run_dir, recovery_case=case,
         status='blocked' if boundary_reason else ('paused' if control.get('desired_state') == 'paused' else 'ready'),
