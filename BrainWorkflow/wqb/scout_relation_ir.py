@@ -59,6 +59,46 @@ def relation_reference():
     return '; '.join(f"{k}({','.join(labels[x] for x in args)})->{labels[out]}" for k,(args,out) in RELATION_SIGNATURES.items())
 
 
+def audit_relation_context(graph):
+    """Bounded compiler facts for the independent hypothesis reviewer.
+
+    Explain only used semantic primitives. These are proposed implementation
+    semantics, not evidence about data availability or financial predictability.
+    Open operators are not assigned undocumented meaning.
+    """
+    nodes=graph.get('nodes',[])
+    used={n.get('op') for n in nodes if isinstance(n,dict)
+          and n.get('kind') in ('relation','predicate') and isinstance(n.get('op'),str)}
+    predicates={name:dict(measurement=measurement,comparison=comparison,cutoffs=list(cutoffs))
+                for name,(measurement,comparison,cutoffs) in RELATIVE_PREDICATES.items() if name in used}
+    descriptions={
+        'state_amplify':'if condition: score*(1+scale); otherwise: score',
+        'state_attenuate':'if condition: score/(1+scale); otherwise: score',
+        'amplify':'score*(1+scale*nonnegative strength); qualitative scales calibrate raw strength',
+        'attenuate':'score/(1+scale*nonnegative strength); qualitative scales calibrate raw strength',
+        'increase':'score+scale*nonnegative strength; units must be compatible',
+        'decrease':'score-scale*nonnegative strength; units must be compatible',
+        'when':'if condition: first score; otherwise: second score',
+        'hold_until':'trade_when(entry condition, score, exit condition); stateful holding',
+        'is_positive':'score>0',
+        'is_negative':'score<0',
+        'reverse_score':'-score',
+        'difference':'first score - second score',
+        'above':'first score > second score',
+        'below':'first score < second score',
+        'all':'both conditions true',
+        'any':'either condition true',
+    }
+    parameters={}
+    for node in nodes:
+        if not isinstance(node,dict) or node.get('kind')!='parameter':continue
+        category,choice=node.get('category'),node.get('choice')
+        if isinstance(category,str) and isinstance(choice,str) and choice in PARAMETER_CHOICES.get(category,{}):
+            parameters.setdefault(category,{})[choice]=list(PARAMETER_CHOICES[category][choice])
+    return dict(predicates=predicates,parameters=parameters,
+                relations={name:formula for name,formula in descriptions.items() if name in used})
+
+
 class _SkipCandidate(ValueError):
     """An implementation choice collapses the intended relation."""
 

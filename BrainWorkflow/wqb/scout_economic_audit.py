@@ -24,6 +24,10 @@ AUDIT_PROMPT=(
     'same-variable measurement change, check the economic meaning of the transformation. Examine both '
     'observable states, expected directional or conditional prediction, competitor, falsifier, source '
     'field meaning, timing uncertainty, scale and whether the graph actually expresses the mechanism. '
+    'Compiler semantics are implementation facts: relative predicates construct cross-sectional or historical rank states; '
+    'local parameter grids supply the exact cutoffs and coefficients. Do not require the model to restate these choices. '
+    'A sign-preserving state multiplier changes magnitude in the specified state, not direction. These facts establish '
+    'neither field timing nor the hypothesis itself. A plausible unproven mechanism is a hypothesis to test, not proof. '
     'A merely cosmetically multiplied/ranked signal or threshold edit is not a new economic hypothesis. '
     'Choose pass only for a defensible falsifiable hypothesis; revise for a specific correctable gap; '
     'reject for an unsupported mechanism. Predictive evidence is not causal proof. Specify whether '
@@ -69,7 +73,7 @@ def revision_diagnostic(reply):
 def digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
-def build_audit_context(proposed,scope,parent,field_rows):
+def build_audit_context(proposed,scope,parent,field_rows,*,include_compiler_semantics=True):
     if not isinstance(proposed,dict) or proposed.get('action')!='fork' or not isinstance(proposed.get('graph'),dict):
         raise ValueError('economic audit needs a returned fork')
     render_economic_hypothesis(proposed['hypothesis'])
@@ -92,9 +96,12 @@ def build_audit_context(proposed,scope,parent,field_rows):
                  authority='research_advice_only')
     if len(json.dumps(context,ensure_ascii=False).encode())>16000:
         raise ValueError('economic audit context exceeds bound')
+    if include_compiler_semantics:
+        from wqb.scout_relation_ir import audit_relation_context
+        context['compiler_semantics']=audit_relation_context(graph)
     return context
 
-def build_task_audit_context(task,proposed):
+def build_task_audit_context(task,proposed,*,include_compiler_semantics=True):
     from wqb.live_research_resources import selected_resources,verify_resources
     from wqb.retrieval_research_planning import LIVE_RESPONSES_PATH
     from wqb.research_tasks import _safe
@@ -107,7 +114,8 @@ def build_task_audit_context(task,proposed):
         raise ValueError('economic audit resource owner changed')
     resources=selected_resources(saved['responses'],list(pairs),identity['scope'],{},operators=set())
     verify_resources(resources,identity['scope'])
-    return build_audit_context(proposed,identity['scope'],parent,resources['field_rows'])
+    return build_audit_context(proposed,identity['scope'],parent,resources['field_rows'],
+                               include_compiler_semantics=include_compiler_semantics)
 
 
 def prepare_codex_economic_audit(executable,run,checkpoint,task,proposed,ordinal,model):

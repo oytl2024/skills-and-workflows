@@ -57,6 +57,36 @@ class EconomicAuditTests(unittest.TestCase):
         self.assertIn('New observed field',str(context))
 
 
+    def test_audit_receives_actual_compiler_semantics_only_for_used_relations(self):
+        from wqb.scout_relation_ir import RELATIVE_PREDICATES, PARAMETER_CHOICES
+        proposed=dict(action='fork',hypothesis=fictional_scout_hypothesis('Compare firms in different news states'),
+            graph=dict(roles=[dict(meaning='New proxy',proxies=[dict(dataset='d',field='b')],projection='level')],
+                nodes=[dict(kind='parent'),dict(kind='role',index=0),
+                    dict(kind='predicate',op='peer_high',args=[1]),
+                    dict(kind='parameter',category='scale',choice='moderate'),
+                    dict(kind='relation',op='state_amplify',args=[0,2,3])],
+                base=None,treatment=4),repair_recipe=None)
+        scope={'region':'USA','delay':1}
+        parent={'expression':'a','fields':[['d','a','MATRIX']]}
+        fields=[dict(dataset_id='d',field_id='a',field_type='MATRIX',field_description='Parent'),
+                dict(dataset_id='d',field_id='b',field_type='MATRIX',field_description='Historical abnormality, timing unspecified')]
+        context=build_audit_context(proposed,scope,parent,fields)
+        semantics=context['compiler_semantics']
+        self.assertEqual(semantics['predicates']['peer_high'],dict(
+            measurement=RELATIVE_PREDICATES['peer_high'][0],
+            comparison=RELATIVE_PREDICATES['peer_high'][1],
+            cutoffs=list(RELATIVE_PREDICATES['peer_high'][2])))
+        self.assertEqual(semantics['parameters']['scale']['moderate'],list(PARAMETER_CHOICES['scale']['moderate']))
+        self.assertEqual(semantics['relations']['state_amplify'],'if condition: score*(1+scale); otherwise: score')
+        self.assertNotIn('history_high',semantics['predicates'])
+        self.assertNotIn('state_attenuate',semantics['relations'])
+        self.assertEqual(context['fields'][1]['description'],'Historical abnormality, timing unspecified')
+        self.assertEqual(context['graph'],proposed['graph'])
+        old=build_audit_context(proposed,scope,parent,fields,include_compiler_semantics=False)
+        self.assertNotIn('compiler_semantics',old)
+        self.assertEqual({k:v for k,v in context.items() if k!='compiler_semantics'},old)
+
+
 class AuditDispatchTests(unittest.TestCase):
     def test_metered_audit_runs_before_validation_and_can_veto(self):
         import json
