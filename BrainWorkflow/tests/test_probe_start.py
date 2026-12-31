@@ -264,7 +264,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -275,6 +275,7 @@ class ProbeStartTests(unittest.TestCase):
             task_simulation_cap=12,parallel_workflows=lanes,plan_depth=5,initial_hypotheses=1,
             live_mcp_version=1,expression_tool_version=1,live_api_enabled=True,deterministic_probe=False)
         if token_budget is not None:config['planning_token_budget']=token_budget
+        if stage_continuation_case:config['plan_depth']=1
         config['research_policy']=dict(preplanned_tree_version=1,execution_package_version=1,
             retrieval_design_version=1,direct_knowledge_version=1,live_mcp_version=1)
         (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(config))
@@ -350,7 +351,7 @@ class ProbeStartTests(unittest.TestCase):
         if anchor_case:
             from wqb.cli import simulation_identity_hash
             anchor=candidates[0]
-            metrics[anchor['simulation_identity']].update(sharpe=.75 if audit_reject else 1.1,fitness=.31 if audit_reject else .65,returns=.03)
+            metrics[anchor['simulation_identity']].update(sharpe=.75 if audit_reject or stage_continuation_case else 1.1,fitness=.31 if audit_reject or stage_continuation_case else .65,returns=.03)
             child_expression=f"ts_delta({anchor['expression']}, 7)"
             if ablation_case:
                 from wqb.expression_tools import expression_ast,compile_expression
@@ -367,6 +368,7 @@ class ProbeStartTests(unittest.TestCase):
             child_id=simulation_identity_hash(child_expression,anchor['settings'])
             self.assertNotIn(child_id,metrics,'fixture treatment must not be a probe identity')
             if not audit_reject:metrics[child_id]=dict(sharpe=1.8,fitness=1.2,returns=.12,turnover=.2)
+            if stage_continuation_case:metrics[child_id]=dict(sharpe=.99,fitness=.39,returns=.05,turnover=.2)
             if two_forks:
                 metrics[child_id]=dict(sharpe=1.20,fitness=.75,returns=.07,turnover=.2)
                 second_expression=f'ts_delta({child_expression}, 11)'
@@ -522,6 +524,54 @@ class ProbeStartTests(unittest.TestCase):
                 peer_cfg=json.loads((Path(peer_worker['evidence_dir'])/'config.json').read_text())['config']
                 peer_result=driver.run_group_lane(paths,Path(group['group_dir']),peer,config=peer_cfg)
                 self.assertEqual(peer_result['runtime_status'],'completed',peer_result)
+        if stage_continuation_case:
+            self.assertEqual(result['runtime_status'],'completed',result)
+            tree,view=verify_adaptive_import(lane)
+            self.assertEqual(view['incumbent']['expression_hash'],child_id)
+            (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
+            terminal=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(terminal['status'],'completed_no_candidate',terminal)
+            old_lane=lane;old_rows=(lane/'all_alphas.jsonl').read_bytes();old_posted=list(transport.posted)
+            # A subsequent Start may choose different defaults; the source's
+            # exact already measured trading controls must be retained.
+            old_settings=view['incumbent']['settings']
+            updated_config=dict(config,decay=old_settings['decay']+4)
+            (host.paths.workflow_root/'configs/workflow_local.json').write_text(json.dumps(updated_config))
+            with (patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
+                  patch('wqb.client.WQBClient',return_value=client),
+                  patch.object(console_server,'_record_async_console_job_context'),
+                  patch('wqb.research_task_console.watch_task')):
+                accepted=LiveResearchPlanningTests()._application_button(host,'stage-campaign-new-start',option_id=host.case.option['option_id'])
+                self.assertEqual(accepted['status'],'accepted',accepted)
+                scoped,form,job,request=jobs[-1]
+                prepared=console_start.execute_start(scoped,form,request['request_id'])
+                self.assertTrue(prepared['passed'],prepared)
+                Path(job.stdout_path).write_text(json.dumps(prepared))
+                console_server._complete_start_job(scoped,finish_job(job,'completed',exit_code=0))
+                task=refresh_task(host.paths,accepted['task_id'])
+                group=read_group(Path(task['group_dir']));lane=scoped.runs_root/group['lanes'][0]['run_id']
+                carried=json.loads((lane/'runtime/probe_preparation.json').read_text())
+                self.assertEqual(carried['campaign_source']['source_reference']['expression_hash'],child_id)
+                self.assertEqual(carried['campaign_source']['source_reference']['source_kind'],'scout')
+                self.assertEqual(carried['inputs']['settings'],old_settings)
+                self.assertEqual(prepared['preplanned_config']['decay'],updated_config['decay'])
+                self.assertNotEqual(carried['inputs']['settings']['decay'],prepared['preplanned_config']['decay'])
+                with patch.object(driver,'start_group_workers',side_effect=lambda *a,**k:real(*a,**k,spawn_runner=spawn)):
+                    launched=LiveResearchPlanningTests()._application_button(host,'stage-campaign-second-start',task_id=task['task_id'])
+                self.assertEqual(launched['status'],'accepted',launched)
+            from wqb.probe_runtime import execute_probe_step,read_measured_probe
+            from wqb.runtime_control import CONTROL_ENV,DEADLINE_ENV
+            from wqb.scout_rounds import _probe_initial,_current_feedback
+            with patch.dict(os.environ,{CONTROL_ENV:str(lane),DEADLINE_ENV:'inf'}),patch('wqb.cli.WQBClient',side_effect=AssertionError('historical stage parent needs no new POST')):
+                self.assertEqual(execute_probe_step(lane,{})['status'],'anchor_selected')
+                proof=read_measured_probe(lane)
+                self.assertEqual(proof['rows'][0]['expression_hash'],child_id)
+                history=_probe_initial(lane)
+                self.assertEqual(_current_feedback(history,1,1,[])['hypothesis_context']['parent_origin']['origin'],'historical_stage')
+                self.assertEqual(read_daily_budget(lane)['task_used'],0)
+            self.assertEqual(transport.posted,old_posted)
+            self.assertEqual((old_lane/'all_alphas.jsonl').read_bytes(),old_rows)
+            return
         if lanes>1:
             self.assertEqual(result['runtime_status'],'completed',result)
             self.assertEqual(set(transport.posted),set(metrics))
@@ -575,6 +625,24 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(bound['current_compiler_receipt']['expression'],repair_expression)
             self.assertEqual(bound['row'],row)
             self.assertFalse(bound['dispatch_authority'])
+            from wqb.research_campaign import verify_campaign_probe_source
+            source=verify_campaign_probe_source(host.paths.runs_root,stages[0]['source_reference'],
+                bundle['inputs']['scope'],settings,row['test_period'],resources)
+            self.assertEqual(source['row'],row)
+            self.assertEqual(source['source_candidate']['simulation_identity'],row['expression_hash'])
+            self.assertEqual(source['source_candidate']['settings'],settings)
+            self.assertEqual(source['source_candidate']['lineage']['role'],'repair')
+            self.assertFalse(source['dispatch_authority'])
+            from wqb.research_campaign import _read_stage_source
+            stage=_read_stage_source(host.paths.runs_root,stages[0]['source_reference'])
+            with patch('wqb.research_campaign.read_campaign_stage_measurements',side_effect=AssertionError('verified source must not replay entire lane')):
+                narrow=verify_campaign_probe_source(host.paths.runs_root,stages[0]['source_reference'],
+                    bundle['inputs']['scope'],settings,row['test_period'],resources,narrow=True,stage_seal=stage['stage_seal'])
+                repeated=verify_campaign_probe_source(host.paths.runs_root,stages[0]['source_reference'],
+                    bundle['inputs']['scope'],settings,row['test_period'],resources)
+            self.assertEqual(repeated['row'],row)
+            self.assertEqual(narrow['row'],row)
+            self.assertEqual(narrow['source_candidate'],source['source_candidate'])
             from wqb.research_campaign import project_probe_campaign
             projection=project_probe_campaign(host.paths.runs_root,bundle['inputs']['scope'],
                 bundle['inputs']['settings'],row['test_period'],include_stage_measurements=True)
@@ -590,6 +658,9 @@ class ProbeStartTests(unittest.TestCase):
             content=journal.read_bytes()
             try:
                 journal.write_bytes(content.replace(b'CHECKED',b'UNVERIFIED'))
+                with self.assertRaises(ValueError):
+                    verify_campaign_probe_source(host.paths.runs_root,stages[0]['source_reference'],
+                        bundle['inputs']['scope'],settings,row['test_period'],resources,narrow=True,stage_seal=stage['stage_seal'])
                 with self.assertRaises(ValueError):
                     read_campaign_stage_measurements(lane)
             finally:
@@ -881,3 +952,6 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_application_recovered_returned_audit_rejection_never_replays(self):
         self._application_probe_driver(anchor_case=True,audit_reject=True,audit_transport_bound=True)
+
+    def test_application_next_start_reuses_measured_scout_child_and_its_hypothesis(self):
+        self._application_probe_driver(anchor_case=True,stage_continuation_case=True)

@@ -20,6 +20,13 @@ from wqb.semantic_compilation import _safe
 from wqb.workflow_state import create_initial_state, write_run_state
 
 
+def _prepared_settings_match(bundle,config):
+    from wqb.research_campaign import _stage_settings_compatible
+    measured=bundle['inputs']['settings'];current=build_settings(config)
+    ref=bundle.get('campaign_source',{}).get('source_reference',{})
+    return (_stage_settings_compatible(measured,current) if 'source_kind' in ref else measured==current)
+
+
 def _check_bundles(bundles, config, *, root=None):
     scope, period, policy = _parameters(config)
     cap = config.get('task_simulation_cap')
@@ -33,7 +40,7 @@ def _check_bundles(bundles, config, *, root=None):
         verify_probe_preparation(bundle,root=root)
         inputs = bundle['inputs']
         if (inputs['scope'] != scope or inputs['period'] != period
-                or inputs['settings'] != build_settings(config)):
+                or not _prepared_settings_match(bundle,config)):
             raise ValueError('probe resource and simulation settings differ from Start')
         if not bundle.get('campaign_source'):requested += inputs['limit']
         for candidate in bundle['plan']['candidates']:
@@ -137,7 +144,7 @@ def verify_prepared_probe_lane(paths,run,manifest,group,config,*,readonly=False)
     scope,period,policy=_parameters(config)
     expected=_manifest(paths,run,bundle,manifest['start_snapshot']['selected_option'],config,
                        scope,period,policy,manifest['created_at'])
-    if expected!=manifest or bundle['inputs']['settings']!=build_settings(config):
+    if expected!=manifest or not _prepared_settings_match(bundle,config):
         raise ValueError('probe initial manifest differs from frozen preparation')
     return bundle
 
@@ -192,8 +199,8 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
         cursor=int(_digest(owner)[:8],16)
         from wqb.research_campaign import (project_probe_campaign,campaign_probe_backlog,
             collect_campaign_source_preparation,campaign_source_bundle)
-        backlog=campaign_probe_backlog(canonical,project_probe_campaign(canonical,scope,build_settings(config),period))
-        available=[x['source_reference'] for x in backlog['measured_candidates'] if x['next_stage'] in ('repair_candidate','scout_candidate')]
+        backlog=campaign_probe_backlog(canonical,project_probe_campaign(canonical,scope,build_settings(config),period,include_stage_hints=True))
+        available=[x for x in backlog['source_candidates'] if x['next_stage'] in ('repair_candidate','scout_candidate')]
         selected=set();attempted_refs=set()
         bundles=[]
         for index in range(lanes):
@@ -204,23 +211,26 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
             else:
                 client=WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory)
                 bundle=None
-                attempted=0
-                for ref in available:
+                attempted=0;spent_requests=0
+                for source in available:
+                    ref=source['source_reference']
                     if ref['expression_hash'] in selected or ref['expression_hash'] in attempted_refs:continue
-                    if attempted>=2:break
+                    if attempted>=2 or spent_requests>=16:break
                     attempted+=1
                     attempted_refs.add(ref['expression_hash'])
-                    reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=6)
+                    reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=min(12,16-spent_requests))
                     try:
-                        prepared=collect_campaign_source_preparation(canonical,reader,ref,scope,build_settings(config),period,
+                        prepared=collect_campaign_source_preparation(canonical,reader,ref,scope,source['source_settings'],period,
                             settings_choices='repair_diagnostic_catalog' in config)
                         bundle=campaign_source_bundle(canonical,prepared)
                     except ValueError:
                         # Current rebind failed; never guess missing fields or replay the historical parent.
                         continue
+                    finally:
+                        spent_requests+=reader.requests
                     break
                 if bundle is None:
-                    reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=24-attempted*6)
+                    reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=24-spent_requests)
                     bundle=collect_probe_preparation(reader,scope,build_settings(config),period=period,
                         limit=allowance,cursor=cursor+index,excluded=exclusions,exposure=exposure,settings_choices='repair_diagnostic_catalog' in config)
                 check_cancelled()
@@ -316,7 +326,7 @@ def project_probe_rows(run,manifest):
         source=bundle['campaign_source']['source_reference']
         c=plan['candidates'][0]
         rows=[dict(expression_hash=c['simulation_identity'],expression=c['expression'],settings=c['settings'],
-                   layer=0,hypothesis=None,reason='Historical measured parent; no new simulation',
+                   layer=0,hypothesis=c.get('lineage',{}).get('hypothesis'),reason='Historical measured parent; no new simulation',
                    state='CHECKED' if proof['rows'] else 'PLANNED',campaign_source_reference=source)]
         if proof['rows']:rows[0].update(proof['rows'][0])
         index=1

@@ -143,7 +143,7 @@ def _probe_initial(run):
     row=anchor['row']
     parent=dict(row=row,fields=anchor['fields'],location=proof['original_location'] if proof.get('campaign_source_reference') else _accepted_location(run,row['expression_hash']))
     return dict(initial_probe=proof['preparation_sha256'],source_evidence=proof['evidence'],
-        probe_origin=dict(hypothesis_status='not_proposed',feature_id=anchor['feature_id'],
+        probe_origin=dict(hypothesis_status=row.get('campaign_stage_lineage',{}).get('hypothesis_status','not_proposed'),feature_id=anchor['feature_id'],
             recipe=anchor['recipe'],measured_count=result['measured_count'],identity=row['expression_hash'],
             **{k:result[k] for k in ('unscorable_count','technical_rejected_count') if k in result},
             **{k:anchor[k] for k in ('signal_direction','parent_simulation_identity') if k in anchor}),
@@ -333,6 +333,14 @@ def _attempt_check_feedback(feedback, history):
     return result if _feedback_bytes(result) <= FEEDBACK_MAX_BYTES else feedback
 
 
+def _initial_parent_origin(history,budget=HYPOTHESIS_TEXT_BYTES):
+    probe=history.get('probe_origin',{})
+    row=next((r for r in history['rows'] if r['expression_hash']==probe.get('identity')),None)
+    if row is not None and row.get('campaign_stage_lineage'):
+        return dict(_bounded_hypothesis(row['campaign_stage_lineage'],budget),origin='historical_stage')
+    return dict(origin='deterministic_probe',hypothesis_status='not_proposed')
+
+
 def _current_feedback(history, index, limit, forks, *, include_attempt_checks=True):
     """Include two source-bound contrasts in the bounded feedback."""
     probe=history.get('probe_origin')
@@ -360,7 +368,7 @@ def _current_feedback(history, index, limit, forks, *, include_attempt_checks=Tr
             if index!=1 or parent!=probe['identity']:
                 raise ValueError('probe initial parent changed')
             result=dict(compact,hypothesis_context=dict(latest_fork=None,
-                        parent_origin=dict(origin='deterministic_probe',hypothesis_status='not_proposed')))
+                        parent_origin=_initial_parent_origin(history)))
             return _attempt_check_feedback(result,history) if include_attempt_checks else result
     if origin is None:
         raise ValueError('incremental Scout parent hypothesis origin missing')
@@ -368,7 +376,7 @@ def _current_feedback(history, index, limit, forks, *, include_attempt_checks=Tr
     for budget in (HYPOTHESIS_TEXT_BYTES, 128, 0):
         # Do not duplicate the same hypothesis in the first/accepted latest fork.
         parent_origin = (_bounded_hypothesis(origin, budget) if probe is None or parent!=probe['identity']
-                         else dict(origin='deterministic_probe',hypothesis_status='not_proposed'))
+                         else _initial_parent_origin(history,budget))
         parent_origin['parent_arm'] = 'baseline' if origin['baseline_identity'] == parent else 'treatment'
         if origin['round'] == latest['round'] and 'origin' not in parent_origin:
             for key in ('hypothesis', 'hypothesis_prefix', 'hypothesis_text_omitted'):

@@ -5,6 +5,12 @@ A Region/Delay campaign contains distinct execution settings and periods;
 comparability is narrower than membership in the campaign.
 """
 from pathlib import Path
+from collections import OrderedDict
+from copy import deepcopy
+
+# Process-local, bounded cache of independently reconstructed original proofs.
+# Every hit still revalidates the exact source files, ledger and terminal owner.
+_STAGE_SOURCE_PROOFS=OrderedDict()
 
 from wqb.research_tasks import canonical_runs_root, list_tasks, _safe
 
@@ -21,7 +27,62 @@ def _nominal_pairs(resources):
             and measurement_semantics(field.get('description',field.get('field_description')))=='nominal'}
 
 
-def project_probe_campaign(root, scope, settings, period, *, include_stage_measurements=False):
+def _stage_settings_compatible(measured, current):
+    """Only measured variations of trading controls, never a guessed setting."""
+    return (isinstance(measured,dict) and set(measured)==set(current)
+            and all(measured[k]==current[k] for k in measured
+                    if k not in ('decay','truncation','neutralization')))
+
+
+def _publication_stage_hints(run,task_id,original,proof,scope,settings,period):
+    """Cheap untrusted hints; the selected original child must be fully proved.
+
+    No current resource/eligibility or execution authority. A corrupt or copied
+    publication can at most put a hint on the bounded candidate shortlist.
+    """
+    import json
+    from wqb.probe_plan import _digest
+    from wqb.stage_outcomes import validate_checked_rows
+    from wqb.cli import simulation_identity_hash
+    inputs=original['inputs']
+    compare=lambda value:{k:v for k,v in value.items() if k!='as_of'}
+    if compare(inputs['scope'])!=compare(scope) or inputs['period']!=period:
+        return []
+    path=_safe(run/'all_alphas.jsonl')
+    if not path.is_file():return []
+    if path.stat().st_size>32_000_000:raise ValueError('stage hint publication exceeds bound')
+    lines=path.read_bytes().decode('utf-8-sig').splitlines()
+    if len(lines)>10000:raise ValueError('stage hint row bound')
+    rows=[json.loads(line) for line in lines if line.strip()]
+    historical={row['expression_hash'] for row in proof['rows']}
+    target={k:scope[k] for k in ('region','delay','universe')}
+    result=[];seen=set()
+    for row in rows:
+        if not isinstance(row,dict) or row.get('expression_hash') in historical or row.get('campaign_source_reference'):
+            continue
+        if (not validate_checked_rows([row]) or row.get('expression_hash') in seen
+                or row.get('measurement_scope')!=target or row.get('test_period')!=period
+                or row.get('measurement_period',period)!=period
+                or not _stage_settings_compatible(row.get('settings'),settings)
+                or not isinstance(row.get('metrics'),dict)
+                or not isinstance(row.get('expression'),str)
+                or simulation_identity_hash(row['expression'],row['settings'])!=row['expression_hash']):
+            continue
+        import math
+        if any(type(row['metrics'].get(k)) not in (int,float) or not math.isfinite(row['metrics'][k])
+               for k in ('sharpe','fitness','returns','turnover')):continue
+        if row.get('scope') is not None and compare(row['scope'])!=compare(scope):continue
+        kind='repair' if row.get('parent_alpha_id') and row.get('repair_action') else 'scout'
+        seen.add(row['expression_hash'])
+        result.append(dict(task_id=task_id,run_id=run.name,row=row,kind=kind,
+            comparable=row['settings']==settings,requires_source_verification=True,
+            requires_resource_revalidation=True,dispatch_authority=False,submission_qualified=False,
+            source_reference=dict(task_id=task_id,run_id=run.name,preparation_sha256=proof['preparation_sha256'],
+                source_kind=kind,expression_hash=row['expression_hash'],alpha_id=row['alpha_id'],row_sha256=_digest(row))))
+    return result
+
+
+def project_probe_campaign(root, scope, settings, period, *, include_stage_measurements=False,include_stage_hints=False):
     from wqb.research_group import read_group
     from wqb.research_tasks import TERMINAL
     from wqb.probe_runtime import read_measured_probe, _authority
@@ -33,7 +94,7 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
     root=canonical_runs_root(root)
     result=dict(region=scope['region'],delay=scope['delay'],dispatch_authority=False,
                 attempts=[],observations=[],pending=[],unscorable=[],technical_rejections=[],quarantined=[],carried_sources=[],
-                stage_observations=[],stage_quarantined=[])
+                stage_observations=[],stage_hints=[],stage_quarantined=[])
     for task in list_tasks(root):
         selection=task.get('selection',{})
         if not _same_campaign(scope,selection.get('scope')):continue
@@ -61,6 +122,12 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
                 original=_authority(run,readonly=True)
                 proof=read_measured_probe(run,allow_partial=True)
                 inputs=original['inputs']
+                if (include_stage_hints and task['status'] in TERMINAL
+                        and (run/'runtime/tree_execution.json').is_file()):
+                    try:
+                        result['stage_hints'].extend(_publication_stage_hints(run,task_id,original,proof,scope,settings,period))
+                    except (OSError,ValueError,KeyError,TypeError,RuntimeError,AttributeError,RecursionError) as error:
+                        result['stage_quarantined'].append(dict(ref,error_type=type(error).__name__))
                 if (include_stage_measurements and task['status'] in TERMINAL
                         and (run/'runtime/tree_execution.json').is_file()):
                     try:
@@ -188,7 +255,7 @@ def read_campaign_stage_measurements(run):
                 lineage=dict(role='ablation',round=number,round_sha256=expected_sha,
                     hypothesis_status='diagnostic_only',ablation=diagnostic['kind'],
                     parent_identity=claim['parent']['row']['expression_hash']))
-    def add(kind,row):
+    def add(kind,row,attempt=None):
         if row['expression_hash'] in identities or row['alpha_id'] in alpha_ids:
             raise ValueError('new stage measurement conflicts with original identity')
         location=_accepted_location(run,row['expression_hash'])
@@ -206,6 +273,7 @@ def read_campaign_stage_measurements(run):
                  for v in binding['bindings'].values()})]
             lineage=dict(role='repair',parent_identity=row['parent_expression_hash'],
                 parent_alpha_id=row['parent_alpha_id'],repair_action=row.get('repair_action'),
+                repair_plan_digest=attempt['plan']['evidence_digest'],
                 hypothesis_status='preserved_parent_not_new_hypothesis')
         if (not fields or any(not isinstance(x,list) or len(x)!=3 or
                 any(not isinstance(v,str) or not v for v in x) for x in fields)
@@ -223,7 +291,7 @@ def read_campaign_stage_measurements(run):
     for attempt in repair['attempts']:
         if attempt.get('reused_existing_simulation'):continue
         for row in attempt.get('children',[]):
-            add('repair',row)
+            add('repair',row,attempt)
     return result
 
 
@@ -235,20 +303,24 @@ def rebind_campaign_stage_measurement(run,reference,scope,settings,period,resour
     returns, or qualification of a historical observation.
     """
     from wqb.probe_runtime import _authority
-    from wqb.expression_tools import expression_ast,compile_expression
-    from wqb.live_research_resources import verify_resources
-    from wqb.cli import simulation_identity_hash
     run=_safe(Path(run).absolute())
     original=_authority(run,readonly=True)['inputs']
-    compare=lambda s:{k:v for k,v in s.items() if k!='as_of'}
-    if (compare(original['scope'])!=compare(scope) or original['period']!=period
-            or resources.get('settings')!=settings):
-        raise ValueError('historical stage rebind scope/settings/period differs')
     matches=[entry for entry in read_campaign_stage_measurements(run)
              if entry['source_reference']==reference]
     if len(matches)!=1:
         raise ValueError('historical stage measurement is missing or ambiguous')
-    entry=matches[0];row=entry['row']
+    return _rebind_stage_entry(dict(matches[0],original_scope=original['scope']),scope,settings,period,resources)
+
+
+def _rebind_stage_entry(entry,scope,settings,period,resources):
+    from wqb.expression_tools import expression_ast,compile_expression
+    from wqb.live_research_resources import verify_resources
+    from wqb.cli import simulation_identity_hash
+    from wqb.probe_plan import _digest
+    reference=entry['source_reference'];row=entry['row']
+    compare=lambda s:{k:v for k,v in s.items() if k!='as_of'}
+    if (compare(entry['original_scope'])!=compare(scope) or resources.get('settings')!=settings):
+        raise ValueError('historical stage rebind scope/settings differs')
     if (row['settings']!=settings or row['test_period']!=period
             or row.get('measurement_period',period)!=period
             or simulation_identity_hash(row['expression'],settings)!=reference['expression_hash']
@@ -263,10 +335,101 @@ def rebind_campaign_stage_measurement(run,reference,scope,settings,period,resour
         raise ValueError('historical stage expression cannot be rebound exactly')
     if {(d,f) for d,f,t in old_fields}&_nominal_pairs(resources):
         raise ValueError('historical stage uses known nominal identifiers')
-    return dict(entry,current_compiler_receipt=compiled)
+    candidate=dict(expression=row['expression'],settings=row['settings'],scope=scope,
+        simulation_identity=row['expression_hash'],compiler_receipt=compiled,
+        feature_id=_digest(dict(origin='historical_stage',source_reference=reference,fields=entry['source_fields'])),
+        recipe='historical_'+reference['source_kind'],probe_kind='historical_stage',
+        lineage=entry['lineage'])
+    return dict(entry,current_compiler_receipt=compiled,source_candidate=candidate)
 
 
-def verify_campaign_probe_source(root,reference,scope,settings,period,resources,*,narrow=False):
+def _stage_source_artifacts(run,entry):
+    """Bound the immutable original selected child files, not other research lanes."""
+    import hashlib,os
+    from wqb.repair_runtime import _iteration_key
+    unit=entry['lineage']
+    relatives={'run_manifest.json','runtime/tree_execution.json','scout_rounds/finish.json','all_alphas.jsonl'}
+    if entry['kind']=='scout':
+        directory=_safe(run/'scout_rounds'/f"round-{unit['round']}")
+    elif entry['kind']=='repair':
+        digest=unit['repair_plan_digest']
+        if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError('invalid stage Repair plan digest')
+        relatives.update({'stages/repair/repair_execution.json','stages/scout_seed/seed_selection.json',
+            'runtime/repair_decisions/deterministic-'+digest+'.json',
+            'runtime/repair_decisions/deterministic-'+digest+'.input.json'})
+        directory=_safe(run/'stages/repair/parents'/(unit['parent_alpha_id']+'-'+unit['parent_identity'][:12])/'iterations'/_iteration_key(run,digest))
+    else:raise ValueError('unknown stage source kind')
+    if not directory.is_dir() or not directory.is_relative_to(run):
+        raise ValueError('stage source artifact directory missing')
+    count=0
+    for parent,dirs,files in os.walk(directory,followlinks=False):
+        base=_safe(Path(parent))
+        if len(base.relative_to(directory).parts)>12:raise ValueError('stage source artifact depth')
+        for name in dirs+files:
+            count+=1
+            if count>1024:raise ValueError('stage source artifact inventory bound')
+            path=_safe(base/name)
+            if name in files and path.suffix in ('.json','.jsonl'):
+                relatives.add(path.relative_to(run).as_posix())
+    records=[]
+    for name in sorted(relatives):
+        path=_safe(run/name)
+        if not path.is_relative_to(run) or not path.is_file() or path.stat().st_size>32_000_000:
+            raise ValueError('stage source artifact missing or oversized')
+        records.append(dict(path=name,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+    return records
+
+
+def _read_stage_source(root,reference,*,stage_seal=None):
+    from wqb.research_tasks import read_task,TERMINAL
+    from wqb.probe_runtime import _authority
+    if (not isinstance(reference,dict) or set(reference)!={'task_id','run_id','preparation_sha256','expression_hash','alpha_id','row_sha256','source_kind'}
+            or any(not isinstance(v,str) or not v for v in reference.values())
+            or reference['source_kind'] not in ('scout','repair')):
+        raise ValueError('invalid campaign stage source reference')
+    task=read_task(canonical_runs_root(root),reference['task_id'])
+    if task['status'] not in TERMINAL:raise ValueError('stage source is not terminal')
+    owner=_safe(Path(task['runs_root']));run=_safe(owner/reference['run_id'])
+    if run.parent!=owner:raise ValueError('stage source lane outside owner')
+    bundle=_authority(run,readonly=True)
+    if bundle['receipt_sha256']!=reference['preparation_sha256']:
+        raise ValueError('stage source preparation changed')
+    from wqb.probe_plan import _digest
+    cache_key=(str(run),_digest(reference))
+    if stage_seal is None and cache_key in _STAGE_SOURCE_PROOFS:
+        stage_seal=deepcopy(_STAGE_SOURCE_PROOFS[cache_key])
+        _STAGE_SOURCE_PROOFS.move_to_end(cache_key)
+    if stage_seal is None:
+        entries=[entry for entry in read_campaign_stage_measurements(run) if entry['source_reference']==reference]
+        if len(entries)!=1:raise ValueError('stage source is missing or ambiguous')
+        entry=dict(entries[0],original_scope=bundle['inputs']['scope'])
+        stage_seal=dict(entry=entry,artifacts=_stage_source_artifacts(run,entry))
+        _STAGE_SOURCE_PROOFS[cache_key]=deepcopy(stage_seal)
+        while len(_STAGE_SOURCE_PROOFS)>16:_STAGE_SOURCE_PROOFS.popitem(last=False)
+    else:
+        # The caller may use this shortcut only after the current independent
+        # Start/group initialization seal has authenticated this exact receipt.
+        from wqb.probe_plan import _digest
+        from wqb.scout_rounds import _accepted_location
+        from wqb.execution_retirement import _checked
+        entry=stage_seal['entry']
+        if (entry['source_reference']!=reference or entry['kind']!=reference['source_kind']
+                or entry['original_scope']!=bundle['inputs']['scope']
+                or _digest(entry['row'])!=reference['row_sha256']
+                or entry['original_location']!=_accepted_location(run,reference['expression_hash'])
+                or stage_seal['artifacts']!=_stage_source_artifacts(run,entry)):
+            _STAGE_SOURCE_PROOFS.pop(cache_key,None)
+            raise ValueError('sealed stage source evidence changed')
+        matches=[row for row in _checked(run,{}) if row['expression_hash']==reference['expression_hash']]
+        if matches!=[entry['row']]:
+            raise ValueError('sealed stage measurement publication changed')
+    if entry['row']['test_period']!=bundle['inputs']['period']:
+        raise ValueError('stage source period changed')
+    return dict(entry,stage_seal=stage_seal)
+
+
+def verify_campaign_probe_source(root,reference,scope,settings,period,resources,*,narrow=False,stage_seal=None):
     """Re-authenticate one immutable historical observation and rebind its actual AST.
 
     This establishes a possible empirical parent, not permission to dispatch,
@@ -278,6 +441,12 @@ def verify_campaign_probe_source(root,reference,scope,settings,period,resources,
     from wqb.scout_rounds import _accepted_location
     from wqb.expression_tools import compile_expression
     from wqb.cli import simulation_identity_hash
+    if isinstance(reference,dict) and 'source_kind' in reference:
+        if narrow and stage_seal is None:raise ValueError('narrow stage source requires independent sealed receipt')
+        source=_read_stage_source(root,reference,stage_seal=stage_seal if narrow else None)
+        if stage_seal is not None and stage_seal!=source['stage_seal']:
+            raise ValueError('stage source differs from full original source proof')
+        return _rebind_stage_entry(source,scope,settings,period,resources)
     if (not isinstance(reference,dict) or set(reference)!={'task_id','run_id','preparation_sha256','expression_hash','alpha_id','row_sha256'}
             or any(not isinstance(v,str) or not v for v in reference.values())):
         raise ValueError('invalid campaign source reference')
@@ -381,8 +550,9 @@ def campaign_probe_backlog(root,snapshot):
                        for identity in batch['identities'])
     ranked=[]
     used={ref['expression_hash'] for ref in snapshot.get('carried_sources',[])}
-    for observation in snapshot['observations']:
-        if not observation['comparable'] or observation['task_id'] not in terminal or observation.get('known_nominal'):continue
+    for observation in snapshot['observations']+snapshot.get('stage_hints',[]):
+        hint=observation.get('requires_source_verification') is True
+        if ((not hint and not observation['comparable']) or observation['task_id'] not in terminal or observation.get('known_nominal')):continue
         row=observation['row'];m=row['metrics']
         if row['expression_hash'] in used:continue
         run=_safe(Path(read_task(root,observation['task_id'])['runs_root'])/observation['run_id'])
@@ -399,12 +569,19 @@ def campaign_probe_backlog(root,snapshot):
         else:continue
         item=dict(source_reference=observation['source_reference'],next_stage=stage,
                   benchmark_label=record.label,submission_qualified=False)
-        ranked.append(((priority,-record.score,-abs(m['sharpe']),row['expression_hash']),item))
+        ranked.append(((priority,-record.score,-abs(m['sharpe']),row['expression_hash']),item,hint,row.get('settings')))
     ranked.sort(key=lambda x:x[0])
-    return dict(read_only_pending=pending,measured_candidates=[item for _,item in ranked],dispatch_authority=False)
+    # Verified probe observations remain a distinct public projection. Stage
+    # hints can compete for selection, but must first pass complete source
+    # verification and current-resource binding before ordinary Start seals.
+    return dict(read_only_pending=pending,measured_candidates=[item for _,item,hint,_ in ranked if not hint],
+        source_candidates=[dict(item,requires_source_verification=hint,source_settings=controls)
+                           for _,item,hint,controls in ranked],dispatch_authority=False)
 
 
 def _verify_original_source(root,reference):
+    if isinstance(reference,dict) and 'source_kind' in reference:
+        return _read_stage_source(root,reference)
     from wqb.research_tasks import read_task,TERMINAL
     from wqb.probe_runtime import _authority
     task=read_task(canonical_runs_root(root),reference['task_id'])
@@ -427,7 +604,11 @@ def collect_campaign_source_preparation(root,reader,reference,scope,settings,per
     if reader.scope!=scope or reader.cache or reader.requests:
         raise ValueError('campaign preparation requires a fresh scoped resource reader')
     original=_verify_original_source(root,reference)
-    fields=sorted({(x['dataset_id'],x['field_id']) for x in original['current_compiler_receipt']['used_fields']})
+    if 'source_kind' in reference and (original['row']['settings']!=settings or original['row']['test_period']!=period
+            or {k:v for k,v in original['original_scope'].items() if k!='as_of'}!={k:v for k,v in scope.items() if k!='as_of'}):
+        raise ValueError('selected stage source differs from its measured scope/settings/period')
+    fields=(sorted({tuple(x[:2]) for x in original['source_fields']}) if 'source_kind' in reference
+            else sorted({(x['dataset_id'],x['field_id']) for x in original['current_compiler_receipt']['used_fields']}))
     if not fields or len(fields)+1>reader.max_requests:
         raise ValueError('campaign source exceeds bounded current resource allowance')
     reader.query('get_operators',{})
@@ -440,10 +621,12 @@ def collect_campaign_source_preparation(root,reader,reference,scope,settings,per
             if error.response is None or error.response.status_code not in (400,404,405):raise
     resources=selected_resources(list(reader.cache.values()),fields,scope,settings,operators=None)
     verify_resources(resources,scope)
-    current=verify_campaign_probe_source(root,reference,scope,settings,period,resources)
+    current=(_rebind_stage_entry(original,scope,settings,period,resources) if 'source_kind' in reference
+             else verify_campaign_probe_source(root,reference,scope,settings,period,resources))
     body=dict(source_reference=reference,scope=scope,settings=settings,period=period,
               resources=resources,responses=list(reader.cache.values()),current_compiler_receipt=current['current_compiler_receipt'],
-              dispatch_authority=False,submission_qualified=False)
+              dispatch_authority=False,submission_qualified=False,
+              **({'stage_seal':current['stage_seal']} if 'source_kind' in reference else {}))
     return dict(body,receipt_sha256=_digest(body))
 
 
@@ -527,7 +710,9 @@ def _campaign_source_bundle_and_proof(root,prepared,*,narrow=False,sealed_seed=_
     fields=sorted({(x['dataset_id'],x['field_id']) for x in prepared['current_compiler_receipt']['used_fields']})
     if selected_resources(prepared['responses'],fields,scope,settings,operators=None)!=resources:
         raise ValueError('campaign current field provenance differs from response evidence')
-    verified=verify_campaign_probe_source(root,prepared['source_reference'],scope,settings,period,resources,**(dict(narrow=True) if narrow else {}))
+    verified=verify_campaign_probe_source(root,prepared['source_reference'],scope,settings,period,resources,
+        **(dict(narrow=True) if narrow else {}),
+        **(dict(stage_seal=prepared['stage_seal']) if 'source_kind' in prepared['source_reference'] else {}))
     if (prepared['current_compiler_receipt']!=verified['current_compiler_receipt']
             or prepared.get('dispatch_authority') is not False or prepared.get('submission_qualified') is not False
             or verified['row'].get('hard_pass') is not False or verified['row']['metrics']['returns']<=0):
@@ -538,7 +723,8 @@ def _campaign_source_bundle_and_proof(root,prepared,*,narrow=False,sealed_seed=_
               status='prepared',limit=1,measurement_period=deepcopy(period),candidates=[candidate],
               campaign_source_sha256=prepared['receipt_sha256'])
     plan['plan_sha256']=_digest(plan)
-    row=dict(deepcopy(verified['row']),scope=deepcopy(scope))
+    row=dict(deepcopy(verified['row']),scope=deepcopy(scope),
+             **(dict(measurement_period=deepcopy(period)) if 'source_kind' in prepared['source_reference'] else {}))
     if select_probe_anchor(plan,[row],period)['status']!='anchor_selected':
         raise ValueError('campaign parent is not a promising measured anchor')
     inputs=dict(scope=deepcopy(scope),settings=deepcopy(settings),period=deepcopy(period),
@@ -579,9 +765,14 @@ def campaign_parent_proof(run,bundle,*,allow_partial=False):
     if expected!=bundle:raise ValueError('campaign prepared source differs from original receipt')
     # Only the resource as_of and local comparison lane change. The original
     # measurement, expression, settings, metrics, period and receipt are intact.
+    stage='source_kind' in ref
     row=dict(deepcopy(original['row']),scope=deepcopy(source['scope']),lane_id=run.name,
-             campaign_source_reference=deepcopy(ref),campaign_original_scope=deepcopy(original['row']['scope']),
-             **(dict(campaign_resume_stage='repair',campaign_prior_seed_sha256=bundle['prior_seed_sha256']) if bundle.get('prior_seed_sha256') else {}))
+             campaign_source_reference=deepcopy(ref),
+             campaign_original_scope=deepcopy(original['original_scope'] if stage else original['row']['scope']),
+             **(dict(measurement_period=deepcopy(source['period']),campaign_stage_lineage=deepcopy(original['lineage']),
+                     campaign_stage_seal_sha256=_digest(source['stage_seal'])) if stage else {}),
+             **(dict(campaign_resume_stage='repair',campaign_prior_seed_sha256=bundle['prior_seed_sha256']) if bundle.get('prior_seed_sha256') else
+                dict(campaign_resume_stage='repair') if stage and ref['source_kind']=='repair' else {}))
     result=select_probe_anchor(plan,[row],source['period'],run_dir=run)
     if result['status']!='anchor_selected':raise ValueError('campaign measured parent no longer eligible')
     return dict(preparation_sha256=bundle['receipt_sha256'],rows=[row],result=result,

@@ -230,3 +230,46 @@ class ResearchCampaignTests(unittest.TestCase):
                 path.write_text(json.dumps(dict(saved,tree_digest='tampered')))
                 with self.assertRaises(ValueError):
                     sealed_prior_seed_receipt(root,ref,row,_digest(saved))
+
+    def test_stage_publication_hints_preserve_measured_controls_and_never_grant_authority(self):
+        import json
+        from wqb.research_campaign import _publication_stage_hints
+        from wqb.generator import build_settings
+        from wqb.config import DEFAULT_CONFIG
+        from wqb.cli import simulation_identity_hash
+        scope=dict(region='USA',delay=1,universe='TOP3000',instrument_type='EQUITY',as_of='2027-01-01')
+        period=dict(start='2014-01-01',end='2023-12-29')
+        settings=build_settings(dict(DEFAULT_CONFIG,**scope))
+        def row(name,expression,controls,**extra):
+            return dict(alpha_id=name,expression=expression,expression_hash=simulation_identity_hash(expression,controls),
+                status='CHECKED',hard_pass=False,failed=['LOW_SHARPE'],pending=[],settings=controls,
+                measurement_scope={k:scope[k] for k in ('region','delay','universe')},test_period=period,
+                metrics=dict(sharpe=1.4,fitness=.9,returns=.04,turnover=.2),**extra)
+        parent=row('base','rank(a)',settings)
+        child=row('child','rank(a)',dict(settings,decay=8),parent_alpha_id='base',repair_action='decay')
+        scout=row('scout','rank(b)',settings)
+        imported=row('alias','rank(c)',settings,campaign_source_reference={'alpha_id':'old'})
+        changed=row('different','rank(d)',dict(settings,nanHandling='ON'))
+        with TemporaryDirectory() as temp:
+            run=Path(temp)/'lane';run.mkdir()
+            (run/'all_alphas.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in (parent,child,scout,imported,changed)),encoding='utf-8')
+            original=dict(inputs=dict(scope=scope,settings=settings,period=period))
+            proof=dict(rows=[parent],preparation_sha256='seal')
+            hints=_publication_stage_hints(run,'task',original,proof,scope,settings,period)
+            self.assertEqual([h['source_reference']['source_kind'] for h in hints],['repair','scout'])
+            self.assertEqual(hints[0]['row']['settings'],child['settings'])
+            self.assertFalse(hints[0]['comparable'])
+            self.assertTrue(hints[1]['comparable'])
+            self.assertTrue(all(not h['dispatch_authority'] and not h['submission_qualified'] and h['requires_source_verification'] for h in hints))
+            self.assertEqual(_publication_stage_hints(run,'task',original,proof,dict(scope,universe='TOP1000'),settings,period),[])
+            from wqb.research_campaign import campaign_probe_backlog
+            from types import SimpleNamespace
+            snapshot=dict(attempts=[dict(task_id='task',status='completed_no_candidate')],pending=[],observations=[],stage_hints=hints)
+            with patch('wqb.research_tasks.read_task',return_value=dict(runs_root=str(run.parent))),patch('wqb.benchmark.benchmark_alpha_record',return_value=SimpleNamespace(label='repairable_signal',score=.9,reasons=[])):
+                backlog=campaign_probe_backlog(run.parent,snapshot)
+            self.assertEqual(backlog['measured_candidates'],[])
+            self.assertEqual(len(backlog['source_candidates']),2)
+            chosen=next(x for x in backlog['source_candidates'] if x['source_reference']['alpha_id']=='child')
+            self.assertTrue(chosen['requires_source_verification'])
+            self.assertEqual(chosen['source_settings'],child['settings'])
+            self.assertFalse(chosen['submission_qualified'])
