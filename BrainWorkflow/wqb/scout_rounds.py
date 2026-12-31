@@ -832,8 +832,11 @@ def _verified_stop(run,index, *, readonly=False):
             or not check_plan_content(task['answer'],incremental_stop=True)
             or task['result']['scout_stop_reason']!=package['stop_reason'] or _safe(directory,'execution.json').exists()):
         raise ValueError('incremental Scout stop receipt changed')
-    return dict(status='finished',rows=history['rows'],incumbent=history['parent']['row'],
-                rounds=history['rounds'],stop_reason=package['stop_reason'])
+    view=dict(status='finished',rows=history['rows'],incumbent=history['parent']['row'],
+              rounds=history['rounds'],stop_reason=package['stop_reason'])
+    if _first_round(config)==1:
+        view.update(origin='deterministic_probe',forks_completed=len(history['rounds']))
+    return view
 
 
 def _verified_rejected(run,index, *, readonly=False):

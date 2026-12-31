@@ -264,7 +264,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -486,6 +486,8 @@ class ProbeStartTests(unittest.TestCase):
             if round_number==1:self.assertEqual(brief['resource_feedback']['pairs'],0)
             wire=scout_wire_answer(brief['output_schema'],answer,incremental=True)
             wire.pop('repair_recipe',None)
+            if model_stop:
+                wire=dict(action='stop',hypothesis='No defensible additional economic hypothesis.',graph=None)
             if stop_during_model:
                 from wqb.research_task_console import stop_task
                 self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
@@ -569,6 +571,15 @@ class ProbeStartTests(unittest.TestCase):
             ledger=json.loads((host.paths.runs_root/'research_groups'/'simulation_reservations.json').read_text())
             self.assertEqual(ledger[child_id]['submission_status'],'unknown')
             self.assertNotEqual(result['runtime_status'],'completed')
+            return
+        if model_stop:
+            self.assertEqual(result['runtime_status'],'completed',result)
+            self.assertEqual(len(model_calls),1)
+            self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
+            tree,view=verify_adaptive_import(lane)
+            self.assertEqual(view['origin'],'deterministic_probe')
+            self.assertEqual(view['forks_completed'],0)
+            self.assertEqual(tree['origin'],'deterministic_probe')
             return
         if audit_reject:
             self.assertEqual(result['runtime_status'],'completed',result)
@@ -736,6 +747,9 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_application_first_start_uses_model_free_probe_preparation(self):
         self._application_probe_driver()
+
+    def test_application_probe_model_stop_preserves_evidence_and_completes(self):
+        self._application_probe_driver(anchor_case=True,model_stop=True)
 
     def test_application_probe_anchor_feeds_first_measured_economic_fork(self):
         self._application_probe_driver(anchor_case=True)
