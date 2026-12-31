@@ -735,7 +735,7 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
         raise ValueError('repair_publication_or_accounting_changed')
     if use_frontier:
         expected_frontiers={key[1]:frontier_projection(_frontier_state(run,parent,prior[key])) for key,parent in parents.items()}
-        if repair.get('frontiers')!=expected_frontiers:raise ValueError('repair_frontier_projection_changed')
+        if repair.get('frontiers',{})!=expected_frontiers:raise ValueError('repair_frontier_projection_changed')
     else:
         for key, parent in incumbents.items():
             saved = repair.get('incumbents', {}).get(key[1])

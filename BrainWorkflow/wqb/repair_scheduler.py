@@ -296,6 +296,8 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         parents.append({k:v for k,v in parent.items() if k!='benchmark_label'})
     receipt.setdefault('stopped_parents', [])
     receipt.setdefault('planning_waits', {})
+    if use_frontier:
+        receipt.setdefault('frontiers', {})
     for attempt in receipt['attempts']:
         attempt.setdefault('phase', 'checked' if attempt.get('status') == 'completed' else 'ready')
         attempt.setdefault('legacy', 'plan' not in attempt)

@@ -726,6 +726,15 @@ class ProbeStartTests(unittest.TestCase):
                 self.assertEqual([(r['kind'],r['row']['expression_hash']) for r in stages],[('scout',child_id)])
                 self.assertEqual(stages[0]['source_reference']['run_id'],lane.name)
                 self.assertFalse(stages[0]['dispatch_authority'])
+                from wqb.research_campaign import rebind_campaign_stage_measurement
+                row=stages[0]['row']
+                bound=rebind_campaign_stage_measurement(lane,stages[0]['source_reference'],
+                    carried['inputs']['scope'],row['settings'],row['test_period'],carried['inputs']['resources'])
+                self.assertEqual(bound['row'],row)
+                self.assertEqual(bound['current_compiler_receipt']['expression'],row['expression'])
+                self.assertEqual(bound['source_fields'],json.loads((lane/'scout_rounds'/'round-1'/'results.json').read_text())['child']['fields'])
+                self.assertEqual(bound['lineage']['role'],'treatment')
+                self.assertIn('hypothesis',bound['lineage'])
                 report=Path(ended['report_path']).read_text()
                 self.assertIn('"reused_historical_identity_count": 1',report)
                 self.assertIn('"unique_checked_simulation_identity_count": 1',report)
@@ -765,6 +774,13 @@ class ProbeStartTests(unittest.TestCase):
                 self.assertIn(diagnostic_id,{r['expression_hash'] for r in view['rows']})
                 self.assertIn('new_variable_only',report)
                 self.assertIn('economic_audit',report)
+                from wqb.research_campaign import read_campaign_stage_measurements
+                entries={e['row']['expression_hash']:e for e in read_campaign_stage_measurements(lane)}
+                self.assertEqual(entries[diagnostic_id]['lineage']['role'],'ablation')
+                self.assertEqual(entries[diagnostic_id]['lineage']['hypothesis_status'],'diagnostic_only')
+                self.assertEqual(entries[child_id]['lineage']['role'],'treatment')
+                self.assertTrue(entries[diagnostic_id]['source_fields'])
+                self.assertTrue(entries[child_id]['source_fields'])
             self.assertFalse(any(method=='POST' and '/alphas/' in path for method,path in transport.calls))
             return
         self.assertEqual(result['runtime_status'],'completed',result)

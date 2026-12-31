@@ -155,12 +155,63 @@ def read_campaign_stage_measurements(run):
     identities={row['expression_hash'] for row in probe['rows']}
     alpha_ids={row['alpha_id'] for row in probe['rows']}
     result=[]
+    # Scout's checked rows intentionally do not repeat the compiler binding.
+    # Obtain each exact field triple from the already revalidated round record
+    # (and diagnostic field bindings from its sealed original compiler output).
+    from wqb.scout_rounds import _hypothesis_fork
+    from wqb.scout_execution import _node
+    from wqb.research_group import _digest as round_digest
+    scout_lineage={}
+    for number,expected_sha in enumerate(view['rounds'],1):
+        directory=_safe(run/'scout_rounds'/f'round-{number}')
+        round_record=_read(_safe(directory/'results.json'))
+        if round_digest(round_record)!=expected_sha:
+            raise ValueError('Scout stage round changed after original verification')
+        claim=_read(_safe(directory/'claim.json'))
+        package=_read(_safe(directory/'package.json'))
+        for item in round_record.get('implementations',[round_record]):
+            child=item['child'];row=child['row'];identity=row['expression_hash']
+            node=_node(run,package,claim,directory=directory,identity=identity)
+            lineage=dict(_hypothesis_fork(node,item['comparison'],number),
+                         role='treatment',round_sha256=expected_sha)
+            if identity in scout_lineage:
+                raise ValueError('duplicate Scout stage source')
+            scout_lineage[identity]=dict(row=row,fields=child['fields'],lineage=lineage)
+        diagnostic=round_record.get('ablation')
+        if diagnostic and diagnostic['source']=='fresh' and diagnostic['scorable']:
+            row=diagnostic['row'];identity=row['expression_hash']
+            if identity in scout_lineage:
+                raise ValueError('duplicate Scout diagnostic stage source')
+            binding=package['ablation']['compiler_receipt']['binding']
+            fields=sorted({(v['dataset_id'],v['field_id'],v['field_type']) for v in binding['bindings'].values()})
+            scout_lineage[identity]=dict(row=row,fields=[list(x) for x in fields],
+                lineage=dict(role='ablation',round=number,round_sha256=expected_sha,
+                    hypothesis_status='diagnostic_only',ablation=diagnostic['kind'],
+                    parent_identity=claim['parent']['row']['expression_hash']))
     def add(kind,row):
         if row['expression_hash'] in identities or row['alpha_id'] in alpha_ids:
             raise ValueError('new stage measurement conflicts with original identity')
         location=_accepted_location(run,row['expression_hash'])
         identities.add(row['expression_hash']);alpha_ids.add(row['alpha_id'])
-        result.append(dict(kind=kind,row=row,original_location=location,
+        if kind=='scout':
+            fact=scout_lineage.get(row['expression_hash'])
+            if fact is None or fact['row']!=row:
+                raise ValueError('Scout stage measurement has no verified field lineage')
+            fields,lineage=fact['fields'],fact['lineage']
+        else:
+            binding=row.get('binding',{})
+            if binding.get('bound_expression')!=row['expression'] or not binding.get('bindings'):
+                raise ValueError('Repair stage measurement lacks original compiler binding')
+            fields=[list(x) for x in sorted({(v['dataset_id'],v['field_id'],v['field_type'])
+                 for v in binding['bindings'].values()})]
+            lineage=dict(role='repair',parent_identity=row['parent_expression_hash'],
+                parent_alpha_id=row['parent_alpha_id'],repair_action=row.get('repair_action'),
+                hypothesis_status='preserved_parent_not_new_hypothesis')
+        if (not fields or any(not isinstance(x,list) or len(x)!=3 or
+                any(not isinstance(v,str) or not v for v in x) for x in fields)
+                or len({tuple(x) for x in fields})!=len(fields)):
+            raise ValueError('stage source exact typed field set invalid')
+        result.append(dict(kind=kind,row=row,original_location=location,source_fields=fields,lineage=lineage,
             source_reference=dict(task_id=task['task_id'],run_id=run.name,
                 preparation_sha256=probe['preparation_sha256'],
                 source_kind=kind,expression_hash=row['expression_hash'],
@@ -205,10 +256,7 @@ def rebind_campaign_stage_measurement(run,reference,scope,settings,period,resour
             or (row.get('scope') is not None and compare(row['scope'])!=compare(scope))):
         raise ValueError('historical stage measurement context changed')
     verify_resources(resources,scope)
-    binding=row.get('binding',{})
-    if binding.get('bound_expression')!=row['expression'] or not binding.get('bindings'):
-        raise ValueError('historical stage requires its exact bound field set')
-    old_fields={(v['dataset_id'],v['field_id'],v['field_type']) for v in binding['bindings'].values()}
+    old_fields={tuple(x) for x in entry['source_fields']}
     compiled=compile_expression(expression_ast(row['expression'],resources),resources,scope)
     if (not compiled['valid'] or compiled['expression']!=row['expression']
             or {(v['dataset_id'],v['field_id'],v['field_type']) for v in compiled['binding']['bindings'].values()}!=old_fields):
