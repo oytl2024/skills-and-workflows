@@ -107,10 +107,29 @@ def collect_probe_preparation(reader,scope,settings,*,period,limit,cursor,exclud
                     excluded=excluded,exposure={} if exposure is None else exposure)
 
 
-def verify_probe_preparation(bundle):
+def verify_probe_preparation(bundle,*,root=None):
     """Do not accept a self-rehashed edited candidate or category."""
+    if bundle.get('campaign_source'):
+        from wqb.research_campaign import verify_campaign_bundle
+        if root is None:raise ValueError('campaign verification requires exact workspace')
+        return verify_campaign_bundle(root,bundle)
     i=bundle['inputs']
     expected=_rebuild(i['responses'],i['scope'],i['settings'],period=i['period'],
                       limit=i['limit'],cursor=i['cursor'],excluded=i['excluded'],exposure=i['exposure'])
     if expected!=bundle:raise ValueError('probe preparation evidence changed')
     return expected
+
+
+def verify_frozen_probe_preparation(bundle, sealed_receipt):
+    # Authenticate historical bytes against an independent Start seal.
+    # Read-only evidence reconstruction, never dispatch authority.
+    if (not isinstance(sealed_receipt,str) or len(sealed_receipt)!=64
+            or bundle.get('receipt_sha256')!=sealed_receipt
+            or _digest({k:v for k,v in bundle.items() if k!='receipt_sha256'})!=sealed_receipt):
+        raise ValueError('historical probe preparation differs from Start seal')
+    plan=bundle['plan']
+    if (plan.get('plan_sha256')!=_digest({k:v for k,v in plan.items() if k!='plan_sha256'})
+            or plan.get('origin')!='deterministic_probe'
+            or plan.get('measurement_period')!=bundle['inputs']['period']):
+        raise ValueError('historical probe plan evidence changed')
+    return bundle

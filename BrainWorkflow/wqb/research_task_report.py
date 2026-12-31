@@ -20,7 +20,7 @@ PLANNING_USAGE_MAX_BYTES = 64_000
 POINT_KEYS = frozenset({'expression', 'regular', 'settings', 'alpha_id', 'expression_hash', 'parent_alpha_id',
     'parent_expression_hash', 'metrics', 'is', 'checks', 'failed', 'pending', 'hard_pass', 'score', 'signal',
     'status', 'outcome', 'decision', 'comparison', 'reason', 'node_id', 'arm_id', 'timestamp', 'created_at',
-    'error', 'errors', 'benchmark_label', 'classification', 'check_summary'})
+    'error', 'errors', 'benchmark_label', 'classification', 'check_summary','campaign_source_reference','campaign_original_scope','campaign_resume_stage','campaign_prior_seed_sha256'})
 SECRET_KEYS = re.compile(r'password|credential|cookie|authorization|api_key|access_token|secret', re.I)
 
 
@@ -502,7 +502,8 @@ def render_report(task: dict) -> str:
     checked_identities = {(point['alpha_id'], point['expression_hash']) for point in points
         if point.get('status') == 'CHECKED' and isinstance(point.get('alpha_id'), str) and point['alpha_id'].strip()
         and isinstance(point.get('expression_hash'), str) and re.fullmatch('[0-9a-f]{64}', point['expression_hash'])}
-    unique_identities = len({digest for _, digest in checked_identities})
+    carried_identities={point['expression_hash'] for point in points if point.get('campaign_source_reference') and point.get('expression_hash')}
+    unique_identities = len({digest for _, digest in checked_identities}-carried_identities)
     cost_evidence = _checkpoint_model_costs(checkpoint_inputs, model_usage_paths)
     try:
         from wqb.console_start import read_start_request
@@ -539,7 +540,8 @@ def render_report(task: dict) -> str:
     cost_evidence['checkpoint_tokens_per_checked_identity'] = (
         measured / unique_identities if complete_local and unique_identities else None)
     metadata.update(report_version=1, point_count=len(points), error_count=len(errors),
-                    unique_checked_observation_count=len(checked_identities),
+                      **(dict(reused_historical_identity_count=len(carried_identities),checked_context_count=len(checked_identities)) if carried_identities else {}),
+                    unique_checked_observation_count=len({pair for pair in checked_identities if pair[1] not in carried_identities}),
                     unique_checked_simulation_identity_count=unique_identities,
                     planning_tokens=_planning_tokens(usage_paths), planning_tool_usage=tool_usage,
                     model_cost_evidence=cost_evidence,

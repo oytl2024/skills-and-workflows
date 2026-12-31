@@ -453,9 +453,9 @@ def _transform_errors(parent: dict, child: dict, policy: dict, frozen_search: di
     """Input: measured rows/comparison policy/frozen search dicts. Output: deterministic transform proof errors."""
     from pathlib import Path
     from wqb.repair_search import prepare_search
-    if not isinstance(frozen_search, dict) or set(frozen_search) != {'policy', 'history'}:
+    if not isinstance(frozen_search, dict) or set(frozen_search) not in ({'policy', 'history'},{'policy','history','excluded_identities'}):
         return ['missing_frozen_transform_search']
-    result = prepare_search(Path('.'), parent, frozen_search['history'], 1, frozen_search['policy'])
+    result = prepare_search(Path('.'), parent, frozen_search['history'], 1, frozen_search['policy'],excluded=frozen_search.get('excluded_identities',()))
     if result['status'] != 'validated' or len(result['variants']) != 1:
         return ['invalid_frozen_transform_search']
     expected = result['variants'][0]

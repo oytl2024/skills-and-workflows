@@ -50,6 +50,16 @@ class MetricDirectedRepairTests(unittest.TestCase):
         """Input: optional history list/allowance int. Output: deterministic plan dict, no IO."""
         return prepare_search(Path('unused'), self.parent, [] if history is None else history, allowance, self.policy)
 
+    def test_account_identity_exclusions_skip_old_repair_without_faking_history(self):
+        self.parent['metrics']['turnover']=.7
+        original=self.plan()
+        first=original['variants'][0]['expression_hash']
+        self.assertGreater(len(original['variants']),1)
+        result=prepare_search(Path('unused'),self.parent,[],1,self.policy,excluded=(first,))
+        self.assertEqual(result['status'],'validated')
+        self.assertNotEqual(result['variants'][0]['expression_hash'],first)
+        self.assertEqual(result['variants'][0]['expression_hash'],original['variants'][1]['expression_hash'])
+
     def test_same_failed_fitness_selects_distinct_low_high_turnover_rules(self):
         self.parent['metrics']['turnover'] = .1
         low = self.plan()

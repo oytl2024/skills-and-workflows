@@ -28,6 +28,145 @@ class ProbeRuntimeTests(unittest.TestCase):
                 hard_pass=False,failed=['LOW_SHARPE','LOW_FITNESS'],pending=[],metrics=dict(sharpe=1.1,fitness=.65,returns=.03,turnover=.2)))
         self.client=Mock()
 
+    def test_reverse_probe_is_measured_once_and_only_actual_result_becomes_anchor(self):
+        from wqb.probe_runtime import execute_probe_step,read_measured_probe,verify_probe_dispatch
+        from wqb.probe_plan import prepare_reverse_probe_plan
+        from wqb.generator import simulation_payload
+        _,_,resources,_=fixture()
+        self.bundle['inputs']=dict(resources=resources)
+        rows=deepcopy(self.rows)
+        rows[0]['metrics'].update(sharpe=-1.4,fitness=-.7,returns=-.03)
+        rows[1]['metrics'].update(sharpe=.1,fitness=.02,returns=.002)
+        reverse=prepare_reverse_probe_plan(self.plan,rows,resources,PERIOD,limit=8)
+        c=reverse['candidates'][0]
+        actual=dict(rows[0],alpha_id='reversed',expression=c['expression'],expression_hash=c['simulation_identity'],
+                    metrics=dict(sharpe=1.3,fitness=.8,returns=.027,turnover=.3))
+        posted=[]
+        def dispatch(client,payload):
+            self.assertTrue(verify_probe_dispatch(self.run,payload))
+            client.before_simulation_reservation(self.run,payload)
+            posted.extend(payload if isinstance(payload,list) else [payload])
+            return self.location
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed'),
+              patch('wqb.probe_runtime._allowance',return_value=10),
+              patch('wqb.scout_rounds._ledger',return_value={}),
+              patch('wqb.probe_runtime._accepted_location',return_value=self.location),
+              patch('wqb.cli.build_client',return_value=self.client),
+              patch('wqb.simulator.submit_multisimulation',side_effect=dispatch),
+              patch('wqb.simulator.submit_simulation',side_effect=dispatch),
+              patch('wqb.probe_runtime._poll_batch',side_effect=[rows,[actual]])):
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'checked_batch')
+            self.assertEqual(read_measured_probe(self.run,allow_partial=True)['result']['status'],'awaiting_evidence')
+            from wqb.probe_start import project_probe_rows
+            with (patch('wqb.probe_start.verify_prepared_probe_lane',return_value=self.bundle),
+                  patch('wqb.console_start.read_start_request',return_value={}),
+                  patch('wqb.research_group.group_for_run',return_value={})):
+                projected=project_probe_rows(self.run,{'knowledge_root':str(self.run)})
+            self.assertEqual(len(projected),3)
+            self.assertEqual(projected[-1]['state'],'PLANNED')
+            self.assertEqual(projected[-1]['reason'],'Sign confirmation probe')
+
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'anchor_selected')
+            proof=read_measured_probe(self.run)
+            self.assertEqual(proof['rows'],rows+[actual])
+            self.assertEqual(proof['result']['anchor']['row'],actual)
+            self.assertEqual(proof['result']['anchor']['signal_direction'],-1)
+            self.assertEqual(proof['result']['anchor']['parent_simulation_identity'],rows[0]['expression_hash'])
+            self.assertEqual(posted[-1],simulation_payload(c['settings'],c['expression']))
+            self.assertEqual(len(posted),3)
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'anchor_selected')
+            self.assertEqual(len(posted),3)
+            from wqb.probe_runtime import verified_probe_observations
+            self.assertEqual(len(verified_probe_observations(self.run)),3)
+
+    def test_reverse_unknown_post_does_not_reissue_or_fabricate_a_measurement(self):
+        from wqb.probe_runtime import execute_probe_step,read_measured_probe,verify_probe_dispatch
+        from requests import Timeout
+        _,_,resources,_=fixture()
+        self.bundle['inputs']=dict(resources=resources)
+        rows=deepcopy(self.rows)
+        rows[0]['metrics'].update(sharpe=-1.4,fitness=-.7,returns=-.03)
+        parent_ids={c['simulation_identity'] for c in self.plan['candidates']}
+        def location(run,identity):
+            if identity not in parent_ids:raise ValueError('unknown acceptance')
+            return self.location
+        def unknown(client,payload):
+            self.assertTrue(verify_probe_dispatch(self.run,payload))
+            raise Timeout('fictional lost POST')
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed'),
+              patch('wqb.probe_runtime._allowance',return_value=10),
+              patch('wqb.scout_rounds._ledger',return_value={}),
+              patch('wqb.probe_runtime._accepted_location',side_effect=location),
+              patch('wqb.cli.build_client',return_value=self.client),
+              patch('wqb.simulator.submit_multisimulation',return_value=self.location) as base_post,
+              patch('wqb.simulator.submit_simulation',side_effect=unknown) as reverse_post,
+              patch('wqb.probe_runtime._poll_batch',return_value=rows)):
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'checked_batch')
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'awaiting_recovery')
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'unresolved')
+            proof=read_measured_probe(self.run,allow_partial=True)
+            self.assertEqual(proof['rows'],rows)
+            self.assertEqual(proof['incomplete_batches'][0]['status'],'unresolved_acceptance')
+            self.assertEqual(proof['result']['status'],'awaiting_evidence')
+            self.assertEqual(base_post.call_count,1)
+            self.assertEqual(reverse_post.call_count,1)
+
+    def test_child_checkpoint_preserves_other_measured_children_after_pending(self):
+        from wqb.probe_runtime import execute_probe_step, read_measured_probe
+        from wqb.measurement_window import _pending
+        from types import SimpleNamespace
+        candidates=self.plan['candidates']
+        matches=[(dict(expression_hash=c['simulation_identity']),self.rows[i]['alpha_id'],{})
+                 for i,c in enumerate(candidates)]
+        summary=SimpleNamespace(hard_pass=False,metrics={},failed=[],pending=[],warnings=[])
+        receipts={r['alpha_id']:r for r in self.rows}
+        def measure(client,alpha_id,**kw):
+            if alpha_id==self.rows[0]['alpha_id'] and measure.calls==0:
+                measure.calls+=1
+                raise _pending(alpha_id,'PNL not ready within bounded attempts/deadline')
+            return summary
+        measure.calls=0
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed'),
+              patch('wqb.probe_runtime._allowance',return_value=10),
+              patch('wqb.probe_runtime._accepted_location',return_value=self.location),
+              patch('wqb.cli.build_client',return_value=self.client),
+              patch('wqb.simulator.submit_multisimulation',return_value=self.location) as post,
+              patch('wqb.simulator.poll_simulation',return_value={}),
+              patch('wqb.simulator.resolve_multisimulation_alpha_ids',return_value=list(receipts)),
+              patch('wqb.cli._match_frozen_inflight',return_value=matches),
+              patch('wqb.checker.fetch_check_summary',side_effect=measure) as fetch,
+              patch('wqb.tree_runtime.measured_row',side_effect=lambda row,lane: deepcopy(receipts[row['alpha_id']]))):
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'awaiting_recovery')
+            proof=read_measured_probe(self.run,allow_partial=True)
+            self.assertEqual(proof['rows'],self.rows[1:])
+            from wqb.probe_start import project_probe_rows
+            with (patch('wqb.probe_start.verify_prepared_probe_lane',return_value=self.bundle),
+                  patch('wqb.console_start.read_start_request',return_value={}),
+                  patch('wqb.research_group.group_for_run',return_value={})):
+                projected=project_probe_rows(self.run,{'knowledge_root':str(self.run)})
+            self.assertEqual([r['state'] for r in projected],['UNRESOLVED','CHECKED'])
+
+            from wqb.probe_runtime import verified_probe_observations
+            observations=verified_probe_observations(self.run,allow_partial=True)
+            self.assertEqual([row['alpha_id'] for row in observations],[self.rows[1]['alpha_id']])
+            self.assertEqual(observations[0]['bindings'],candidates[1]['compiler_receipt']['binding']['bindings'])
+
+            self.assertEqual(proof['incomplete_batches'][0]['identities'],[candidates[0]['simulation_identity']])
+            failure=json.loads((self.run/'probe_runtime'/'batch-0'/'unresolved.json').read_text())
+            self.assertEqual(failure['measurement_reason'],'PNL not ready within bounded attempts/deadline')
+            self.assertEqual(failure['alpha_id'],self.rows[0]['alpha_id'])
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'anchor_selected')
+            self.assertEqual(read_measured_probe(self.run)['rows'],self.rows)
+            self.assertEqual(post.call_count,1)
+            self.assertEqual([call.args[1] for call in fetch.call_args_list],
+                             [self.rows[0]['alpha_id'],self.rows[1]['alpha_id'],self.rows[0]['alpha_id']])
+
     def test_probe_posts_once_uses_same_accepted_read_and_never_posts_after_checked(self):
         from wqb.probe_runtime import execute_probe_step
         from wqb.generator import simulation_payload
@@ -173,6 +312,36 @@ class ProbeRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):verify_probe_dispatch(self.run,list(reversed(payloads)))
             (workdir/'unresolved.json').write_text(json.dumps(dict(error_type='ReadTimeout')))
             with self.assertRaises(ValueError):verify_probe_dispatch(self.run,payloads)
+
+    def test_partial_probe_progress_keeps_verified_prefix_without_fabricating_outcome(self):
+        import inspect
+        from wqb.probe_runtime import read_measured_probe
+        from wqb.probe_plan import _digest
+        self.assertIn('allow_partial',inspect.signature(read_measured_probe).parameters)
+        for offset,c in enumerate(self.plan['candidates']):
+            workdir=self.run/'probe_runtime'/f'batch-{offset}';workdir.mkdir(parents=True)
+            claim=dict(preparation_sha256=self.bundle['receipt_sha256'],offset=offset,
+                       candidates=[c['simulation_identity']])
+            (workdir/'execution.json').write_text(json.dumps(claim))
+            if offset==0:
+                record=dict(claim=claim,location_sha256=_digest(self.location),rows=self.rows[:1])
+                (workdir/'results.json').write_text(json.dumps(record))
+                (workdir/'checked.json').write_text(json.dumps(dict(results_sha256=_digest(record))))
+            else:
+                (workdir/'unresolved.json').write_text(json.dumps(dict(error_type='RequestException')))
+        with (patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.CONSERVATIVE_BATCH_CEILING',1),
+              patch('wqb.probe_runtime._accepted_location',return_value=self.location)):
+            with self.assertRaises((ValueError,OSError)):read_measured_probe(self.run)
+            progress=read_measured_probe(self.run,allow_partial=True)
+            self.assertEqual(progress['rows'],self.rows[:1])
+            self.assertEqual(progress['result']['status'],'awaiting_evidence')
+            self.assertNotIn('anchor',progress['result'])
+            self.assertEqual(progress['incomplete_batches'],[dict(offset=1,status='accepted_unresolved',identities=[self.plan['candidates'][1]['simulation_identity']])])
+            first=self.run/'probe_runtime'/'batch-0'/'results.json'
+            altered=json.loads(first.read_text());altered['rows'][0]['metrics']['sharpe']=9.
+            first.write_text(json.dumps(altered))
+            with self.assertRaises(ValueError):read_measured_probe(self.run,allow_partial=True)
 
     def test_probe_history_is_reconstructed_not_a_fabricated_economic_comparison(self):
         from wqb.probe_runtime import read_measured_probe

@@ -99,3 +99,33 @@ class ProbePlanTests(unittest.TestCase):
         with self.assertRaises(ValueError):select_probe_anchor(plan,wrong,period)
         wrong=deepcopy(rows);wrong[2]['alpha_id']=wrong[1]['alpha_id']
         with self.assertRaises(ValueError):select_probe_anchor(plan,wrong,period)
+
+
+    def test_strong_negative_signal_requires_real_compiled_reverse_measurement(self):
+        from wqb.probe_plan import prepare_probe_plan,select_probe_anchor,prepare_reverse_probe_plan
+        fields,ops,resources,settings=fixture()
+        plan=prepare_probe_plan(fields,ops,resources,SCOPE,settings,period=PERIOD,limit=3,cursor=0)
+        rows=[]
+        for i,c in enumerate(plan['candidates']):
+            s,f,r=[(-1.4,-.7,-.03),(-.1,-.02,-.005),(.7,.24,.03)][i]
+            rows.append(dict(status='CHECKED',alpha_id=f'a{i}',expression_hash=c['simulation_identity'],
+                expression=c['expression'],settings=settings,scope=SCOPE,test_period=PERIOD,
+                measurement_period=PERIOD,hard_pass=False,failed=['LOW_SHARPE','LOW_FITNESS'],
+                pending=[],metrics=dict(sharpe=s,fitness=f,returns=r,turnover=.2)))
+        reverse=prepare_reverse_probe_plan(plan,rows,resources,PERIOD,limit=3)
+        self.assertEqual(len(reverse['candidates']),1)
+        candidate=reverse['candidates'][0]
+        self.assertEqual(candidate['parent_simulation_identity'],rows[0]['expression_hash'])
+        self.assertTrue(candidate['compiler_receipt']['valid'])
+        self.assertEqual(candidate['compiler_receipt']['ast']['operator'],'-')
+        self.assertEqual(candidate['settings'],settings)
+        self.assertNotEqual(candidate['simulation_identity'],rows[0]['expression_hash'])
+        self.assertEqual(select_probe_anchor(reverse,[],PERIOD)['status'],'awaiting_evidence')
+        self.assertEqual(prepare_reverse_probe_plan(plan,rows,resources,PERIOD,limit=3,
+                         excluded=[candidate['simulation_identity']])['candidates'],[])
+        measured=dict(rows[0],alpha_id='actual-reversed',expression_hash=candidate['simulation_identity'],
+                      expression=candidate['expression'],metrics=dict(sharpe=.2,fitness=.03,returns=.002,turnover=.2))
+        self.assertEqual(select_probe_anchor(reverse,[measured],PERIOD)['status'],'no_promising_signal')
+        wrong=deepcopy(rows);wrong[0]['settings']=dict(settings,decay=99)
+        with self.assertRaises(ValueError):
+            prepare_reverse_probe_plan(plan,wrong,resources,PERIOD,limit=3)

@@ -1,0 +1,382 @@
+"""Durable scoped evidence projection over existing task and lane receipts.
+
+No new database, dispatch permission, submitted-pool assertion, or task revival.
+A Region/Delay campaign contains distinct execution settings and periods;
+comparability is narrower than membership in the campaign.
+"""
+from pathlib import Path
+
+from wqb.research_tasks import canonical_runs_root, list_tasks, _safe
+
+
+def _same_campaign(scope, other):
+    return (isinstance(other,dict) and type(other.get('delay')) is int
+            and other.get('region')==scope['region'] and other['delay']==scope['delay'])
+
+
+def _nominal_pairs(resources):
+    from wqb.data_preparation import measurement_semantics
+    return {(field.get('dataset_id'),field.get('field_id',field.get('id')))
+            for field in resources.get('field_rows',[]) if not field.get('description_truncated')
+            and measurement_semantics(field.get('description',field.get('field_description')))=='nominal'}
+
+
+def project_probe_campaign(root, scope, settings, period):
+    from wqb.research_group import read_group
+    from wqb.probe_runtime import read_measured_probe, _authority
+    from wqb.probe_plan import _digest
+    if (not isinstance(scope,dict) or not isinstance(scope.get('region'),str)
+            or not scope['region'] or type(scope.get('delay')) is not int
+            or not isinstance(settings,dict) or not isinstance(period,dict)):
+        raise ValueError('campaign requires explicit scoped comparison settings and period')
+    root=canonical_runs_root(root)
+    result=dict(region=scope['region'],delay=scope['delay'],dispatch_authority=False,
+                attempts=[],observations=[],pending=[],unscorable=[],technical_rejections=[],quarantined=[],carried_sources=[])
+    for task in list_tasks(root):
+        selection=task.get('selection',{})
+        if not _same_campaign(scope,selection.get('scope')):continue
+        task_id=task['task_id']
+        attempt=dict(task_id=task_id,status=task['status'],lanes=[])
+        result['attempts'].append(attempt)
+        if not task.get('group_dir'):continue
+        try:
+            owner=_safe(Path(task['runs_root']))
+            groupdir=_safe(Path(task['group_dir']))
+            if owner.name!='runs' or owner.parent.parent!=root/'research_tasks' or groupdir.parent.parent!=owner:
+                raise ValueError('campaign task group is outside registered owner')
+            group=read_group(groupdir)
+            if Path(group['group_dir'])!=groupdir:raise ValueError('campaign group identity changed')
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError,AttributeError) as error:
+            result['quarantined'].append(dict(task_id=task_id,error_type=type(error).__name__))
+            continue
+        for lane in group['lanes']:
+            run_id=lane['run_id']
+            ref=dict(task_id=task_id,run_id=run_id)
+            try:
+                run=_safe(owner/run_id)
+                if run.parent!=owner:raise ValueError('campaign lane outside owner')
+                if not _safe(run/'runtime/probe_preparation.json').is_file():continue
+                original=_authority(run,readonly=True)
+                proof=read_measured_probe(run,allow_partial=True)
+                inputs=original['inputs']
+                if original.get('campaign_source'):
+                    attempt['lanes'].append(dict(ref,status=proof['result']['status'],measured_count=0,evidence=proof['evidence']))
+                    # A completed scientific attempt spends this continuation opportunity, not its parent backtest.
+                    if (task['status'] in ('completed_no_candidate','failed','stalled','awaiting_submission','stopped') and proof.get('campaign_source_reference')
+                            and (run/'scout_rounds/finish.json').is_file()):
+                        result['carried_sources'].append(proof['campaign_source_reference'])
+                    continue
+                if (proof['preparation_sha256']!=original['receipt_sha256']
+                        or not _same_campaign(scope,inputs['scope'])):
+                    raise ValueError('historical campaign scope or receipt changed')
+                # as_of is the resource observation timestamp, not a simulation
+                # setting. Preserve it in the original proof and require new
+                # resource binding before using it in a new execution context.
+                target_scope={k:v for k,v in scope.items() if k!='as_of'}
+                historical_scope={k:v for k,v in inputs['scope'].items() if k!='as_of'}
+                comparable=(historical_scope==target_scope and inputs['settings']==settings and inputs['period']==period)
+                ref=dict(ref,preparation_sha256=proof['preparation_sha256'],comparable=comparable,
+                         requires_resource_revalidation=inputs['scope']!=scope)
+                rows=proof['rows']+proof.get('unscorable',[])
+                if any(row['scope']!=inputs['scope'] or row['settings']!=inputs['settings']
+                       or row['measurement_period']!=inputs['period'] or row['test_period']!=inputs['period']
+                       for row in rows):
+                    raise ValueError('campaign historical measurement context changed')
+                attempt['lanes'].append(dict(ref,status=proof['result']['status'],
+                    measured_count=len(proof['rows']),evidence=proof['evidence']))
+                nominal=_nominal_pairs(inputs.get('resources',{}))
+                nominal_ids={c['simulation_identity'] for c in original.get('plan',{}).get('candidates',[])+proof.get('reverse_plan',{}).get('candidates',[])
+                             if any((f['dataset_id'],f['field_id']) in nominal for f in c['compiler_receipt'].get('used_fields',[]))}
+                result['observations'].extend(dict(ref,row=row,known_nominal=row['expression_hash'] in nominal_ids,
+                    source_reference=dict(task_id=task_id,run_id=run_id,
+                    preparation_sha256=proof['preparation_sha256'],expression_hash=row['expression_hash'],
+                    alpha_id=row['alpha_id'],row_sha256=_digest(row))) for row in proof['rows'])
+                result['unscorable'].extend(dict(ref,row=row) for row in proof.get('unscorable',[]))
+                result['pending'].extend(dict(ref,**item) for item in proof.get('incomplete_batches',[]))
+                result['technical_rejections'].extend(dict(ref,identity=identity)
+                    for identity in proof.get('technical_rejections',[]))
+            except (OSError,ValueError,KeyError,TypeError,RuntimeError,AttributeError,RecursionError) as error:
+                result['quarantined'].append(dict(ref,error_type=type(error).__name__))
+    return result
+
+
+def verify_campaign_probe_source(root,reference,scope,settings,period,resources):
+    """Re-authenticate one immutable historical observation and rebind its actual AST.
+
+    This establishes a possible empirical parent, not permission to dispatch,
+    current correlation evidence, or submission qualification.
+    """
+    from wqb.research_tasks import read_task,TERMINAL
+    from wqb.probe_plan import _digest
+    from wqb.probe_runtime import _authority,read_measured_probe
+    from wqb.scout_rounds import _accepted_location
+    from wqb.expression_tools import compile_expression
+    from wqb.cli import simulation_identity_hash
+    if (not isinstance(reference,dict) or set(reference)!={'task_id','run_id','preparation_sha256','expression_hash','alpha_id','row_sha256'}
+            or any(not isinstance(v,str) or not v for v in reference.values())):
+        raise ValueError('invalid campaign source reference')
+    root=canonical_runs_root(root)
+    task=read_task(root,reference['task_id'])
+    if task['status'] not in TERMINAL:raise ValueError('source task has not reached a terminal state')
+    owner=_safe(Path(task['runs_root']))
+    run=_safe(owner/reference['run_id'])
+    if run.parent!=owner:raise ValueError('campaign source lane outside original task')
+    bundle=_authority(run,readonly=True)
+    if bundle.get('campaign_source'):raise ValueError('historical source must reference original measurement owner')
+    proof=read_measured_probe(run,allow_partial=True)
+    inputs=bundle['inputs']
+    identity=reference['expression_hash']
+    if (bundle['receipt_sha256']!=reference['preparation_sha256'] or proof['preparation_sha256']!=bundle['receipt_sha256']
+            or {k:v for k,v in inputs['scope'].items() if k!='as_of'}!={k:v for k,v in scope.items() if k!='as_of'}
+            or inputs['settings']!=settings or inputs['period']!=period):
+        raise ValueError('campaign source context is not comparable')
+    rows=[row for row in proof['rows'] if row['expression_hash']==identity]
+    if len(rows)!=1:raise ValueError('source measurement is missing or ambiguous')
+    row=rows[0]
+    if (_digest(row)!=reference['row_sha256'] or row['alpha_id']!=reference['alpha_id']
+            or row['scope']!=inputs['scope'] or row['settings']!=settings
+            or row['measurement_period']!=period or row['test_period']!=period):
+        raise ValueError('campaign source measurement changed')
+    candidates=[c for c in bundle['plan']['candidates']+proof.get('reverse_plan',{}).get('candidates',[])
+                if c['simulation_identity']==identity]
+    if len(candidates)!=1 or candidates[0]['expression']!=row['expression']:
+        raise ValueError('campaign source compiler receipt missing or ambiguous')
+    source=candidates[0]
+    compiled=compile_expression(source['compiler_receipt']['ast'],resources,scope)
+    if (not compiled['valid'] or compiled['expression']!=row['expression']
+            or simulation_identity_hash(compiled['expression'],settings)!=identity):
+        raise ValueError('campaign source cannot be bound to current scoped resources')
+    bindings=compiled['binding']['bindings'].values()
+    used={(v['dataset_id'],v['field_id']) for v in bindings}
+    if used & _nominal_pairs(resources):
+        raise ValueError('nominal identifier is not a numerical research seed')
+    location=_accepted_location(run,identity)
+    return dict(source_reference=reference,row=row,source_candidate=source,current_compiler_receipt=compiled,
+                original_location=location,submission_qualified=False)
+
+
+def verify_campaign_pending_source(root,reference,scope):
+    """Resolve only a positively accepted, unresolved historical simulation.
+
+    The returned original candidate and location are for a bounded read-only
+    reconciliation, never a simulation POST or mutation of the old task.
+    """
+    from wqb.research_tasks import read_task,TERMINAL
+    from wqb.probe_runtime import _authority,read_measured_probe
+    from wqb.scout_rounds import _accepted_location
+    if (not isinstance(reference,dict) or set(reference)!={'task_id','run_id','preparation_sha256','expression_hash'}
+            or any(not isinstance(v,str) or not v for v in reference.values())):
+        raise ValueError('invalid pending source reference')
+    root=canonical_runs_root(root)
+    task=read_task(root,reference['task_id'])
+    if task['status'] not in TERMINAL:raise ValueError('pending source task is not terminal')
+    owner=_safe(Path(task['runs_root']))
+    run=_safe(owner/reference['run_id'])
+    if run.parent!=owner:raise ValueError('pending source lane outside original task')
+    bundle=_authority(run,readonly=True)
+    proof=read_measured_probe(run,allow_partial=True)
+    identity=reference['expression_hash']
+    if (bundle['receipt_sha256']!=reference['preparation_sha256'] or proof['preparation_sha256']!=bundle['receipt_sha256']
+            or not _same_campaign(scope,bundle['inputs']['scope'])):
+        raise ValueError('pending source receipt or region/delay changed')
+    batches=[batch for batch in proof.get('incomplete_batches',[]) if identity in batch['identities']]
+    if len(batches)!=1 or batches[0]['status']!='accepted_unresolved':
+        raise ValueError('pending source has no positively accepted unresolved submission')
+    candidates=[c for c in bundle['plan']['candidates']+proof.get('reverse_plan',{}).get('candidates',[])
+                if c['simulation_identity']==identity]
+    if len(candidates)!=1:raise ValueError('pending candidate identity missing or ambiguous')
+    location=_accepted_location(run,identity)
+    return dict(source_reference=reference,candidate=candidates[0],original_location=location,
+                read_only=True,dispatch_authority=False)
+
+
+def campaign_probe_backlog(root,snapshot):
+    """Priorities for a subsequent normal Start; never dispatch authority.
+
+    Pending accepted reads are distinct from measured signals. The historical
+    source must still be re-proved and rebound before use, and submission-only
+    checks must be refreshed independently.
+    """
+    from wqb.research_tasks import TERMINAL,read_task
+    from wqb.benchmark import benchmark_alpha_record
+    terminal={t['task_id'] for t in snapshot['attempts'] if t['status'] in TERMINAL}
+    pending=[]
+    for batch in snapshot['pending']:
+        if batch['task_id'] not in terminal or batch['status']!='accepted_unresolved':continue
+        pending.extend(dict(task_id=batch['task_id'],run_id=batch['run_id'],
+                       preparation_sha256=batch['preparation_sha256'],expression_hash=identity)
+                       for identity in batch['identities'])
+    ranked=[]
+    used={ref['expression_hash'] for ref in snapshot.get('carried_sources',[])}
+    for observation in snapshot['observations']:
+        if not observation['comparable'] or observation['task_id'] not in terminal or observation.get('known_nominal'):continue
+        row=observation['row'];m=row['metrics']
+        if row['expression_hash'] in used:continue
+        run=_safe(Path(read_task(root,observation['task_id'])['runs_root'])/observation['run_id'])
+        record=benchmark_alpha_record(row,run_dir=run)
+        if m['returns']>0 and record.label=='hard_pass':
+            stage='qualification_recheck';priority=0
+        elif m['returns']>0 and record.label=='repairable_signal':
+            stage='repair_candidate';priority=1
+        elif (m['returns']>0 and m['sharpe']>=.6 and m['fitness']>=.15 and .01<=m['turnover']<=.70
+              and not any(r.startswith('non_repairable_check:') for r in record.reasons)):
+            stage='scout_candidate';priority=2
+        elif m['sharpe']<=-.6 and m['returns']<0 and abs(m['fitness'])>=.15 and m['turnover']>0:
+            stage='reverse_confirmation';priority=3
+        else:continue
+        item=dict(source_reference=observation['source_reference'],next_stage=stage,
+                  benchmark_label=record.label,submission_qualified=False)
+        ranked.append(((priority,-record.score,-abs(m['sharpe']),row['expression_hash']),item))
+    ranked.sort(key=lambda x:x[0])
+    return dict(read_only_pending=pending,measured_candidates=[item for _,item in ranked],dispatch_authority=False)
+
+
+def _verify_original_source(root,reference):
+    from wqb.research_tasks import read_task,TERMINAL
+    from wqb.probe_runtime import _authority
+    task=read_task(canonical_runs_root(root),reference['task_id'])
+    if task['status'] not in TERMINAL:raise ValueError('original source is not terminal')
+    owner=_safe(Path(task['runs_root']))
+    run=_safe(owner/reference['run_id'])
+    if run.parent!=owner:raise ValueError('source lane outside original owner')
+    inputs=_authority(run,readonly=True)['inputs']
+    return verify_campaign_probe_source(root,reference,inputs['scope'],inputs['settings'],inputs['period'],inputs['resources'])
+
+
+def collect_campaign_source_preparation(root,reader,reference,scope,settings,period,*,settings_choices=False):
+    """Refresh exact source fields through an owned, bounded scoped catalog reader.
+
+    General exploration does not scan hundreds of unrelated fields just to
+    continue an existing measured hypothesis. No POST or research authority.
+    """
+    from wqb.live_research_resources import selected_resources,verify_resources
+    from wqb.probe_plan import _digest
+    if reader.scope!=scope or reader.cache or reader.requests:
+        raise ValueError('campaign preparation requires a fresh scoped resource reader')
+    original=_verify_original_source(root,reference)
+    fields=sorted({(x['dataset_id'],x['field_id']) for x in original['current_compiler_receipt']['used_fields']})
+    if not fields or len(fields)+1>reader.max_requests:
+        raise ValueError('campaign source exceeds bounded current resource allowance')
+    reader.query('get_operators',{})
+    for dataset,field in fields:
+        reader.query('get_datafields',dict(dataset_id=dataset,search=field,limit=50,offset=0))
+    if settings_choices and reader.requests<reader.max_requests:
+        import requests
+        try:reader.query('get_platform_setting_options',{})
+        except requests.HTTPError as error:
+            if error.response is None or error.response.status_code not in (400,404,405):raise
+    resources=selected_resources(list(reader.cache.values()),fields,scope,settings,operators=None)
+    verify_resources(resources,scope)
+    current=verify_campaign_probe_source(root,reference,scope,settings,period,resources)
+    body=dict(source_reference=reference,scope=scope,settings=settings,period=period,
+              resources=resources,responses=list(reader.cache.values()),current_compiler_receipt=current['current_compiler_receipt'],
+              dispatch_authority=False,submission_qualified=False)
+    return dict(body,receipt_sha256=_digest(body))
+
+
+def prior_seed_receipt(root,reference,row):
+    """Authenticate a prior selected Repair incumbent without rewriting old Seed."""
+    from wqb.research_tasks import read_task,TERMINAL
+    from wqb.research_group import _read
+    from wqb.tree_runtime import verify_adaptive_import
+    from wqb.benchmark_rules import load_run_benchmark_rules
+    from wqb.seed_policy import select_seeds
+    from wqb.probe_plan import _digest
+    try:
+        task=read_task(canonical_runs_root(root),reference['task_id'])
+        if task['status'] not in TERMINAL:return None
+        owner=_safe(Path(task['runs_root']));run=_safe(owner/reference['run_id'])
+        if run.parent!=owner:return None
+        path=_safe(run/'stages/scout_seed/seed_selection.json')
+        if not path.is_file():return None
+        saved=_read(path)
+        tree,view=verify_adaptive_import(run,require_publication=False)
+        measured=lambda r:{k:v for k,v in r.items() if k!='benchmark_label'}
+        incumbent=view['incumbent']
+        if (incumbent is None or measured(incumbent)!=measured(row)
+                or saved['tree_digest']!=tree['tree_digest'] or saved['run_id']!=run.name
+                or len(saved['seed_rows'])!=1 or measured(saved['seed_rows'][0])!=measured(row)):
+            return None
+        rules=load_run_benchmark_rules(run)
+        if rules is None:return None
+        expected=select_seeds([row],{},benchmark_rules=rules)
+        if (expected.get('status')!='selected' or len(expected['selected'])!=1
+                or {k:v for k,v in saved.items() if k not in ('seed_rows','run_id','tree_digest')}!=expected):
+            return None
+        return _digest(saved)
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,AttributeError,RecursionError):
+        return None
+
+
+def campaign_source_bundle(root,prepared):
+    """Bind an earlier positive, non-qualified observation to current resources.
+
+    This plan has exactly one historical empirical parent and zero executable
+    probe payloads. Its original accepted ledger is the only measurement proof.
+    """
+    from copy import deepcopy
+    from wqb.live_research_resources import verify_resources,selected_resources
+    from wqb.probe_plan import _digest,select_probe_anchor
+    if prepared.get('receipt_sha256')!=_digest({k:v for k,v in prepared.items() if k!='receipt_sha256'}):
+        raise ValueError('campaign resource receipt changed')
+    scope,settings,period,resources=(prepared[k] for k in ('scope','settings','period','resources'))
+    verify_resources(resources,scope)
+    fields=sorted({(x['dataset_id'],x['field_id']) for x in prepared['current_compiler_receipt']['used_fields']})
+    if selected_resources(prepared['responses'],fields,scope,settings,operators=None)!=resources:
+        raise ValueError('campaign current field provenance differs from response evidence')
+    verified=verify_campaign_probe_source(root,prepared['source_reference'],scope,settings,period,resources)
+    if (prepared['current_compiler_receipt']!=verified['current_compiler_receipt']
+            or prepared.get('dispatch_authority') is not False or prepared.get('submission_qualified') is not False
+            or verified['row'].get('hard_pass') is not False or verified['row']['metrics']['returns']<=0):
+        raise ValueError('campaign parent is not current non-qualified positive research evidence')
+    candidate=dict(deepcopy(verified['source_candidate']),scope=deepcopy(scope),
+                   compiler_receipt=deepcopy(verified['current_compiler_receipt']))
+    plan=dict(origin='deterministic_probe',model_dispatch='not_requested',
+              status='prepared',limit=1,measurement_period=deepcopy(period),candidates=[candidate],
+              campaign_source_sha256=prepared['receipt_sha256'])
+    plan['plan_sha256']=_digest(plan)
+    row=dict(deepcopy(verified['row']),scope=deepcopy(scope))
+    if select_probe_anchor(plan,[row],period)['status']!='anchor_selected':
+        raise ValueError('campaign parent is not a promising measured anchor')
+    inputs=dict(scope=deepcopy(scope),settings=deepcopy(settings),period=deepcopy(period),
+                resources=deepcopy(resources),responses=deepcopy(prepared['responses']),limit=1)
+    seed=prior_seed_receipt(root,prepared['source_reference'],verified['row'])
+    body=dict(status='prepared',origin='deterministic_probe',model_dispatch='not_requested',
+              inputs=inputs,plan=plan,campaign_source=deepcopy(prepared),
+              **(dict(prior_seed_sha256=seed) if seed else {}))
+    return dict(body,receipt_sha256=_digest(body))
+
+
+def verify_campaign_bundle(root,bundle):
+    expected=campaign_source_bundle(root,bundle['campaign_source'])
+    if expected!=bundle:raise ValueError('campaign prepared parent differs from original receipt')
+    return expected
+
+
+def campaign_parent_proof(run,bundle,*,allow_partial=False):
+    """Produce a local comparison view of the old observation, never new WQ evidence."""
+    from copy import deepcopy
+    from wqb.probe_plan import _digest,select_probe_anchor
+    from wqb.research_group import _read
+    source=bundle['campaign_source']
+    ref=source['source_reference']
+    marker=run/'probe_runtime/campaign_use.json'
+    use=dict(preparation_sha256=bundle['receipt_sha256'],source_reference=ref)
+    plan=bundle['plan']
+    if not marker.is_file():
+        if not allow_partial:raise ValueError('campaign parent not admitted by owning worker')
+        return dict(preparation_sha256=bundle['receipt_sha256'],rows=[],evidence=[],
+                    result=select_probe_anchor(plan,[],plan['measurement_period'],run_dir=run))
+    if _read(marker)!=use:raise ValueError('campaign parent use receipt changed')
+    verify_campaign_bundle(run.parent,bundle)
+    original=verify_campaign_probe_source(run.parent,ref,source['scope'],source['settings'],source['period'],source['resources'])
+    # Only the resource as_of and local comparison lane change. The original
+    # measurement, expression, settings, metrics, period and receipt are intact.
+    row=dict(deepcopy(original['row']),scope=deepcopy(source['scope']),lane_id=run.name,
+             campaign_source_reference=deepcopy(ref),campaign_original_scope=deepcopy(original['row']['scope']),
+             **(dict(campaign_resume_stage='repair',campaign_prior_seed_sha256=bundle['prior_seed_sha256']) if bundle.get('prior_seed_sha256') else {}))
+    result=select_probe_anchor(plan,[row],source['period'],run_dir=run)
+    if result['status']!='anchor_selected':raise ValueError('campaign measured parent no longer eligible')
+    return dict(preparation_sha256=bundle['receipt_sha256'],rows=[row],result=result,
+                evidence=[dict(campaign_source_reference=ref,use_sha256=_digest(use))],
+                campaign_source_reference=ref,original_location=original['original_location'])

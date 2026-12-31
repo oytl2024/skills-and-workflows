@@ -360,7 +360,7 @@ def _recent_probe_observations(root,tasks,scope,current_probe_run=None):
         try:
             if not _safe(run/'runtime/probe_preparation.json').is_file():continue
             from wqb.probe_runtime import verified_probe_observations
-            observations.extend(islice(verified_probe_observations(run),MAX_PROBES-len(observations)))
+            observations.extend(islice(verified_probe_observations(run,allow_partial=True),MAX_PROBES-len(observations)))
         except (OSError,ValueError,TypeError,KeyError,RuntimeError,RecursionError):
             continue
     return observations

@@ -73,7 +73,7 @@ def _compare_attempt(parent: dict, child: dict, plan: dict, root: Path | None = 
         verify_persisted_search(root, plan)
         evidence = json.loads(Path(plan['receipt_path']).with_suffix('.input.json').read_text(encoding='utf-8'))
         return compare_versions(parent, child, policy,
-                                frozen_search={key: evidence[key] for key in ('policy', 'history')})
+                                frozen_search={key: evidence[key] for key in ('policy', 'history','excluded_identities') if key in evidence})
     return compare_versions(parent, child, policy)
 
 

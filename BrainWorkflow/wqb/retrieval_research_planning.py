@@ -263,7 +263,7 @@ def _resolved_context(task: dict, selection: list[tuple[str, str]], refs: list[d
                 from wqb.research_group import group_for_run
                 round_path=Path(identity['task_directory'])
                 run=round_path.parent.parent
-                bundle=verify_probe_preparation(json.loads(_safe(run,'runtime/probe_preparation.json').read_text(encoding='utf-8')))
+                bundle=verify_probe_preparation(json.loads(_safe(run,'runtime/probe_preparation.json').read_text(encoding='utf-8')),root=run.parent)
                 manifest=json.loads(_safe(run,'run_manifest.json').read_text(encoding='utf-8'))
                 from wqb.scout_rounds import _authority
                 _,_,_,original_config=_authority(run,readonly=True)

@@ -38,6 +38,21 @@ class ProbeResourcePreparationTests(unittest.TestCase):
         resources=result['inputs']['resources']
         verify_resources(resources,SCOPE)
         self.assertEqual(verify_probe_preparation(result),result)
+        # A sealed historical receipt must not depend on today's generator.
+        from unittest.mock import patch
+        from copy import deepcopy
+        from wqb.probe_resource_preparation import verify_frozen_probe_preparation
+        from wqb.probe_plan import _digest
+        sealed=result['receipt_sha256']
+        with patch('wqb.probe_resource_preparation.prepare_probe_plan',
+                   side_effect=AssertionError('historical evidence must not generate a new plan')):
+            self.assertEqual(verify_frozen_probe_preparation(result,sealed),result)
+            edited=deepcopy(result)
+            edited['plan']['candidates'][0]['expression']='tampered'
+            edited['plan']['plan_sha256']=_digest({k:v for k,v in edited['plan'].items() if k!='plan_sha256'})
+            edited['receipt_sha256']=_digest({k:v for k,v in edited.items() if k!='receipt_sha256'})
+            with self.assertRaises(ValueError):
+                verify_frozen_probe_preparation(edited,sealed)
         result['plan']['candidates'][0]['expression']='tampered'
         with self.assertRaises(ValueError):verify_probe_preparation(result)
 

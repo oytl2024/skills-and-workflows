@@ -20,7 +20,7 @@ from wqb.semantic_compilation import _safe
 from wqb.workflow_state import create_initial_state, write_run_state
 
 
-def _check_bundles(bundles, config):
+def _check_bundles(bundles, config, *, root=None):
     scope, period, policy = _parameters(config)
     cap = config.get('task_simulation_cap')
     if (config.get('deterministic_probe') is not True or config.get('incremental_scout') is not True
@@ -30,12 +30,12 @@ def _check_bundles(bundles, config):
     identities = set()
     requested = 0
     for bundle in bundles:
-        verify_probe_preparation(bundle)
+        verify_probe_preparation(bundle,root=root)
         inputs = bundle['inputs']
         if (inputs['scope'] != scope or inputs['period'] != period
                 or inputs['settings'] != build_settings(config)):
             raise ValueError('probe resource and simulation settings differ from Start')
-        requested += inputs['limit']
+        if not bundle.get('campaign_source'):requested += inputs['limit']
         for candidate in bundle['plan']['candidates']:
             identity = candidate['simulation_identity']
             if identity in identities:
@@ -74,9 +74,9 @@ def prepare_probe_group(paths,bundles,selected_option,authority,config):
     """
     from wqb.option_cards import option_card_from_row
     option_card_from_row(selected_option)
-    scope,period,policy=_check_bundles(bundles,config)
+    scope,period,policy=_check_bundles(bundles,config,root=paths.run_root)
     plans=[dict(run_id='lane-'+uuid4().hex,plan_digest=b['receipt_sha256'],
-                minimum_attempts=len(b['plan']['candidates'])+2) for b in bundles]
+                minimum_attempts=(0 if b.get('campaign_source') else len(b['plan']['candidates']))+2) for b in bundles]
     # Recovery after a local group creation is only allowed for the exact
     # existing paused group. Never allocate a replacement research group.
     groups=Path(paths.run_root)/'research_groups'
@@ -90,7 +90,7 @@ def prepare_probe_group(paths,bundles,selected_option,authority,config):
                 or group.get('scout_fork_limit')!=policy['plan_depth']
                 or group.get('scout_launch') is not True
                 or [lane['plan_digest'] for lane in group['lanes']]!=[b['receipt_sha256'] for b in bundles]
-                or [lane.get('minimum_attempts') for lane in group['lanes']]!=[len(b['plan']['candidates'])+2 for b in bundles]):
+                or [lane.get('minimum_attempts') for lane in group['lanes']]!=[(0 if b.get('campaign_source') else len(b['plan']['candidates']))+2 for b in bundles]):
             raise ValueError('existing probe group differs from original Start')
     else:
         group=create_group(paths.run_root,plans,authority,task_simulation_cap=config['task_simulation_cap'],
@@ -121,21 +121,24 @@ def prepare_probe_group(paths,bundles,selected_option,authority,config):
     return dict(group=group,preparation_status='completed')
 
 
-def verify_prepared_probe_lane(paths,run,manifest,group,config):
+def verify_prepared_probe_lane(paths,run,manifest,group,config,*,readonly=False):
     """Read-only proof of a prepared descriptive lane (before or after Start)."""
     from wqb.probe_runtime import verify_probe_binding
     bundle=_read(_safe(run,'runtime/probe_preparation.json'),max_bytes=16_000_000)
     verify_probe_binding(run,bundle,manifest,group,config)
-    verify_probe_preparation(bundle)
+    marker=_safe(run,'runtime/group_initialization.json')
+    if marker.exists() and _read(marker)!=dict(group_id=group['group_id'],
+            manifest_sha256=group['manifest_sha256'],start_manifest_sha256=_digest(manifest)):
+        raise ValueError('probe initialized manifest changed')
+    if readonly and marker.exists():
+        from wqb.probe_resource_preparation import verify_frozen_probe_preparation
+        return verify_frozen_probe_preparation(bundle,manifest['start_snapshot']['probe_preparation_sha256'])
+    verify_probe_preparation(bundle,root=run.parent)
     scope,period,policy=_parameters(config)
     expected=_manifest(paths,run,bundle,manifest['start_snapshot']['selected_option'],config,
                        scope,period,policy,manifest['created_at'])
     if expected!=manifest or bundle['inputs']['settings']!=build_settings(config):
         raise ValueError('probe initial manifest differs from frozen preparation')
-    marker=_safe(run,'runtime/group_initialization.json')
-    if marker.exists() and _read(marker)!=dict(group_id=group['group_id'],
-            manifest_sha256=group['manifest_sha256'],start_manifest_sha256=_digest(manifest)):
-        raise ValueError('probe initialized manifest changed')
     return bundle
 
 
@@ -187,20 +190,43 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
         exposure={row[0]:row[1] for row in profile.get('probe_stats',{}).get('fields',[])}
         # Rotate between independent ordinary tasks and lanes deterministically.
         cursor=int(_digest(owner)[:8],16)
+        from wqb.research_campaign import (project_probe_campaign,campaign_probe_backlog,
+            collect_campaign_source_preparation,campaign_source_bundle)
+        backlog=campaign_probe_backlog(canonical,project_probe_campaign(canonical,scope,build_settings(config),period))
+        available=[x['source_reference'] for x in backlog['measured_candidates'] if x['next_stage'] in ('repair_candidate','scout_candidate')]
+        selected=set();attempted_refs=set()
         bundles=[]
         for index in range(lanes):
             check_cancelled()
             receipt=_safe(directory,f'lane-{index}.json')
             if receipt.exists():
-                bundle=verify_probe_preparation(_read(receipt,max_bytes=16_000_000))
+                bundle=verify_probe_preparation(_read(receipt,max_bytes=16_000_000),root=canonical)
             else:
                 client=WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory)
-                reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=24)
-                bundle=collect_probe_preparation(reader,scope,build_settings(config),period=period,
-                    limit=allowance,cursor=cursor+index,excluded=exclusions,exposure=exposure,settings_choices='repair_diagnostic_catalog' in config)
+                bundle=None
+                attempted=0
+                for ref in available:
+                    if ref['expression_hash'] in selected or ref['expression_hash'] in attempted_refs:continue
+                    if attempted>=2:break
+                    attempted+=1
+                    attempted_refs.add(ref['expression_hash'])
+                    reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=6)
+                    try:
+                        prepared=collect_campaign_source_preparation(canonical,reader,ref,scope,build_settings(config),period,
+                            settings_choices='repair_diagnostic_catalog' in config)
+                        bundle=campaign_source_bundle(canonical,prepared)
+                    except ValueError:
+                        # Current rebind failed; never guess missing fields or replay the historical parent.
+                        continue
+                    break
+                if bundle is None:
+                    reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=24-attempted*6)
+                    bundle=collect_probe_preparation(reader,scope,build_settings(config),period=period,
+                        limit=allowance,cursor=cursor+index,excluded=exclusions,exposure=exposure,settings_choices='repair_diagnostic_catalog' in config)
                 check_cancelled()
                 _write(receipt,bundle)
             bundles.append(bundle)
+            if bundle.get('campaign_source'):selected.add(bundle['campaign_source']['source_reference']['expression_hash'])
             exclusions.update(c['simulation_identity'] for c in bundle['plan']['candidates'])
         check_cancelled()
         prepared=prepare_probe_group(paths,bundles,selected_option,authority,config)
@@ -231,7 +257,7 @@ def verified_probe_initials(root):
         run=Path(root)/lane['run_id']
         manifest=_read(_safe(run,'run_manifest.json'))
         paths=SimpleNamespace(run_root=Path(root),knowledge_root=Path(manifest['knowledge_root']))
-        bundle=verify_prepared_probe_lane(paths,run,manifest,group,config)
+        bundle=verify_prepared_probe_lane(paths,run,manifest,group,config,readonly=True)
         if bundle.get('model_dispatch')!='not_requested':
             raise ValueError('probe initial planning was not model-free')
         origins.append(_safe(run,'runtime/probe_preparation.json'))
@@ -274,16 +300,31 @@ def project_probe_rows(run,manifest):
     from types import SimpleNamespace
     from wqb.console_start import read_start_request
     from wqb.research_group import group_for_run
-    from wqb.probe_runtime import _batch_location,_checked_batch_observations,_checked_rejection
-    from wqb.probe_plan import select_probe_anchor
+    from wqb.probe_runtime import _batch_location,_checked_batch_observations,_checked_rejection,_read_child,_child_path
+    from wqb.probe_plan import select_probe_anchor,unscorable_probe_reason
     from wqb.simulation_request_policy import CONSERVATIVE_BATCH_CEILING
     from wqb.scout_rounds import _history
     run=Path(run).absolute()
     config=read_start_request(run.parent).get('preplanned_config',{})
     group=group_for_run(run)
     paths=SimpleNamespace(run_root=run.parent,knowledge_root=Path(manifest['knowledge_root']))
-    bundle=verify_prepared_probe_lane(paths,run,manifest,group,config)
+    bundle=verify_prepared_probe_lane(paths,run,manifest,group,config,readonly=True)
     plan=bundle['plan']
+    if bundle.get('campaign_source'):
+        from wqb.research_campaign import campaign_parent_proof
+        proof=campaign_parent_proof(run,bundle,allow_partial=True)
+        source=bundle['campaign_source']['source_reference']
+        c=plan['candidates'][0]
+        rows=[dict(expression_hash=c['simulation_identity'],expression=c['expression'],settings=c['settings'],
+                   layer=0,hypothesis=None,reason='Historical measured parent; no new simulation',
+                   state='CHECKED' if proof['rows'] else 'PLANNED',campaign_source_reference=source)]
+        if proof['rows']:rows[0].update(proof['rows'][0])
+        index=1
+        while _safe(run,f'scout_rounds/round-{index}/checked.json').is_file():index+=1
+        if index>1:
+            from wqb.scout_rounds import _history
+            rows.extend(dict(row,state='CHECKED',layer=None,reason='Measured economic Scout') for row in _history(run,index,readonly=True)['rows'] if row['expression_hash']!=source['expression_hash'])
+        return rows
     rows=[];checked=[];rejected=[];unscorable=[]
     for offset in range(0,len(plan['candidates']),CONSERVATIVE_BATCH_CEILING):
         batch=plan['candidates'][offset:offset+CONSERVATIVE_BATCH_CEILING]
@@ -304,6 +345,16 @@ def project_probe_rows(run,manifest):
                 checked.extend(items);unscorable.extend(bad)
                 measured={r['expression_hash']:dict(r,state='CHECKED') for r in items}
                 measured.update({r['expression_hash']:dict(r,state='UNSCORABLE') for r in bad})
+            elif any(_child_path(workdir,c['simulation_identity']).is_file() for c in batch):
+                location=_batch_location(run,batch)
+                for c in batch:
+                    receipt=_read_child(workdir,claim,location,c,plan,plan['measurement_period'],run)
+                    if receipt is None:continue
+                    row=receipt['row']
+                    bad=unscorable_probe_reason(row) is not None
+                    (unscorable if bad else checked).append(row)
+                    measured[row['expression_hash']]=dict(row,state='UNSCORABLE' if bad else 'CHECKED')
+
         for c in batch:
             base=dict(expression_hash=c['simulation_identity'],expression=c['expression'],
                       settings=c['settings'],layer=0,hypothesis=None,reason='Descriptive data probe',
@@ -312,6 +363,23 @@ def project_probe_rows(run,manifest):
                 base.update(measured[c['simulation_identity']])
             rows.append(base)
     select_probe_anchor(plan,checked,plan['measurement_period'],run_dir=run,technical_rejections=rejected,unscorable=unscorable)
+    from wqb.probe_runtime import _read_plan_measurements,_reverse_bundle
+    root=_safe(run,'probe_runtime')
+    if _safe(root,'reverse/plan.json').is_file():
+        base=_read_plan_measurements(run,bundle,root,allow_partial=False)
+        reverse=_reverse_bundle(run,bundle,base,readonly=True)
+        rproof=_read_plan_measurements(run,reverse,_safe(root,'reverse'),allow_partial=True)
+        measured={r['expression_hash']:dict(r,state='CHECKED') for r in rproof['rows']}
+        measured.update({r['expression_hash']:dict(r,state='UNSCORABLE') for r in rproof.get('unscorable',[])})
+        pending={identity:('PLANNED' if batch['status']=='not_started' else 'UNRESOLVED')
+                 for batch in rproof.get('incomplete_batches',[]) for identity in batch['identities']}
+        for c in reverse['plan']['candidates']:
+            identity=c['simulation_identity']
+            state='TECHNICAL_REJECTED' if identity in rproof.get('technical_rejections',[]) else pending.get(identity,'PLANNED')
+            row=dict(expression_hash=identity,expression=c['expression'],settings=c['settings'],layer=0,
+                     hypothesis=None,reason='Sign confirmation probe',state=state)
+            row.update(measured.get(identity,{}))
+            rows.append(row)
     # Display only verified measured economic children. Pending model/POST
     # evidence is represented by ordinary driver status, not a guessed node.
     index=1

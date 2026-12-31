@@ -184,11 +184,11 @@ def _operator(parent, path, value, operator_rows):
     return result
 
 
-def prepare_search(parent: dict, history: list, allowance: int, policy: dict) -> dict:
+def prepare_search(parent: dict, history: list, allowance: int, policy: dict, *, excluded=()) -> dict:
     """Input: measured incumbent/history/allowance/frozen policy. Output: existing deterministic plan schema; no IO/model/API."""
     from wqb.cli import simulation_identity_hash
     from wqb.repair_identity import identity_hash_scheme
-    from wqb.repair_search import _used_identities,ECONOMIC_CONTEXT_KEYS,_failure_evidence,_trigger_evidence
+    from wqb.repair_search import _used_identities,_excluded_identities,ECONOMIC_CONTEXT_KEYS,_failure_evidence,_trigger_evidence
     from wqb.hypothesis_template_compiler import _settings
     result=dict(schema_version=1,planner_kind='deterministic',planner_version=3,status='blocked',variants=[],skipped=[],stop_reason='')
     try:
@@ -197,8 +197,10 @@ def prepare_search(parent: dict, history: list, allowance: int, policy: dict) ->
             raise ValueError('invalid measured parent identity')
         if type(allowance) is not int or not 0<=allowance<=8 or not isinstance(history,list):
             raise ValueError('invalid allowance/history')
-        used=_used_identities(parent,history)
-        result['evidence_digest']=expression_digest(dict(parent=parent,history=history,policy=frozen,allowance=allowance))
+        excluded=sorted(_excluded_identities(excluded))
+        used=_used_identities(parent,history)|set(excluded)
+        result['evidence_digest']=expression_digest(dict(parent=parent,history=history,policy=frozen,allowance=allowance,
+            **(dict(excluded_identities=excluded) if excluded else {})))
         if frozen.get('stop') or parent.get('hard_pass') or allowance==0:
             return dict(result,status='stopped',stop_reason='stopped' if frozen.get('stop') else 'already_qualified' if parent.get('hard_pass') else 'allowance_exhausted')
         if 'diagnostic_catalog' not in frozen and len(history)>=sum(len(rule['grid']) for rule in frozen['rules']):

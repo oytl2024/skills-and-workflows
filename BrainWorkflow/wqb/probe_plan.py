@@ -264,6 +264,48 @@ def select_probe_anchor(plan,rows,period,*,run_dir=None,technical_rejections=(),
     candidate=expected[key];row=seen[key]
     bindings=candidate['compiler_receipt']['binding']['bindings']
     fields=sorted({(v['dataset_id'],v['field_id'],v['field_type']) for v in bindings.values()})
+    direction=dict(signal_direction=-1,parent_simulation_identity=candidate['parent_simulation_identity']) if candidate.get('probe_kind')=='sign_confirmation' else {}
     return dict(result,status='anchor_selected',anchor=dict(row=deepcopy(row),
                  fields=[list(item) for item in fields],feature_id=candidate['feature_id'],
-                 recipe=candidate['recipe'],origin='deterministic_probe',signal_tier=tiers[key]))
+                 recipe=candidate['recipe'],origin='deterministic_probe',signal_tier=tiers[key],**direction))
+
+
+def prepare_reverse_probe_plan(plan,rows,resources,period,*,limit,excluded=(),run_dir=None):
+    """Compile actual sign-confirmation trials from proved negative observations.
+
+    The sign of a past metric is only a triage criterion. No sign-adjusted
+    result is ever manufactured; this plan has no submission authority.
+    """
+    if type(limit) is not int or not 0<=limit<=5000:
+        raise ValueError('reverse probe needs a bounded remaining allowance')
+    select_probe_anchor(plan,rows,period,run_dir=run_dir)
+    candidates={c['simulation_identity']:c for c in plan['candidates']}
+    seen=set(candidates)|set(excluded)
+    negative=[]
+    for row in rows:
+        m=row['metrics']
+        # Fitness magnitude is a screening statistic, not reversed fitness.
+        if m['sharpe']<=-.6 and m['returns']<0 and abs(m['fitness'])>=.15 and m['turnover']>0:
+            negative.append(row)
+    negative.sort(key=lambda r:(r['metrics']['sharpe'],-abs(r['metrics']['fitness']),r['expression_hash']))
+    proposals=[]
+    for row in negative:
+        if len(proposals)>=limit:break
+        parent=candidates[row['expression_hash']]
+        if parent.get('probe_kind')=='sign_confirmation':continue
+        ast=dict(kind='unary',operator='-',input=deepcopy(parent['compiler_receipt']['ast']))
+        compiled=compile_expression(ast,resources,parent['scope'])
+        if not compiled['valid']:continue
+        identity=simulation_identity_hash(compiled['expression'],parent['settings'])
+        if identity in seen:continue
+        seen.add(identity)
+        child=deepcopy(parent)
+        child.update(feature_id=_digest(dict(parent=parent['feature_id'],ast=ast)),
+                     probe_kind='sign_confirmation',parent_simulation_identity=row['expression_hash'],
+                     expression=compiled['expression'],simulation_identity=identity,compiler_receipt=compiled)
+        proposals.append(child)
+    body=dict(origin='deterministic_probe',model_dispatch='not_requested',
+              status='prepared' if proposals else 'no_eligible_probe',
+              measurement_period=deepcopy(period),limit=limit,candidates=proposals,
+              parent_plan_sha256=plan['plan_sha256'],parent_measurements_sha256=_digest(rows))
+    return dict(body,plan_sha256=_digest(body))

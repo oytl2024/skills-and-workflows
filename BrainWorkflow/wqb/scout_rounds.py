@@ -141,11 +141,12 @@ def _probe_initial(run):
         raise ValueError('descriptive probes yielded no eligible measured Scout anchor')
     anchor=result['anchor']
     row=anchor['row']
-    parent=dict(row=row,fields=anchor['fields'],location=_accepted_location(run,row['expression_hash']))
+    parent=dict(row=row,fields=anchor['fields'],location=proof['original_location'] if proof.get('campaign_source_reference') else _accepted_location(run,row['expression_hash']))
     return dict(initial_probe=proof['preparation_sha256'],source_evidence=proof['evidence'],
         probe_origin=dict(hypothesis_status='not_proposed',feature_id=anchor['feature_id'],
             recipe=anchor['recipe'],measured_count=result['measured_count'],identity=row['expression_hash'],
-            **{k:result[k] for k in ('unscorable_count','technical_rejected_count') if k in result}),
+            **{k:result[k] for k in ('unscorable_count','technical_rejected_count') if k in result},
+            **{k:anchor[k] for k in ('signal_direction','parent_simulation_identity') if k in anchor}),
         evaluator_sha256=_digest(_read(_safe(run,'run_manifest.json'))['start_snapshot']['tree_comparison_policy']),
         rows=proof['rows'],parent=parent,comparison=None,rounds=[])
 
@@ -881,6 +882,7 @@ def _finish_rejected_if_known(run,index,history=None):
         if actual.get('probe_origin') is not None:
             from wqb.probe_runtime import read_measured_probe
             probe=read_measured_probe(run)
+            if probe.get('campaign_source_reference'):expected.discard(probe['campaign_source_reference']['expression_hash'])
             expected.update(row['expression_hash'] for row in probe.get('unscorable',[]))
             rejected.update(probe.get('technical_rejections',[]));expected.update(rejected)
         if set(owned)!=expected or any(row.get('submission_status')!='sent' and not (
@@ -901,7 +903,16 @@ def _repair_ready(run,row):
     from wqb.benchmark_rules import load_run_benchmark_rules
     from wqb.research_diagnostics import repair_ready_for_seed
     try:
-        return repair_ready_for_seed(row,run.name,load_run_benchmark_rules(run))
+        rules=load_run_benchmark_rules(run)
+        if row.get('campaign_resume_stage')=='repair':
+            from wqb.probe_runtime import read_measured_probe
+            from wqb.seed_policy import select_seeds
+            proof=read_measured_probe(run)
+            if (rules is not None and proof.get('campaign_source_reference')==row.get('campaign_source_reference')
+                    and proof['result']['anchor']['row']==row
+                    and select_seeds([row],{},benchmark_rules=rules)['status']=='selected'):
+                return True
+        return repair_ready_for_seed(row,run.name,rules)
     except (OSError,ValueError,TypeError,KeyError):
         return False
 

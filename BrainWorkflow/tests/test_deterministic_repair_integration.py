@@ -171,6 +171,14 @@ class DeterministicRepairIntegrationTests(unittest.TestCase):
         self.assertEqual(compare_versions(parent, child, decision, frozen_search=frozen)['outcome'], 'accepted')
         altered = dict(child, expression='invented_signal')
         self.assertEqual(compare_versions(parent, altered, decision, frozen_search=frozen)['outcome'], 'inconclusive')
+        excluded=[variant['expression_hash']]
+        alternate=prepare_search(Path('.'),parent,[],1,helper.policy,excluded=excluded)['variants'][0]
+        alt_child=dict(child,**alternate)
+        alt_decision={key:alternate['decision'][key] for key in ('target_metric','target_direction','edit','value')}
+        alt_decision['turnover_max']=.4
+        self.assertEqual(compare_versions(parent,alt_child,alt_decision,
+                         frozen_search=dict(frozen,excluded_identities=excluded))['outcome'],'accepted')
+
 
     def test_scheduler_uses_accepted_incumbent_not_rejected_child(self):
         from wqb.repair_scheduler import execute_repair_round

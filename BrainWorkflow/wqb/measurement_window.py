@@ -253,6 +253,7 @@ def _pending(alpha_id: str, reason: str) -> requests.RequestException:
     error = requests.RequestException('measurement window pending: ' + reason)
     error.alpha_id = alpha_id
     error.measurement_window_pending = True
+    error.measurement_reason = reason
     return error
 
 

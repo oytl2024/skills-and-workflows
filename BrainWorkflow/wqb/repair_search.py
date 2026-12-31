@@ -844,7 +844,30 @@ def _used_identities(parent: dict, history: list) -> set[str]:
     return used
 
 
-def prepare_search(run: Path, parent: dict, history: list, allowance: int, policy: dict) -> dict:
+def _excluded_identities(excluded):
+    if not isinstance(excluded,(list,tuple,set)) or any(not isinstance(x,str) or len(x)!=64
+                                                       or any(c not in '0123456789abcdef' for c in x) for x in excluded):
+        raise ValueError('Repair exclusion identity malformed')
+    return set(excluded)
+
+
+def _account_exclusions(run):
+    # Positive-only local account identity evidence. It is an exclusion hint,
+    # never a synthetic measurement or authority to bypass reservation gates.
+    from wqb.research_tasks import task_for_root
+    from wqb.research_group import group_for_run,_read
+    from wqb.cli import run_root_expression_hashes
+    owner=task_for_root(Path(run).parent)
+    if owner is None or group_for_run(Path(run)) is None:return []
+    root=owner[0]
+    ledger=root/'research_groups/simulation_reservations.json'
+    used=set(run_root_expression_hashes(root))
+    if ledger.is_file():used.update(_read(ledger))
+    return sorted(_excluded_identities({x for x in used if isinstance(x,str) and len(x)==64
+                                         and all(c in '0123456789abcdef' for c in x)}))
+
+
+def prepare_search(run: Path, parent: dict, history: list, allowance: int, policy: dict, *, excluded=()) -> dict:
     """Input: run Path (context only), measured parent dict, history list, allowance int, policy dict.
 
     Output: deterministic plan dict: status validated|stopped|exhausted|blocked,
@@ -854,7 +877,7 @@ def prepare_search(run: Path, parent: dict, history: list, allowance: int, polic
     """
     if isinstance(policy,dict) and policy.get('schema_version') == 3:
         from wqb.expression_repair import prepare_search as prepare_expression_search
-        return prepare_expression_search(parent,history,allowance,policy)
+        return prepare_expression_search(parent,history,allowance,policy,excluded=excluded)
     result = dict(schema_version=1, planner_kind='deterministic', planner_version=PLANNER_VERSION,
                   status='blocked', variants=[], skipped=[], stop_reason='')
     if type(allowance) is not int or not 0 <= allowance <= MAX_VARIANTS:
@@ -876,9 +899,11 @@ def prepare_search(run: Path, parent: dict, history: list, allowance: int, polic
     if not isinstance(history, list):
         return result | dict(stop_reason='invalid_history')
     try:
-        used = _used_identities(parent, history)
+        excluded=sorted(_excluded_identities(excluded))
+        used = _used_identities(parent, history)|set(excluded)
         result['evidence_digest'] = _digest(dict(parent=parent, policy=frozen,
-            history=sorted(history, key=lambda row: json.dumps(row, sort_keys=True)), allowance=allowance))
+            history=sorted(history, key=lambda row: json.dumps(row, sort_keys=True)), allowance=allowance,
+            **(dict(excluded_identities=excluded) if excluded else {})))
     except (ValueError, TypeError) as exc:
         return result | dict(stop_reason='invalid_history', reason=str(exc))
     if frozen.get('stop') or parent.get('hard_pass') is True or allowance == 0:
@@ -1227,8 +1252,9 @@ def prepare_persisted_search(run: Path, parent: dict, history: list, allowance: 
         raise ValueError('Repair allowance must be 1..8')
     policy, manifest_digest = _frozen_policy(run)
     policy = _materialize_parent(policy, parent)
+    excluded=_account_exclusions(run)
     evidence = dict(parent=parent, history=history, allowance=1, policy=policy,
-                    manifest_sha256=manifest_digest)
+                    manifest_sha256=manifest_digest,**(dict(excluded_identities=excluded) if excluded else {}))
     digest = _digest(evidence)
     directory = Path(run) / 'runtime/repair_decisions'
     path = directory / ('deterministic-' + digest + '.json')
@@ -1236,7 +1262,7 @@ def prepare_persisted_search(run: Path, parent: dict, history: list, allowance: 
                                     'deterministic Repair planning busy'):
         if path.exists():
             return verify_persisted_search(run, json.loads(path.read_text(encoding='utf-8')))
-        result = prepare_search(run, parent, history, 1, policy)
+        result = prepare_search(run, parent, history, 1, policy,**(dict(excluded=excluded) if excluded else {}))
         if result['status'] == 'blocked':
             raise ValueError('deterministic Repair blocked: ' + result['stop_reason'] +
                              (': '+str(result['reason'])[:300] if result.get('reason') else ''))
@@ -1265,7 +1291,7 @@ def verify_persisted_search(run: Path, plan: dict) -> dict:
     if (_digest(evidence) != digest or policy != evidence['policy']
             or manifest_digest != evidence['manifest_sha256']):
         raise ValueError('deterministic Repair frozen evidence changed')
-    rebuilt = prepare_search(run, evidence['parent'], evidence['history'], 1, policy)
+    rebuilt = prepare_search(run, evidence['parent'], evidence['history'], 1, policy,**(dict(excluded=evidence['excluded_identities']) if evidence.get('excluded_identities') else {}))
     variants = rebuilt['variants']
     expected = dict(rebuilt, evidence_digest=digest, status='validated', receipt_path=str(path),
                     decision=variants[0]['decision'] if variants else dict(action='stop', edit='none', value=0))
