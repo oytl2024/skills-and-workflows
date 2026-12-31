@@ -233,7 +233,10 @@ def execute_probe_step(run, config):
                 # A local result-contract ValueError may be repaired without
                 # a new simulation. This is a bounded read-only re-entry only
                 # after every original child has a positively accepted ledger.
-                if (error.get('error_type') not in (_RECOVERABLE_ACCEPTED_READ_ERRORS | {'ValueError'})
+                # Measurement-window pending is raised as RequestException by
+                # the shared checker. The exact accepted-location proof below
+                # is mandatory even for this generic exception; no POST replay.
+                if (error.get('error_type') not in (_RECOVERABLE_ACCEPTED_READ_ERRORS | {'ValueError', 'RequestException'})
                         or _safe(workdir, 'resume.json').exists()):
                     return {'status': 'unresolved'}
                 try:

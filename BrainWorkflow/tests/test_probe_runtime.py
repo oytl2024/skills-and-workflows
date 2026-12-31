@@ -52,6 +52,44 @@ class ProbeRuntimeTests(unittest.TestCase):
             self.assertEqual(post.call_count,1); self.assertEqual(poll.call_count,2)
             self.assertEqual(execute_probe_step(self.run,{})['hypothesis_status'],'not_proposed')
 
+    def test_accepted_measurement_request_exception_resumes_read_once(self):
+        from wqb.probe_runtime import execute_probe_step
+        from wqb.generator import simulation_payload
+        payloads=[simulation_payload(c['settings'],c['expression']) for c in self.plan['candidates']]
+        def dispatch(client,actual):
+            self.assertEqual(actual,payloads)
+            client.before_simulation_reservation(self.run,actual)
+            return self.location
+        # First poll fails after a positively accepted POST; second read reconciles.
+        from requests import RequestException
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed'),
+              patch('wqb.probe_runtime._allowance',return_value=10),
+              patch('wqb.probe_runtime._accepted_location',return_value=self.location),
+              patch('wqb.cli.build_client',return_value=self.client),
+              patch('wqb.simulator.submit_multisimulation',side_effect=dispatch) as post,
+              patch('wqb.probe_runtime._poll_batch',side_effect=[RequestException('measurement window pending'),deepcopy(self.rows)]) as poll):
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'awaiting_recovery')
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'anchor_selected')
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'anchor_selected')
+            self.assertEqual(post.call_count,1); self.assertEqual(poll.call_count,2)
+            self.assertEqual(execute_probe_step(self.run,{})['hypothesis_status'],'not_proposed')
+
+    def test_request_exception_without_accepted_location_never_posts_again(self):
+        from wqb.probe_runtime import execute_probe_step
+        from requests import RequestException
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed'),
+              patch('wqb.probe_runtime._allowance',return_value=10),
+              patch('wqb.probe_runtime._accepted_location',side_effect=ValueError('unknown')),
+              patch('wqb.cli.build_client',return_value=self.client),
+              patch('wqb.simulator.submit_multisimulation',side_effect=RequestException('uncertain POST')) as post):
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'awaiting_recovery')
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'unresolved')
+            self.assertEqual(post.call_count,1)
+
     def test_unknown_dispatch_is_not_resubmitted(self):
         from wqb.probe_runtime import execute_probe_step
         with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+600)}),
