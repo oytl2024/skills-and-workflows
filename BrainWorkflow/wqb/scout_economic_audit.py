@@ -9,8 +9,11 @@ from pathlib import Path
 from wqb.scout_hypothesis import render_economic_hypothesis
 
 AUDIT_FIELDS=('verdict','reason','fixed_variables_assessment','falsifier_assessment','ablation','ablation_reason')
+# The semantic review may use multilingual text. The transport limit is a
+# generous safety bound, not a research-quality gate; request concise prose.
+MAX_AUDIT_RATIONALE_BYTES=4096
 AUDIT_SCHEMA=dict(type='object',required=list(AUDIT_FIELDS),additionalProperties=False,
-                  properties={**{key:dict(type='string') for key in AUDIT_FIELDS},
+                  properties={**{key:dict(type='string',description='Concise assessment; aim for no more than 400 characters.') for key in AUDIT_FIELDS},
                     'verdict':dict(type='string',enum=['pass','revise','reject']),
                     'ablation':dict(type='string',enum=['parent_only','new_variable_only','remove_interaction'])})
 AUDIT_PROMPT=(
@@ -25,7 +28,7 @@ AUDIT_PROMPT=(
     'Choose pass only for a defensible falsifiable hypothesis; revise for a specific correctable gap; '
     'reject for an unsupported mechanism. Predictive evidence is not causal proof. Specify whether '
     'the original measured control is a sufficient ablation or a separate new-variable-only or '
-    'interaction-removed measurement is needed and why. Return concise JSON only.\n'
+    'interaction-removed measurement is needed and why. Aim for at most 400 characters per rationale, but retain essential findings. Return concise JSON only.\n'
 )
 
 def validate_audit(reply):
@@ -35,7 +38,7 @@ def validate_audit(reply):
             'parent_only','new_variable_only','remove_interaction'):
         raise ValueError('economic audit verdict or ablation invalid')
     for k in AUDIT_FIELDS:
-        if not isinstance(reply[k],str) or not reply[k].strip() or len(reply[k].encode('utf-8'))>720:
+        if not isinstance(reply[k],str) or not reply[k].strip() or len(reply[k].encode('utf-8'))>MAX_AUDIT_RATIONALE_BYTES:
             raise ValueError('economic audit requires bounded nonempty rationale')
     return deepcopy(reply)
 

@@ -841,7 +841,7 @@ def _verified_stop(run,index, *, readonly=False):
 
 def _verified_rejected(run,index, *, readonly=False):
     """Bind a known returned invalid draft to its actual measured parent and owner."""
-    from wqb.scout_draft_rejection import verified_returned_rejection
+    from wqb.scout_draft_rejection import verified_returned_rejection, verified_interrupted_audit_rejection
     forks=[]
     directory=_directory(run,index)
     history=_history(run,index,readonly=readonly,hypothesis_forks=forks)
@@ -864,7 +864,8 @@ def _verified_rejected(run,index, *, readonly=False):
             or identity['config'].get('retrieval_review_owner')!=dict(mode='incremental_scout',runs_root=str(run.parent),
                     claim_sha256=_digest(claim),settings=claim['settings'])):
         raise ValueError('Scout rejected draft input context changed')
-    proof=verified_returned_rejection(directory,_digest(claim))
+    verification=(verified_interrupted_audit_rejection if _read(_safe(directory,'outcome.json')).get('status')=='unknown' else verified_returned_rejection)
+    proof=verification(directory,_digest(claim))
     return history, _digest(proof)
 
 
@@ -1034,7 +1035,7 @@ def advance_incremental(run):
             if outcome.is_file() and _read(outcome).get('status')=='stopped':
                 _verified_stop(run,index)
                 return _finish(run,_history(run,index),index,'model_stop')
-            if outcome.is_file() and _read(outcome).get('status')=='blocked':
+            if outcome.is_file() and _read(outcome).get('status') in ('blocked','unknown'):
                 finished=_finish_rejected_if_known(run,index)
                 if finished is not None:
                     return finished
@@ -1131,7 +1132,7 @@ def advance_incremental(run):
         _verified_stop(run,index)
         return _finish(run,history,index,'model_stop')
     if package['status']!='sealed':
-        if package['status']=='blocked':
+        if package['status'] in ('blocked','unknown'):
             finished=_finish_rejected_if_known(run,index,history)
             if finished is not None:
                 return finished

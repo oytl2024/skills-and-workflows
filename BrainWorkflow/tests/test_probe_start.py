@@ -264,7 +264,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -445,6 +445,18 @@ class ProbeStartTests(unittest.TestCase):
             if not anchor_case:raise AssertionError('weak probe must not call a model')
             if '--output-last-message' not in argv:
                 with patch.object(codex_ai_worker.sys,'argv',['worker',argv[-2],argv[-1]]):
+                    if audit_transport_bound:
+                        from io import StringIO
+                        from contextlib import redirect_stderr
+                        from wqb.scout_economic_audit import validate_audit
+                        def old_byte_gate(reply):
+                            if any(len(v.encode())>720 for v in reply.values()):
+                                raise ValueError('economic audit requires bounded nonempty rationale')
+                            return validate_audit(reply)
+                        stderr=StringIO()
+                        with patch('wqb.scout_economic_audit.validate_audit',side_effect=old_byte_gate),redirect_stderr(stderr):
+                            code=codex_ai_worker.main()
+                        return subprocess.CompletedProcess(argv,code,'',stderr.getvalue())
                     code=codex_ai_worker.main()
                 return subprocess.CompletedProcess(argv,code,'','worker error' if code else '')
             expected_posts={c['simulation_identity'] for c in candidates}
@@ -454,7 +466,7 @@ class ProbeStartTests(unittest.TestCase):
             if output_path.name.startswith('audit-result-'):
                 audit_calls.append(output_path.name)
                 output_path.write_text(json.dumps(dict(verdict='reject' if audit_reject else 'pass',reason='Fictional measured level and change differ',
-                    fixed_variables_assessment='Same observed field, unchanged settings',
+                    fixed_variables_assessment=('Same observed field, unchanged settings. '*20 if audit_transport_bound else 'Same observed field, unchanged settings'),
                     falsifier_assessment='No improvement rejects the proposed change',
                     ablation='new_variable_only' if ablation_case else 'parent_only',ablation_reason='Separate new factor contribution' if ablation_case else 'Measured original level is the control')))
                 return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
@@ -627,6 +639,22 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
             tree,view=verify_adaptive_import(lane)
             self.assertEqual(view['stop_reason'],'draft_rejected')
+            if audit_transport_bound:
+                from wqb.scout_rounds import _verified_rejected
+                round_dir=lane/'scout_rounds'/'round-1'
+                original=(round_dir/'outcome.json').read_bytes()
+                reply=next(round_dir.rglob('audit-result-2.json'))
+                original_reply=reply.read_bytes()
+                try:
+                    invalid=json.loads(original_reply)
+                    invalid['verdict']='pass'
+                    reply.write_text(json.dumps(invalid),encoding='utf-8')
+                    with self.assertRaises(ValueError):_verified_rejected(lane,1,readonly=True)
+                finally:
+                    reply.write_bytes(original_reply)
+                self.assertEqual((round_dir/'outcome.json').read_bytes(),original)
+                self.assertEqual(json.loads(original)['status'],'unknown')
+                self.assertEqual(read_daily_budget(lane)['task_used'],len(candidates))
             if continuation_case:
                 old_lane=lane
                 old_rows=(old_lane/'all_alphas.jsonl').read_bytes()
@@ -834,3 +862,6 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_application_rejected_economic_audit_never_dispatches_treatment(self):
         self._application_probe_driver(anchor_case=True,audit_reject=True)
+
+    def test_application_recovered_returned_audit_rejection_never_replays(self):
+        self._application_probe_driver(anchor_case=True,audit_reject=True,audit_transport_bound=True)

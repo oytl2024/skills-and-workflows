@@ -22,6 +22,15 @@ class EconomicAuditTests(unittest.TestCase):
                         dict(reply,ablation='invent_formula'),dict(reply,tool='POST')):
             with self.assertRaises(ValueError):validate_audit(invalid)
 
+    def test_audit_accepts_reasoned_multilingual_review_without_byte_trap(self):
+        reply=dict(verdict='revise',reason='Need a sharper directional prediction',
+                   fixed_variables_assessment='A bounded assessment of economic assumptions. '*20,
+                   falsifier_assessment='Testable contrast: '+chr(0x7ecf)*350,
+                   ablation='remove_interaction',ablation_reason='Separate the incremental interaction')
+        self.assertEqual(validate_audit(reply),reply)
+        with self.assertRaises(ValueError):
+            validate_audit(dict(reply,reason='x'*4097))
+
     def test_audit_context_only_exact_draft_and_scoped_resource_cards(self):
         proposed=dict(action='fork',hypothesis=fictional_scout_hypothesis('Compare conditional return'),
             graph=dict(roles=[dict(meaning='New proxy',proxies=[dict(dataset='d',field='b')],projection='level')],
