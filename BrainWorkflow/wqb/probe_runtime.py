@@ -59,6 +59,10 @@ def _authority(run, *, readonly=False):
     verify_probe_binding(run, bundle, manifest, group, config)
     if readonly:
         return verify_frozen_probe_preparation(bundle, manifest['start_snapshot']['probe_preparation_sha256'])
+    if bundle.get('campaign_source'):
+        from wqb.research_campaign import verify_campaign_bundle
+        verify_frozen_probe_preparation(bundle,manifest['start_snapshot']['probe_preparation_sha256'])
+        return verify_campaign_bundle(run.parent,bundle,sealed=True)
     return verify_probe_preparation(bundle,root=run.parent)
 
 
@@ -435,6 +439,42 @@ def read_measured_probe(run, *, allow_partial=False):
         technical_rejections=output.get('technical_rejections',[]),unscorable=output.get('unscorable',[]))
     output['reverse_plan']=reverse['plan']
     return output
+
+
+def read_proven_probe_source(run,bundle,identity):
+    """Read the exact measured original candidate from its sealed owning batch.
+
+    Caller has already authenticated original preparation against group/Start.
+    Reverse children retain full base-plan derivation verification. Unresolved,
+    rejected and unscorable observations are never imported as measured parents.
+    """
+    run=Path(run).absolute()
+    plan=bundle['plan']
+    matches=[i for i,c in enumerate(plan['candidates']) if c['simulation_identity']==identity]
+    if not matches:
+        proof=read_measured_probe(run,allow_partial=True)
+        candidates=[c for c in proof.get('reverse_plan',{}).get('candidates',[]) if c['simulation_identity']==identity]
+        rows=[r for r in proof['rows'] if r['expression_hash']==identity]
+        if len(candidates)!=1 or len(rows)!=1:raise ValueError('source probe measurement missing or ambiguous')
+        return dict(candidate=candidates[0],row=rows[0])
+    if len(matches)!=1:raise ValueError('duplicate source probe identity')
+    index=matches[0];candidate=plan['candidates'][index]
+    offset=index//CONSERVATIVE_BATCH_CEILING*CONSERVATIVE_BATCH_CEILING
+    batch=plan['candidates'][offset:offset+CONSERVATIVE_BATCH_CEILING]
+    workdir=_safe(run,f'probe_runtime/batch-{offset}')
+    claim=dict(preparation_sha256=bundle['receipt_sha256'],offset=offset,candidates=[c['simulation_identity'] for c in batch])
+    if _read(_safe(workdir,'execution.json'))!=claim or _safe(workdir,'technical_rejection.json').is_file():
+        raise ValueError('source probe batch execution binding unavailable')
+    location=_batch_location(run,batch)
+    if _safe(workdir,'checked.json').is_file():
+        rows,bad=_checked_batch_observations(workdir,claim,location)
+        select_probe_anchor(plan,rows,plan['measurement_period'],run_dir=run,unscorable=bad)
+        found=[r for r in rows if r['expression_hash']==identity]
+    else:
+        child=_read_child(workdir,claim,location,candidate,plan,plan['measurement_period'],run)
+        found=[child['row']] if child and unscorable_probe_reason(child['row']) is None else []
+    if len(found)!=1:raise ValueError('source probe has no unique checked observation')
+    return dict(candidate=candidate,row=found[0])
 
 
 def _read_plan_measurements(run,bundle,root,*,allow_partial):

@@ -28,6 +28,28 @@ class ProbeRuntimeTests(unittest.TestCase):
                 hard_pass=False,failed=['LOW_SHARPE','LOW_FITNESS'],pending=[],metrics=dict(sharpe=1.1,fitness=.65,returns=.03,turnover=.2)))
         self.client=Mock()
 
+    def test_read_one_original_probe_uses_only_exact_batch_and_rejects_tamper(self):
+        from wqb.probe_runtime import execute_probe_step,read_proven_probe_source
+        with (patch.dict(os.environ,{CONTROL_ENV:str(self.run),DEADLINE_ENV:str(time.monotonic()+60)}),
+              patch('wqb.probe_runtime._authority',return_value=self.bundle),
+              patch('wqb.probe_runtime.check_submission_allowed'),
+              patch('wqb.probe_runtime._allowance',return_value=10),
+              patch('wqb.probe_runtime._accepted_location',return_value=self.location),
+              patch('wqb.cli.build_client',return_value=self.client),
+              patch('wqb.simulator.submit_multisimulation',return_value=self.location),
+              patch('wqb.probe_runtime._poll_batch',return_value=self.rows)):
+            self.assertEqual(execute_probe_step(self.run,{})['status'],'anchor_selected')
+            with patch('wqb.probe_runtime.read_measured_probe',side_effect=AssertionError('do not read every batch')):
+                verified=read_proven_probe_source(self.run,self.bundle,self.rows[0]['expression_hash'])
+                self.assertEqual(verified['row'],self.rows[0])
+                self.assertEqual(verified['candidate'],self.plan['candidates'][0])
+                path=self.run/'probe_runtime/batch-0/results.json'
+                content=json.loads(path.read_text(encoding='utf-8'))
+                content['rows'][0]['metrics']['sharpe']=99
+                path.write_text(json.dumps(content),encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    read_proven_probe_source(self.run,self.bundle,self.rows[0]['expression_hash'])
+
     def test_reverse_probe_is_measured_once_and_only_actual_result_becomes_anchor(self):
         from wqb.probe_runtime import execute_probe_step,read_measured_probe,verify_probe_dispatch
         from wqb.probe_plan import prepare_reverse_probe_plan

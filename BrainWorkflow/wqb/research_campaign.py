@@ -100,7 +100,7 @@ def project_probe_campaign(root, scope, settings, period):
     return result
 
 
-def verify_campaign_probe_source(root,reference,scope,settings,period,resources):
+def verify_campaign_probe_source(root,reference,scope,settings,period,resources,*,narrow=False):
     """Re-authenticate one immutable historical observation and rebind its actual AST.
 
     This establishes a possible empirical parent, not permission to dispatch,
@@ -123,25 +123,32 @@ def verify_campaign_probe_source(root,reference,scope,settings,period,resources)
     if run.parent!=owner:raise ValueError('campaign source lane outside original task')
     bundle=_authority(run,readonly=True)
     if bundle.get('campaign_source'):raise ValueError('historical source must reference original measurement owner')
-    proof=read_measured_probe(run,allow_partial=True)
     inputs=bundle['inputs']
     identity=reference['expression_hash']
-    if (bundle['receipt_sha256']!=reference['preparation_sha256'] or proof['preparation_sha256']!=bundle['receipt_sha256']
+    if (bundle['receipt_sha256']!=reference['preparation_sha256']
             or {k:v for k,v in inputs['scope'].items() if k!='as_of'}!={k:v for k,v in scope.items() if k!='as_of'}
             or inputs['settings']!=settings or inputs['period']!=period):
         raise ValueError('campaign source context is not comparable')
-    rows=[row for row in proof['rows'] if row['expression_hash']==identity]
-    if len(rows)!=1:raise ValueError('source measurement is missing or ambiguous')
-    row=rows[0]
+    if narrow:
+        from wqb.probe_runtime import read_proven_probe_source
+        exact=read_proven_probe_source(run,bundle,identity)
+        row=exact['row'];source=exact['candidate']
+    else:
+        proof=read_measured_probe(run,allow_partial=True)
+        if proof['preparation_sha256']!=bundle['receipt_sha256']:raise ValueError('source preparation changed')
+        rows=[row for row in proof['rows'] if row['expression_hash']==identity]
+        if len(rows)!=1:raise ValueError('source measurement is missing or ambiguous')
+        row=rows[0]
+        candidates=[c for c in bundle['plan']['candidates']+proof.get('reverse_plan',{}).get('candidates',[])
+                    if c['simulation_identity']==identity]
+        if len(candidates)!=1:raise ValueError('source compiler candidate is missing or ambiguous')
+        source=candidates[0]
     if (_digest(row)!=reference['row_sha256'] or row['alpha_id']!=reference['alpha_id']
             or row['scope']!=inputs['scope'] or row['settings']!=settings
             or row['measurement_period']!=period or row['test_period']!=period):
         raise ValueError('campaign source measurement changed')
-    candidates=[c for c in bundle['plan']['candidates']+proof.get('reverse_plan',{}).get('candidates',[])
-                if c['simulation_identity']==identity]
-    if len(candidates)!=1 or candidates[0]['expression']!=row['expression']:
+    if source['simulation_identity']!=identity or source['expression']!=row['expression']:
         raise ValueError('campaign source compiler receipt missing or ambiguous')
-    source=candidates[0]
     compiled=compile_expression(source['compiler_receipt']['ast'],resources,scope)
     if (not compiled['valid'] or compiled['expression']!=row['expression']
             or simulation_identity_hash(compiled['expression'],settings)!=identity):
@@ -308,7 +315,37 @@ def prior_seed_receipt(root,reference,row):
         return None
 
 
+def sealed_prior_seed_receipt(root,reference,row,expected):
+    """Verify previously fully authenticated Seed evidence from an independent Start seal.
+
+    Current research admission is still independently re-evaluated by the
+    active lane's Seed gate. Only use this after Start/group/initialization
+    marker authentication, not during ordinary preparation.
+    """
+    if expected is None:return None
+    from wqb.research_tasks import read_task,TERMINAL
+    from wqb.research_group import _read
+    from wqb.probe_plan import _digest
+    task=read_task(canonical_runs_root(root),reference['task_id'])
+    owner=_safe(Path(task['runs_root']));run=_safe(owner/reference['run_id'])
+    if task['status'] not in TERMINAL or run.parent!=owner:raise ValueError('sealed prior Seed owner changed')
+    saved=_read(_safe(run/'stages/scout_seed/seed_selection.json'))
+    measured=lambda r:{k:v for k,v in r.items() if k!='benchmark_label'}
+    if (_digest(saved)!=expected or saved.get('status')!='selected' or saved.get('run_id')!=run.name
+            or len(saved.get('seed_rows',[]))!=1 or measured(saved['seed_rows'][0])!=measured(row)
+            or len(saved.get('selected',[]))!=1
+            or saved['selected'][0]['identity']!=dict(alpha_id=row['alpha_id'],expression_hash=row['expression_hash'],lane_id=run.name)):
+        raise ValueError('sealed prior Seed receipt changed')
+    return expected
+
+
+_UNSEALED=object()
+
+
 def campaign_source_bundle(root,prepared):
+    return _campaign_source_bundle_and_proof(root,prepared)[0]
+
+def _campaign_source_bundle_and_proof(root,prepared,*,narrow=False,sealed_seed=_UNSEALED):
     """Bind an earlier positive, non-qualified observation to current resources.
 
     This plan has exactly one historical empirical parent and zero executable
@@ -324,7 +361,7 @@ def campaign_source_bundle(root,prepared):
     fields=sorted({(x['dataset_id'],x['field_id']) for x in prepared['current_compiler_receipt']['used_fields']})
     if selected_resources(prepared['responses'],fields,scope,settings,operators=None)!=resources:
         raise ValueError('campaign current field provenance differs from response evidence')
-    verified=verify_campaign_probe_source(root,prepared['source_reference'],scope,settings,period,resources)
+    verified=verify_campaign_probe_source(root,prepared['source_reference'],scope,settings,period,resources,**(dict(narrow=True) if narrow else {}))
     if (prepared['current_compiler_receipt']!=verified['current_compiler_receipt']
             or prepared.get('dispatch_authority') is not False or prepared.get('submission_qualified') is not False
             or verified['row'].get('hard_pass') is not False or verified['row']['metrics']['returns']<=0):
@@ -340,15 +377,17 @@ def campaign_source_bundle(root,prepared):
         raise ValueError('campaign parent is not a promising measured anchor')
     inputs=dict(scope=deepcopy(scope),settings=deepcopy(settings),period=deepcopy(period),
                 resources=deepcopy(resources),responses=deepcopy(prepared['responses']),limit=1)
-    seed=prior_seed_receipt(root,prepared['source_reference'],verified['row'])
+    seed=(prior_seed_receipt(root,prepared['source_reference'],verified['row']) if sealed_seed is _UNSEALED
+          else sealed_prior_seed_receipt(root,prepared['source_reference'],verified['row'],sealed_seed))
     body=dict(status='prepared',origin='deterministic_probe',model_dispatch='not_requested',
               inputs=inputs,plan=plan,campaign_source=deepcopy(prepared),
               **(dict(prior_seed_sha256=seed) if seed else {}))
-    return dict(body,receipt_sha256=_digest(body))
+    return dict(body,receipt_sha256=_digest(body)),verified
 
 
-def verify_campaign_bundle(root,bundle):
-    expected=campaign_source_bundle(root,bundle['campaign_source'])
+def verify_campaign_bundle(root,bundle,*,sealed=False):
+    expected,unused=_campaign_source_bundle_and_proof(root,bundle['campaign_source'],narrow=sealed,
+        sealed_seed=bundle.get('prior_seed_sha256') if sealed else _UNSEALED)
     if expected!=bundle:raise ValueError('campaign prepared parent differs from original receipt')
     return expected
 
@@ -368,8 +407,10 @@ def campaign_parent_proof(run,bundle,*,allow_partial=False):
         return dict(preparation_sha256=bundle['receipt_sha256'],rows=[],evidence=[],
                     result=select_probe_anchor(plan,[],plan['measurement_period'],run_dir=run))
     if _read(marker)!=use:raise ValueError('campaign parent use receipt changed')
-    verify_campaign_bundle(run.parent,bundle)
-    original=verify_campaign_probe_source(run.parent,ref,source['scope'],source['settings'],source['period'],source['resources'])
+    from wqb.probe_runtime import _authority
+    if _authority(run,readonly=True)!=bundle:raise ValueError('campaign current Start binding changed')
+    expected,original=_campaign_source_bundle_and_proof(run.parent,source,narrow=True,sealed_seed=bundle.get('prior_seed_sha256'))
+    if expected!=bundle:raise ValueError('campaign prepared source differs from original receipt')
     # Only the resource as_of and local comparison lane change. The original
     # measurement, expression, settings, metrics, period and receipt are intact.
     row=dict(deepcopy(original['row']),scope=deepcopy(source['scope']),lane_id=run.name,

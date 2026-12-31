@@ -223,3 +223,10 @@ class ResearchCampaignTests(unittest.TestCase):
                 self.assertEqual(prior_seed_receipt(root,ref,row),_digest(saved))
                 path.write_text(json.dumps(dict(saved,tree_digest='tampered')))
                 self.assertIsNone(prior_seed_receipt(root,ref,row))
+            from wqb.research_campaign import sealed_prior_seed_receipt
+            path.write_text(json.dumps(saved))
+            with patch('wqb.tree_runtime.verify_adaptive_import',side_effect=AssertionError('already proved at sealed Start')):
+                self.assertEqual(sealed_prior_seed_receipt(root,ref,row,_digest(saved)),_digest(saved))
+                path.write_text(json.dumps(dict(saved,tree_digest='tampered')))
+                with self.assertRaises(ValueError):
+                    sealed_prior_seed_receipt(root,ref,row,_digest(saved))
