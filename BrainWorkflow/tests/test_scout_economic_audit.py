@@ -31,6 +31,19 @@ class EconomicAuditTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_audit(dict(reply,reason='x'*4097))
 
+    def test_economic_revision_feedback_is_valid_bounded_json(self):
+        import json
+        from wqb.scout_economic_audit import revision_diagnostic
+        long_text=('\\'+chr(0x7ecf)+'"')*750
+        reply=dict(verdict='revise',reason=long_text,fixed_variables_assessment=long_text,
+                   falsifier_assessment=long_text,ablation='remove_interaction',ablation_reason=long_text)
+        result=revision_diagnostic(reply)
+        wire=json.dumps(dict(attempt=1,diagnostics=[result]),ensure_ascii=False)
+        self.assertLess(len(wire.encode('utf-8')),4000)
+        self.assertEqual(json.loads(wire)['diagnostics'][0]['ablation'],'remove_interaction')
+        self.assertIn('[truncated;',result['fixed_variables_assessment'])
+        with self.assertRaises(ValueError):revision_diagnostic(dict(reply,verdict='pass'))
+
     def test_audit_context_only_exact_draft_and_scoped_resource_cards(self):
         proposed=dict(action='fork',hypothesis=fictional_scout_hypothesis('Compare conditional return'),
             graph=dict(roles=[dict(meaning='New proxy',proxies=[dict(dataset='d',field='b')],projection='level')],
@@ -89,3 +102,44 @@ class AuditDispatchTests(unittest.TestCase):
                     self.assertEqual(events,['draft','audit'])
                     self.assertTrue(final['summary'].startswith('planning_incomplete'))
                     self.assertFalse((root/'economic_audit_pass.json').exists())
+
+
+    def test_revision_uses_the_concrete_audit_assessments_not_only_summary(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from wqb.codex_ai_worker import _run_planning_feedback
+        from wqb.scout_economic_audit import digest
+        draft=dict(action='fork',hypothesis=fictional_scout_hypothesis('test'),graph={})
+        review=dict(verdict='revise',reason='Clarify the hypothesis',
+                    fixed_variables_assessment='Compare two firms with the original signal fixed',
+                    falsifier_assessment='State the predicted ordering in the opposite regime',
+                    ablation='remove_interaction',ablation_reason='Compare against both main effects')
+        with TemporaryDirectory() as temp:
+            root=Path(temp);output=root/'codex_last_message.json'
+            seen=[]
+            def prepare(answer,ordinal):
+                context=dict(draft_sha256=digest(answer),context={'hypothesis':answer['hypothesis']})
+                infile=root/f'audit-input-{ordinal}.json';outfile=root/f'audit-result-{ordinal}.json'
+                infile.write_text(json.dumps(context),encoding='utf-8')
+                return dict(command=['audit','--output-last-message',str(outfile)],input_path=infile,output_path=outfile,context=context)
+            def dispatch(argv,remaining,cancelled,_):
+                if argv[0]=='audit':
+                    result=review if not seen else dict(review,verdict='pass')
+                    Path(argv[-1]).write_text(json.dumps(result),encoding='utf-8')
+                else:
+                    if output.with_name('planning_feedback.json').is_file():
+                        seen.append(argv[-1])
+                    output.write_text(json.dumps(draft),encoding='utf-8')
+                return SimpleNamespace(returncode=0,stdout=json.dumps(dict(type='turn.completed',usage=dict(input_tokens=10,cached_input_tokens=4,output_tokens=2))))
+            with patch('wqb.ai_checkpoints._run_cancellable',side_effect=dispatch):
+                final=_run_planning_feedback(['draft','prompt'],output,
+                    lambda answer:dict(valid=True,answer=dict(summary='sealed')),lambda:None,
+                    max_drafts=2,economic_auditor=prepare)
+            self.assertEqual(final['summary'],'sealed')
+            self.assertEqual(len(seen),1)
+            for name in ('reason','fixed_variables_assessment','falsifier_assessment','ablation_reason'):
+                self.assertIn(review[name],seen[0])
+            self.assertIn('remove_interaction',seen[0])
+            receipt=json.loads((root/'planning_token_usage.json').read_text(encoding='utf-8'))
+            self.assertEqual([r['phase'] for r in receipt['attempts']],['draft','economic_audit','draft','economic_audit'])

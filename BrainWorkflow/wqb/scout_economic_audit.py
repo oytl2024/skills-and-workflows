@@ -42,6 +42,30 @@ def validate_audit(reply):
             raise ValueError('economic audit requires bounded nonempty rationale')
     return deepcopy(reply)
 
+def revision_diagnostic(reply):
+    """One bounded, structured diagnostic for a model's own economic revision.
+
+    Preserve the concrete review when it fits the retry context. The original
+    full review remains in its independently metered checkpoint. Trimming is
+    only a presentation bound, never a different verdict or ablation.
+    """
+    reply=validate_audit(reply)
+    if reply['verdict']!='revise':
+        raise ValueError('economic revision requires revise verdict')
+    detail=dict(code='ScoutEconomicAuditRevision',message=reply['reason'],
+                fixed_variables_assessment=reply['fixed_variables_assessment'],
+                falsifier_assessment=reply['falsifier_assessment'],ablation=reply['ablation'],
+                ablation_reason=reply['ablation_reason'])
+    if len(json.dumps(detail,ensure_ascii=False).encode('utf-8'))<=3000:
+        return detail
+    for key in ('message','fixed_variables_assessment','falsifier_assessment','ablation_reason'):
+        text=' '.join(''.join(c if c.isprintable() else ' ' for c in detail[key]).split())
+        encoded=text.encode('utf-8')
+        if len(encoded)>300:
+            text=encoded[:300].decode('utf-8',errors='ignore')+' [truncated; read full audit receipt]'
+        detail[key]=text
+    return detail
+
 def digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 

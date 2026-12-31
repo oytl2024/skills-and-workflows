@@ -199,7 +199,7 @@ def _run_planning_feedback_locked(argv: list, output: Path, validate, check_canc
                 receipt=dict(valid=False,diagnostics=[dict(code='hypothesis_changed',
                     message='technical correction must preserve the model-originated hypothesis')])
             elif economic_auditor is not None and isinstance(answer,dict) and answer.get('action')=='fork':
-                from wqb.scout_economic_audit import digest,validate_audit
+                from wqb.scout_economic_audit import digest,validate_audit,revision_diagnostic
                 ordinal=len(attempts)+1
                 try:
                     invocation=economic_auditor(answer,ordinal)
@@ -235,9 +235,10 @@ def _run_planning_feedback_locked(argv: list, output: Path, validate, check_canc
                                 input_file=invocation['input_path'].name,result_file=invocation['output_path'].name,
                                 ablation=audit_reply['ablation'])
                         else:
-                            code='ScoutEconomicAuditRevision' if audit_reply['verdict']=='revise' else 'ScoutEconomicAuditRejected'
+                            diagnostic=(revision_diagnostic(audit_reply) if audit_reply['verdict']=='revise' else
+                                        dict(code='ScoutEconomicAuditRejected',message=audit_reply['reason']))
                             receipt=dict(valid=False,audit_reject=audit_reply['verdict']=='reject',
-                                diagnostics=[dict(code=code,message=audit_reply['reason'])])
+                                diagnostics=[diagnostic])
             else:
                 receipt=validate(answer)
             if receipt.get('valid'):
