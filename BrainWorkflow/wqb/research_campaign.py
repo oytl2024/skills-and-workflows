@@ -21,8 +21,9 @@ def _nominal_pairs(resources):
             and measurement_semantics(field.get('description',field.get('field_description')))=='nominal'}
 
 
-def project_probe_campaign(root, scope, settings, period):
+def project_probe_campaign(root, scope, settings, period, *, include_stage_measurements=False):
     from wqb.research_group import read_group
+    from wqb.research_tasks import TERMINAL
     from wqb.probe_runtime import read_measured_probe, _authority
     from wqb.probe_plan import _digest
     if (not isinstance(scope,dict) or not isinstance(scope.get('region'),str)
@@ -31,7 +32,8 @@ def project_probe_campaign(root, scope, settings, period):
         raise ValueError('campaign requires explicit scoped comparison settings and period')
     root=canonical_runs_root(root)
     result=dict(region=scope['region'],delay=scope['delay'],dispatch_authority=False,
-                attempts=[],observations=[],pending=[],unscorable=[],technical_rejections=[],quarantined=[],carried_sources=[])
+                attempts=[],observations=[],pending=[],unscorable=[],technical_rejections=[],quarantined=[],carried_sources=[],
+                stage_observations=[],stage_quarantined=[])
     for task in list_tasks(root):
         selection=task.get('selection',{})
         if not _same_campaign(scope,selection.get('scope')):continue
@@ -59,6 +61,21 @@ def project_probe_campaign(root, scope, settings, period):
                 original=_authority(run,readonly=True)
                 proof=read_measured_probe(run,allow_partial=True)
                 inputs=original['inputs']
+                if (include_stage_measurements and task['status'] in TERMINAL
+                        and (run/'runtime/tree_execution.json').is_file()):
+                    try:
+                        extra=read_campaign_stage_measurements(run)
+                        same_scope={k:v for k,v in inputs['scope'].items() if k!='as_of'}=={
+                            k:v for k,v in scope.items() if k!='as_of'}
+                        stage_rows=[]
+                        for entry in extra:
+                            row=entry['row']
+                            stage_rows.append(dict(ref,**entry,
+                                comparable=same_scope and row['settings']==settings and row['test_period']==period,
+                                requires_resource_revalidation=True))
+                        result['stage_observations'].extend(stage_rows)
+                    except (OSError,ValueError,KeyError,TypeError,RuntimeError,AttributeError,RecursionError) as error:
+                        result['stage_quarantined'].append(dict(ref,error_type=type(error).__name__))
                 if original.get('campaign_source'):
                     attempt['lanes'].append(dict(ref,status=proof['result']['status'],measured_count=0,evidence=proof['evidence']))
                     # A completed scientific attempt spends this continuation opportunity, not its parent backtest.
@@ -98,6 +115,107 @@ def project_probe_campaign(root, scope, settings, period):
             except (OSError,ValueError,KeyError,TypeError,RuntimeError,AttributeError,RecursionError) as error:
                 result['quarantined'].append(dict(ref,error_type=type(error).__name__))
     return result
+
+
+def read_campaign_stage_measurements(run):
+    """Read measured Scout/Repair children under their original receipts.
+
+    Rebuild the frozen Scout and terminal Repair publication, then require an
+    accepted original ledger entry for each new identity. The carried probe
+    parent and cached aliases are not new measurements. This reader grants no
+    execution, qualification or current resource authority.
+    """
+    import hashlib
+    from wqb.scout_rounds import _authority as scout_authority, _accepted_location
+    from wqb.probe_runtime import read_measured_probe
+    from wqb.research_tasks import TERMINAL
+    from wqb.tree_runtime import verify_adaptive_import, _canonical_rows
+    from wqb.execution_retirement import _seed_and_repair, _checked
+    from wqb.research_group import _read
+    from wqb.probe_plan import _digest
+    run=_safe(Path(run).absolute())
+    _,task,_,_=scout_authority(run,readonly=True)
+    if task['status'] not in TERMINAL:
+        raise ValueError('stage measurements require original terminal task')
+    probe=read_measured_probe(run)
+    tree,view=verify_adaptive_import(run,require_publication=False)
+    if tree.get('origin')!='deterministic_probe':
+        raise ValueError('stage measurements require authenticated probe origin')
+    if _safe(run/'stages/repair/repair_execution.json').is_file():
+        refs={}
+        checked=_checked(run,refs)
+        prefix=hashlib.sha256(_canonical_rows(view['rows']).encode()).hexdigest()
+        snapshot=_read(_safe(run/'run_manifest.json'))['start_snapshot']
+        _,repair=_seed_and_repair(run,dict(snapshot=snapshot),
+            dict(tree,adaptive_scout=dict(checked_prefix_sha256=prefix)),view['rows'],refs,checked)
+    else:
+        from wqb.pending_check_recovery import verify_adaptive_check_recovery
+        verify_adaptive_check_recovery(run,view['rows'])
+        repair=dict(attempts=[])
+    identities={row['expression_hash'] for row in probe['rows']}
+    alpha_ids={row['alpha_id'] for row in probe['rows']}
+    result=[]
+    def add(kind,row):
+        if row['expression_hash'] in identities or row['alpha_id'] in alpha_ids:
+            raise ValueError('new stage measurement conflicts with original identity')
+        location=_accepted_location(run,row['expression_hash'])
+        identities.add(row['expression_hash']);alpha_ids.add(row['alpha_id'])
+        result.append(dict(kind=kind,row=row,original_location=location,
+            source_reference=dict(task_id=task['task_id'],run_id=run.name,
+                preparation_sha256=probe['preparation_sha256'],
+                source_kind=kind,expression_hash=row['expression_hash'],
+                alpha_id=row['alpha_id'],row_sha256=_digest(row)),
+            dispatch_authority=False,submission_qualified=False))
+    for row in view['rows']:
+        if row['expression_hash'] not in identities:
+            add('scout',row)
+    for attempt in repair['attempts']:
+        if attempt.get('reused_existing_simulation'):continue
+        for row in attempt.get('children',[]):
+            add('repair',row)
+    return result
+
+
+def rebind_campaign_stage_measurement(run,reference,scope,settings,period,resources):
+    """Rebind one fully proven historical child, preserving its measured settings.
+
+    Original raw row and its digest are immutable. Current field/operator
+    facts can authenticate an expression, not replace the realized settings,
+    returns, or qualification of a historical observation.
+    """
+    from wqb.probe_runtime import _authority
+    from wqb.expression_tools import expression_ast,compile_expression
+    from wqb.live_research_resources import verify_resources
+    from wqb.cli import simulation_identity_hash
+    run=_safe(Path(run).absolute())
+    original=_authority(run,readonly=True)['inputs']
+    compare=lambda s:{k:v for k,v in s.items() if k!='as_of'}
+    if (compare(original['scope'])!=compare(scope) or original['period']!=period
+            or resources.get('settings')!=settings):
+        raise ValueError('historical stage rebind scope/settings/period differs')
+    matches=[entry for entry in read_campaign_stage_measurements(run)
+             if entry['source_reference']==reference]
+    if len(matches)!=1:
+        raise ValueError('historical stage measurement is missing or ambiguous')
+    entry=matches[0];row=entry['row']
+    if (row['settings']!=settings or row['test_period']!=period
+            or row.get('measurement_period',period)!=period
+            or simulation_identity_hash(row['expression'],settings)!=reference['expression_hash']
+            or row.get('measurement_scope')!={k:scope[k] for k in ('region','delay','universe')}
+            or (row.get('scope') is not None and compare(row['scope'])!=compare(scope))):
+        raise ValueError('historical stage measurement context changed')
+    verify_resources(resources,scope)
+    binding=row.get('binding',{})
+    if binding.get('bound_expression')!=row['expression'] or not binding.get('bindings'):
+        raise ValueError('historical stage requires its exact bound field set')
+    old_fields={(v['dataset_id'],v['field_id'],v['field_type']) for v in binding['bindings'].values()}
+    compiled=compile_expression(expression_ast(row['expression'],resources),resources,scope)
+    if (not compiled['valid'] or compiled['expression']!=row['expression']
+            or {(v['dataset_id'],v['field_id'],v['field_type']) for v in compiled['binding']['bindings'].values()}!=old_fields):
+        raise ValueError('historical stage expression cannot be rebound exactly')
+    if {(d,f) for d,f,t in old_fields}&_nominal_pairs(resources):
+        raise ValueError('historical stage uses known nominal identifiers')
+    return dict(entry,current_compiler_receipt=compiled)
 
 
 def verify_campaign_probe_source(root,reference,scope,settings,period,resources,*,narrow=False):

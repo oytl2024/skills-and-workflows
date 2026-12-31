@@ -543,6 +543,45 @@ class ProbeStartTests(unittest.TestCase):
             self.assertIn('turnover-window',report)
             self.assertIn(repair_expression,report)
             self.assertFalse(any(method=='POST' and '/alphas/' in path for method,path in transport.calls))
+            from wqb.research_campaign import read_campaign_stage_measurements
+            from wqb.probe_runtime import read_measured_probe
+            original=read_measured_probe(lane)
+            stages=read_campaign_stage_measurements(lane)
+            self.assertEqual([r['kind'] for r in stages],['repair'])
+            self.assertEqual(stages[0]['row']['expression'],repair_expression)
+            self.assertNotIn(stages[0]['row']['expression_hash'],{r['expression_hash'] for r in original['rows']})
+            self.assertTrue(stages[0]['original_location'])
+            self.assertFalse(stages[0]['dispatch_authority'])
+            from wqb.research_campaign import rebind_campaign_stage_measurement
+            bundle=json.loads((lane/'runtime/probe_preparation.json').read_text(encoding='utf-8'))
+            resources=deepcopy(bundle['inputs']['resources'])
+            row=stages[0]['row']
+            settings=deepcopy(row['settings'])
+            resources['settings']=settings
+            bound=rebind_campaign_stage_measurement(lane,stages[0]['source_reference'],
+                bundle['inputs']['scope'],settings,row['test_period'],resources)
+            self.assertEqual(bound['current_compiler_receipt']['expression'],repair_expression)
+            self.assertEqual(bound['row'],row)
+            self.assertFalse(bound['dispatch_authority'])
+            from wqb.research_campaign import project_probe_campaign
+            projection=project_probe_campaign(host.paths.runs_root,bundle['inputs']['scope'],
+                bundle['inputs']['settings'],row['test_period'],include_stage_measurements=True)
+            self.assertEqual([x['row']['expression_hash'] for x in projection['stage_observations']],
+                [row['expression_hash']])
+            self.assertNotIn(row['expression_hash'],{x['row']['expression_hash'] for x in projection['observations']})
+            self.assertEqual(projection['stage_observations'][0]['comparable'],settings==bundle['inputs']['settings'])
+            self.assertFalse(projection['stage_observations'][0]['dispatch_authority'])
+            with self.assertRaises(ValueError):
+                rebind_campaign_stage_measurement(lane,stages[0]['source_reference'],
+                    bundle['inputs']['scope'],dict(settings,decay=settings['decay']+1),row['test_period'],resources)
+            journal=next((lane/'stages/repair/parents').glob('*/iterations/*/simulation_events.jsonl'))
+            content=journal.read_bytes()
+            try:
+                journal.write_bytes(content.replace(b'CHECKED',b'UNVERIFIED'))
+                with self.assertRaises(ValueError):
+                    read_campaign_stage_measurements(lane)
+            finally:
+                journal.write_bytes(content)
             return
         if token_budget==120:
             self.assertEqual(len(model_calls),1)
@@ -654,6 +693,11 @@ class ProbeStartTests(unittest.TestCase):
                 self.assertEqual(continued['incumbent']['expression_hash'],child_id)
                 ended=refresh_task(host.paths,task['task_id'])
                 self.assertEqual(ended['status'],'awaiting_submission')
+                from wqb.research_campaign import read_campaign_stage_measurements
+                stages=read_campaign_stage_measurements(lane)
+                self.assertEqual([(r['kind'],r['row']['expression_hash']) for r in stages],[('scout',child_id)])
+                self.assertEqual(stages[0]['source_reference']['run_id'],lane.name)
+                self.assertFalse(stages[0]['dispatch_authority'])
                 report=Path(ended['report_path']).read_text()
                 self.assertIn('"reused_historical_identity_count": 1',report)
                 self.assertIn('"unique_checked_simulation_identity_count": 1',report)
