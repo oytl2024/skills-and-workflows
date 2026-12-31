@@ -60,6 +60,7 @@ def _configure_live_probe(clean,configuration,modern):
         clean['repair_diagnostic_catalog']=load_diagnostic_catalog(local_rules if local_rules.is_file() else None)
         clean['deterministic_probe']=True
         clean['scout_root_rotation']=True
+        clean['research_policy']['repair_frontier_width']=4
 
 
 def load_start_config(paths) -> dict:

@@ -30,6 +30,17 @@ class DiagnosticRepairTests(unittest.TestCase):
         self.assertTrue(all(v['parent_expression_hash']==parent['expression_hash'] for v in variants))
         self.assertFalse(any(v['decision'].get('diagnostic_rule_id')=='concentration-shape' for v in variants))
 
+    def test_recent_robustness_failure_can_smooth_bare_signal_without_new_fields(self):
+        res,parent=self.fixture(expression='signal',fail='LOW_2Y_SHARPE')
+        parent['metrics']['turnover']=.14
+        policy=compile_policy(res,[],dict(rules=[]),diagnostic_catalog=load_diagnostic_catalog())
+        plan=prepare_search(parent,[],3,policy)
+        self.assertEqual(plan['status'],'validated',plan)
+        self.assertEqual([v['expression'] for v in plan['variants']],
+                         ['ts_mean(signal, 3)','ts_mean(signal, 5)','ts_mean(signal, 10)'])
+        self.assertTrue(all(v['decision']['diagnostic_rule_id']=='robustness-root-smoothing' for v in plan['variants']))
+        self.assertTrue(all(v['settings']==parent['settings'] for v in plan['variants']))
+
     def test_no_unverified_measured_status_or_arbitrary_selector(self):
         catalog=load_diagnostic_catalog()
         broken=deepcopy(catalog);broken['rules'][0]['selector']['kind']='execute_python'

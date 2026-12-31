@@ -77,6 +77,17 @@ def _compare_attempt(parent: dict, child: dict, plan: dict, root: Path | None = 
     return compare_versions(parent, child, policy)
 
 
+def _frontier_state(root,initial,attempts):
+    from wqb.repair_frontier import replay
+    from wqb.repair_policy import verify_consumed_plan
+    def verify(plan,parent,history):
+        verify_consumed_plan(root,plan)
+        evidence=json.loads(Path(plan['receipt_path']).with_suffix('.input.json').read_text(encoding='utf-8'))
+        if evidence['parent']!=parent or evidence['history']!=history:
+            raise ValueError('Repair frontier input history changed')
+    return replay(initial,attempts,verify,lambda parent,child,plan:_compare_attempt(parent,child,plan,root))
+
+
 def _accepted_parent(root: Path, initial: dict, attempts: list) -> dict:
     """Input: run Path, root measured row and attempts list. Output: recomputed accepted incumbent row."""
     from wqb.repair_policy import verify_consumed_plan
@@ -228,6 +239,8 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
     """Input: run/outcome/executor/budget. Output: adapter receipt. Advance ready parents without blocking on one wait."""
     from wqb.stage_outcomes import validate_checked_rows, research_benchmark_label
     root = Path(root)
+    from wqb.repair_frontier import enabled,projection
+    use_frontier=enabled(root)
     path = root / 'stages/repair/repair_execution.json'
     source = root / 'all_alphas.jsonl'
     known = _rows(source)
@@ -303,13 +316,27 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
     for parent in parents:
         check_submission_allowed()
         key = [parent['alpha_id'], parent['expression_hash']]
+        initial_parent=parent
         if key in receipt['stopped_parents']:
             continue
         attempts = [a for a in receipt['attempts'] if _root_parent_key(a) == key]
         if any(a.get('phase') == 'result_unknown' for a in attempts):
             continue
         history = [child for a in attempts for child in a.get('children', [])]
-        if any(a.get('plan',{}).get('decision',{}).get('diagnostic_rule_id') for a in attempts):
+        if use_frontier:
+            try:
+                frontier_state=_frontier_state(root,initial_parent,attempts)
+                receipt.setdefault('frontiers',{})[key[1]]=projection(frontier_state)
+                history=frontier_state['history']
+                parent=frontier_state['parent']
+                if parent is None:
+                    receipt['stopped_parents'].append(key)
+                    _write(path,receipt)
+                    continue
+            except (ValueError,OSError,TypeError,KeyError) as exc:
+                blockers.append('Repair frontier evidence invalid: '+str(exc))
+                continue
+        elif any(a.get('plan',{}).get('decision',{}).get('diagnostic_rule_id') for a in attempts):
             try:history = _diagnostic_history(root, parent, attempts)
             except (ValueError,OSError,TypeError,KeyError) as exc:
                 blockers.append('Repair diagnostic evidence invalid: '+str(exc))
@@ -317,7 +344,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         if any(row.get('hard_pass') is True for row in history):
             continue
         attempt = next((a for a in attempts if a['phase'] != 'checked'), None)
-        if any(a.get('plan', {}).get('planner_kind') == 'deterministic' for a in attempts):
+        if not use_frontier and any(a.get('plan', {}).get('planner_kind') == 'deterministic' for a in attempts):
             try:
                 parent = _accepted_parent(root, parent, attempts)
             except (ValueError, OSError) as exc:
@@ -371,11 +398,20 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                 continue
             receipt['planning_waits'].pop('|'.join(key), None)
             if not plan['variants']:
-                receipt['stopped_parents'].append(key)
-                receipt['attempts'].append({'parent_alpha_id': key[0], 'parent_expression_hash': key[1],
+                stopped_attempt={'parent_alpha_id': parent['alpha_id'] if use_frontier else key[0],
+                    'parent_expression_hash': parent['expression_hash'] if use_frontier else key[1],
                     'max_simulations': 0, 'plan': plan, 'actions': [], 'phase': 'checked',
                     'status': 'completed', 'children': [], 'legacy': False,
-                    'experiment_trace': _exhaustion_trace(parent, plan, attempts)})
+                    'experiment_trace': _exhaustion_trace(parent, plan, attempts)}
+                if use_frontier:
+                    stopped_attempt['root_parent_key']=key
+                    receipt['attempts'].append(stopped_attempt)
+                    next_state=_frontier_state(root,initial_parent,attempts+[stopped_attempt])
+                    receipt.setdefault('frontiers',{})[key[1]]=projection(next_state)
+                    if next_state['parent'] is None:receipt['stopped_parents'].append(key)
+                else:
+                    receipt['stopped_parents'].append(key)
+                    receipt['attempts'].append(stopped_attempt)
                 _write(path, receipt)
                 continue
             used_hashes = {r.get('expression_hash') for r in known}
@@ -491,7 +527,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                     known.append(child)
             attempt.update(phase='checked', status='completed', children=children)
             attempt['experiment_trace'] = _compare_attempt(parent, children[0], attempt.get('plan', {}), root)
-            if attempt.get('plan', {}).get('planner_kind') == 'deterministic':
+            if not use_frontier and attempt.get('plan', {}).get('planner_kind') == 'deterministic':
                 incumbent = children[0] if attempt['experiment_trace']['outcome'] == 'accepted' else parent
                 receipt.setdefault('incumbents', {})[key[1]] = {
                     'alpha_id': incumbent['alpha_id'], 'expression_hash': incumbent['expression_hash']}
@@ -535,6 +571,19 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
             attempt.update(phase='blocked', blocker=type(exc).__name__ + ': ' + str(exc))
             blockers.append(attempt['blocker'])
         _write(path, receipt)
+    if use_frontier:
+        for original in parents:
+            key=[original['alpha_id'],original['expression_hash']]
+            attempts=[a for a in receipt['attempts'] if _root_parent_key(a)==key]
+            try:
+                state=_frontier_state(root,original,attempts)
+                receipt.setdefault('frontiers',{})[key[1]]=projection(state)
+                # On a completed branch set the root stopped only when every
+                # remaining archive member has exhausted its finite legal edits.
+                if state['parent'] is None and key not in receipt['stopped_parents']:
+                    receipt['stopped_parents'].append(key)
+            except (ValueError,OSError,TypeError,KeyError) as exc:
+                blockers.append('Repair frontier evidence invalid: '+str(exc))
     receipt['budget_reserved'] = reserved
     receipt['unknown_result_count'] = sum(a.get('phase') == 'result_unknown' for a in receipt['attempts'])
     if daily_wait is not None and not blockers:

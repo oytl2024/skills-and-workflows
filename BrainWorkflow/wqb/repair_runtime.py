@@ -563,6 +563,16 @@ def verify_probe_repair_dispatch(run,payload):
     aid=variant['parent_alpha_id'];parent=variant['parent_expression_hash']
     if aid!=attempt['parent_alpha_id'] or parent!=attempt['parent_expression_hash']:
         raise ValueError('Repair parent changed')
+    from wqb.repair_frontier import enabled
+    if enabled(run):
+        from wqb.repair_scheduler import _frontier_state,_root_parent_key
+        original={k:v for k,v in view['incumbent'].items() if k!='benchmark_label'}
+        key=[original['alpha_id'],original['expression_hash']]
+        if _root_parent_key(attempt)!=key:raise ValueError('Repair frontier root differs from measured Scout incumbent')
+        attempts=[a for a in receipt['attempts'] if _root_parent_key(a)==key]
+        current=_frontier_state(run,original,attempts)['parent']
+        if current is None or (current['alpha_id'],current['expression_hash'])!=(aid,parent):
+            raise ValueError('Repair frontier reservation parent changed')
     sub=_safe(run,'stages/repair/parents/'+aid+'-'+parent[:12]+'/iterations/'+_iteration_key(run,plan['evidence_digest']))
     expected=dict(parent_alpha_id=aid,parent_expression_hash=parent,maximum=1,variants=[variant])
     if _read(_safe(sub,'repair_plan.json'))!=expected:

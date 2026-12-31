@@ -451,6 +451,9 @@ def render_report(task: dict) -> str:
                         error['platform_rejections'] = rejections
                     errors.append(error)
                 elif path.name == 'repair_execution.json':
+                    if isinstance(row.get('frontiers'),dict):
+                        repairs.append(dict(path=str(path.relative_to(root)),research_frontiers=row['frontiers'],
+                                            submission_qualified=False))
                     for attempt in row.get('attempts', []):
                         plan = attempt.get('plan', {})
                         repairs.append(dict(path=str(path.relative_to(root)),

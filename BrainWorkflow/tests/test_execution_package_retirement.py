@@ -55,6 +55,8 @@ class ExecutionRetirementTests(unittest.TestCase):
                 sha256=benchmark_rulebook_digest(rules),
                 rules=[benchmark_rule_to_dict(row) for row in rules]))
         self.fixture.manifest['start_snapshot']['research_policy']['deterministic_repair'] = True
+        if getattr(self,'simulate_frontier',False):
+            self.fixture.manifest['start_snapshot']['research_policy']['repair_frontier_width']=4
         if getattr(self, 'simulate_successor', False):
             self.fixture.manifest['start_snapshot']['platform_correction_model_attempts'] = 1
         self.package.enable()
@@ -228,11 +230,12 @@ class ExecutionRetirementTests(unittest.TestCase):
                                       ('SELF_CORRELATION', 'PROD_CORRELATION')])}
         raise AssertionError('Unexpected fake transport endpoint: ' + endpoint)
 
-    def repair_fixture(self, qualified=False, waiting=False, pending=False, deferred=False):
+    def repair_fixture(self, qualified=False, waiting=False, pending=False, deferred=False, frontier=False):
         """Input: candidate/wait bools. Output: real scheduler/runtime child fixture with mock transport only."""
         other = ExecutionRetirementTests()
         other.seed_metrics = (1.6, .8)
         other.simulate_repair = True
+        other.simulate_frontier = frontier
         other.qualified_child = qualified
         other.leave_waiting = waiting
         other.pending_once = pending
@@ -549,6 +552,18 @@ class ExecutionRetirementTests(unittest.TestCase):
         rows[0]['source_run_id'] = 'other'
         queue.write_text(''.join(json.dumps(row)+'\n' for row in rows))
         with self.assertRaises(ValueError):
+            other.proof()
+
+    def test_terminal_frontier_projection_is_rederived_and_tamper_detected(self):
+        other=self.repair_fixture(frontier=True)
+        proof=other.proof()
+        self.assertTrue(proof['eligible'])
+        p=other.run/'stages/repair/repair_execution.json'
+        saved=json.loads(p.read_text())
+        self.assertTrue(saved['frontiers'])
+        for item in saved['frontiers'].values():item['archive']=[]
+        _write(p,saved)
+        with self.assertRaisesRegex(ValueError,'frontier'):
             other.proof()
 
     def test_completed_research_defers_only_nonrequired_submission_checks(self):

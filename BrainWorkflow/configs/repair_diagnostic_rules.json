@@ -436,6 +436,52 @@
         "scope": "global",
         "refs": []
       }
+    },
+    {
+      "rule_id": "robustness-root-smoothing",
+      "priority": 9,
+      "trigger": {
+        "checks": [
+          "LOW_2Y_SHARPE",
+          "LOW_SUB_UNIVERSE_SHARPE",
+          "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO",
+          "LOW_ROBUST_UNIVERSE_RETURNS"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "root",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "wrap",
+        "operator": "ts_mean",
+        "grid": [
+          3,
+          5,
+          10
+        ],
+        "direction": "any"
+      },
+      "target_metric": "sharpe",
+      "target_direction": "increase",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "rationale": "Test a finite smoothing of the existing signal before portfolio construction; a robustness failure is evidence to test, not proof of a transient signal.",
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
     }
   ]
 }

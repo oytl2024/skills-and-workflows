@@ -1,0 +1,105 @@
+"""Offline measured multi-objective Repair selection."""
+import unittest
+from copy import deepcopy
+from tests.test_seed_policy import measured
+from wqb.cli import simulation_identity_hash
+from wqb.seed_policy import compare_versions
+
+def row(alpha,decay,sharpe,fitness,turnover,sub=.32,ret=.058):
+    r=measured(alpha)
+    r['settings']['decay']=decay
+    r['expression_hash']=r['simulation_identity']=simulation_identity_hash(r['expression'], r['settings'])
+    r['metrics'].update(sharpe=sharpe,fitness=fitness,turnover=turnover,returns=ret)
+    checks=[]
+    for name,value,limit,lower in [('LOW_SHARPE',sharpe,1.58,True),('LOW_FITNESS',fitness,1.,True),
+            ('LOW_SUB_UNIVERSE_SHARPE',sub,.66,True),('LOW_TURNOVER',turnover,.01,True),('HIGH_TURNOVER',turnover,.7,False)]:
+        checks.append(dict(name=name,value=value,limit=limit,result='PASS' if (value>=limit if lower else value<=limit) else 'FAIL'))
+    r['metrics']['checks']=checks
+    r['failed']=[c['name'] for c in checks if c['result']=='FAIL']
+    return r
+
+def comparison(parent,child):
+    child.update(parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'])
+    return compare_versions(parent,child,dict(target_metric='fitness',target_direction='increase',edit='decay',
+        value=child['settings']['decay'],turnover_max=.4))
+
+class RepairFrontierTests(unittest.TestCase):
+    def test_retains_real_check_progress_and_root_without_qualifying(self):
+        from wqb.repair_frontier import frontier, choose_parent, admit
+        root=row('root',4,1.53,.98,.1413)
+        child=row('child',5,1.52,1.01,.1301,sub=.34)
+        trace=comparison(root,child)
+        self.assertEqual(trace['outcome'],'rejected')
+        self.assertTrue(admit(root,root,child,trace))
+        archive=frontier(root,[child],width=4)
+        self.assertEqual({r['alpha_id'] for r in archive},{'root','child'})
+        self.assertEqual(choose_parent(archive,{root['expression_hash']:1},set())['alpha_id'],'child')
+        self.assertEqual(choose_parent(archive,{root['expression_hash']:1},{child['expression_hash']})['alpha_id'],'root')
+        self.assertFalse(child['hard_pass'])
+    def test_no_creeping_loss_unknown_or_new_failures(self):
+        from wqb.repair_frontier import admit
+        root=row('root',4,1.53,.98,.1413)
+        first=row('first',5,1.49,1.01,.13)
+        later=row('later',8,1.44,1.08,.1)
+        self.assertTrue(admit(root,root,first,comparison(root,first)))
+        self.assertFalse(admit(root,first,later,comparison(first,later)))
+        wrong=row('wrong',6,1.52,1.05,.8)
+        self.assertFalse(admit(root,root,wrong,comparison(root,wrong)))
+        unknown=row('unknown',7,1.52,1.01,.13)
+        unknown['pending']+=['LOW_2Y_SHARPE']
+        self.assertFalse(admit(root,root,unknown,comparison(root,unknown)))
+        unbound=dict(first);unbound.pop('lane_id')
+        self.assertFalse(admit(root,root,unbound,comparison(root,unbound)))
+    def test_frontier_dedup_prunes_dominated_and_limits_width(self):
+        from wqb.repair_frontier import frontier
+        root=row('root',4,1.53,.98,.14)
+        a=row('a',5,1.52,1.01,.13,sub=.34)
+        b=row('b',8,1.51,1.03,.11,sub=.37)
+        c=row('c',10,1.50,1.02,.12,sub=.33,ret=.0579)
+        self.assertEqual([x['alpha_id'] for x in frontier(root,[c,b,a,a],width=3)],
+                         [x['alpha_id'] for x in frontier(root,[a,b,c],width=3)])
+        self.assertNotIn('c',[x['alpha_id'] for x in frontier(root,[a,b,c],width=3)])
+        self.assertIn('root',[x['alpha_id'] for x in frontier(root,[a,b,c],width=3)])
+
+
+
+    def test_replay_keeps_root_and_routes_to_real_alternative_then_exhausts_only_branch(self):
+        from wqb.repair_frontier import replay
+        root=row('root',4,1.53,.98,.1413)
+        child=row('child',5,1.52,1.01,.1301,sub=.34)
+        trace=comparison(root,child)
+        a=dict(parent_alpha_id=root['alpha_id'],parent_expression_hash=root['expression_hash'],phase='checked',
+               plan=dict(planner_kind='deterministic',variants=[{}],decision={}),children=[child],
+               experiment_trace=trace,max_simulations=1)
+        verify=lambda p,parent,history:None
+        compare=lambda p,c,plan:comparison(p,c)
+        state=replay(root,[a],verify,compare)
+        self.assertEqual(state['parent']['alpha_id'],'child')
+        self.assertEqual({x['alpha_id'] for x in state['archive']},{'root','child'})
+        stop=dict(parent_alpha_id=child['alpha_id'],parent_expression_hash=child['expression_hash'],phase='checked',
+                  plan=dict(planner_kind='deterministic',variants=[]),children=[],max_simulations=0)
+        state=replay(root,[a,stop],verify,compare)
+        self.assertEqual(state['parent']['alpha_id'],'root')
+        corrupt=dict(stop,parent_alpha_id='root')
+        with self.assertRaises(ValueError):replay(root,[a,corrupt],verify,compare)
+
+
+    def test_check_margin_tradeoffs_do_not_collapse_to_scalar(self):
+        from wqb.repair_frontier import frontier
+        root=row('root',4,1.53,.98,.14,sub=.32)
+        a=row('a',5,1.52,1.01,.13,sub=.42)
+        b=row('b',8,1.52,1.01,.13,sub=.33)
+        for x,recent in ((root,.8),(a,.81),(b,.90)):
+            x['metrics']['checks'].append(dict(name='LOW_2Y_SHARPE',result='FAIL',value=recent,limit=1.58))
+            x['failed'].append('LOW_2Y_SHARPE')
+        self.assertEqual({x['alpha_id'] for x in frontier(root,[a,b])},{'root','a','b'})
+
+
+    def test_large_measured_robustness_loss_is_not_admitted_for_small_fitness_gain(self):
+        from wqb.repair_frontier import admit
+        root=row('root',4,1.53,.98,.14)
+        child=row('child',5,1.52,1.01,.13)
+        for x,recent in ((root,.81),(child,.4)):
+            x['metrics']['checks'].append(dict(name='LOW_2Y_SHARPE',result='FAIL',value=recent,limit=1.58))
+            x['failed'].append('LOW_2Y_SHARPE')
+        self.assertFalse(admit(root,root,child,comparison(root,child)))

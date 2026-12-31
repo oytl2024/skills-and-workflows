@@ -643,7 +643,9 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
             or repair.get('progress_retry_at') or repair.get('rate_limit_retry_at')):
         raise ValueError('repair_not_terminal')
     from wqb.repair_policy import verify_consumed_plan
-    from wqb.repair_scheduler import _exhaustion_trace, _compare_attempt, _root_parent_key, publication_matches
+    from wqb.repair_scheduler import _exhaustion_trace, _compare_attempt, _root_parent_key, publication_matches, _frontier_state
+    from wqb.repair_frontier import enabled,projection as frontier_projection
+    use_frontier=enabled(run)
     original_bytes = ''.join(json.dumps(row, sort_keys=True, allow_nan=False)+'\n' for row in originals).encode()
     if (repair.get('input_sha256') != (prefix_sha or hashlib.sha256(original_bytes).hexdigest())
             or repair.get('output_sha256') != refs[str(run / 'all_alphas.jsonl')]['sha256']
@@ -672,6 +674,10 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
             raise ValueError('repair_plan_invalid: ' + str(error)) from error
         key = tuple(_root_parent_key(attempt))
         parent = incumbents.get(key)
+        if use_frontier and key in parents:
+            frontier_state=_frontier_state(run,parents[key],prior[key])
+            parent=frontier_state['parent']
+            histories[key]=frontier_state['history']
         if (parent is None or key in stopped or key in qualified
                 or attempt.get('parent_alpha_id') != parent['alpha_id']
                 or attempt.get('parent_expression_hash') != parent['expression_hash']
@@ -679,11 +685,16 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
             raise ValueError('repair_parent_or_history_changed')
         if not plan.get('variants'):
             if (attempt.get('children') or attempt.get('max_simulations') != 0
-                    or list(key) not in repair.get('stopped_parents', [])
+                    or (not use_frontier and list(key) not in repair.get('stopped_parents', []))
                     or attempt.get('source_run_dir')
                     or attempt.get('experiment_trace') != _exhaustion_trace(parent, plan, prior[key])):
                 raise ValueError('repair_finite_stop_evidence_changed')
-            stopped.add(key)
+            if use_frontier:
+                state=_frontier_state(run,parents[key],prior[key]+[attempt])
+                if state['parent'] is None:
+                    if list(key) not in repair.get('stopped_parents',[]):raise ValueError('Repair frontier stop unbound')
+                    stopped.add(key)
+            else:stopped.add(key)
         else:
             if attempt.get('reused_existing_simulation') is True:
                 from wqb.repair_identity import verified_platform_alias
@@ -712,7 +723,7 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
             if not matches:
                 known.append(child)
             histories[key].append(child)
-            if comparison.get('outcome') == 'accepted':
+            if not use_frontier and comparison.get('outcome') == 'accepted':
                 incumbents[key] = child
             if child.get('hard_pass'):
                 qualified.add(key)
@@ -722,10 +733,14 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
             or reserved != repair.get('budget_reserved')
             or type(repair.get('max_simulations')) is not int or not 0 <= reserved <= repair['max_simulations']):
         raise ValueError('repair_publication_or_accounting_changed')
-    for key, parent in incumbents.items():
-        saved = repair.get('incumbents', {}).get(key[1])
-        if saved is not None and saved != dict(alpha_id=parent['alpha_id'], expression_hash=parent['expression_hash']):
-            raise ValueError('repair_incumbent_changed')
+    if use_frontier:
+        expected_frontiers={key[1]:frontier_projection(_frontier_state(run,parent,prior[key])) for key,parent in parents.items()}
+        if repair.get('frontiers')!=expected_frontiers:raise ValueError('repair_frontier_projection_changed')
+    else:
+        for key, parent in incumbents.items():
+            saved = repair.get('incumbents', {}).get(key[1])
+            if saved is not None and saved != dict(alpha_id=parent['alpha_id'], expression_hash=parent['expression_hash']):
+                raise ValueError('repair_incumbent_changed')
     budget_stop=repair.get('task_budget_stop')
     if budget_stop is not None:
         from wqb.repair_scheduler import task_budget_closure

@@ -219,6 +219,47 @@ class DeterministicRepairIntegrationTests(unittest.TestCase):
             self.assertEqual(seen, ['seed', 'child-1', 'child-1'])
             self.assertEqual(result['incumbents'][parent['expression_hash']]['alpha_id'], 'child-3')
 
+    def test_frontier_scheduler_continues_rejected_tradeoff_and_keeps_root(self):
+        from wqb.repair_scheduler import execute_repair_round
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            parent,policy,context=self.fixture(root)
+            parent.update(status='CHECKED',hard_pass=False,failed=['LOW_SHARPE','LOW_FITNESS'],pending=[],
+                          benchmark_label='repairable_signal',test_period=dict(start='2020-01-01',end='2025-12-31'))
+            parent['measurement_scope']={key:parent['settings'][key] for key in ('region','delay','universe')}
+            parent['simulation_identity']=parent['expression_hash']
+            parent['lane_id']=root.name
+            parent['metrics'].update(sharpe=1.53,fitness=.98,returns=.058,turnover=.1413,
+                checks=[dict(name='LOW_SHARPE',result='FAIL',value=1.53,limit=1.58),
+                        dict(name='LOW_FITNESS',result='FAIL',value=.98,limit=1.)])
+            policy['rules']=[dict(policy['rules'][0],grid=[4,8,16])]
+            manifest=json.loads((root/'run_manifest.json').read_text())
+            manifest['start_snapshot']['research_policy']['repair_frontier_width']=4
+            manifest['start_snapshot']['repair_search_policy']=policy
+            (root/'run_manifest.json').write_text(json.dumps(manifest))
+            (root/'all_alphas.jsonl').write_text(json.dumps(parent)+'\n')
+            seen=[]
+            class Executor:
+                supports_plan_preparation=True
+                supports_durable_recovery=True
+                def prepare(self,run,current,history,maximum):
+                    return prepare_persisted_search(run,current,history,maximum)
+                def __call__(self,run,current,actions,maximum):
+                    seen.append(current['alpha_id'])
+                    variant=actions[0]['repair_plan']['variants'][0]
+                    return [{**variant,'alpha_id':f'frontier-{len(seen)}','status':'CHECKED',
+                             'failed':['LOW_SHARPE'],'pending':[],'hard_pass':False,
+                             'metrics':dict(sharpe=1.52,fitness=1.01,turnover=.13,returns=.058,
+                                checks=[dict(name='LOW_SHARPE',result='FAIL',value=1.52,limit=1.58),
+                                        dict(name='LOW_FITNESS',result='PASS',value=1.01,limit=1.)])}]
+            with patch('wqb.hypothesis_selection.validate_operational_resource_context',return_value=context):
+                for _ in range(2):
+                    result=execute_repair_round(root,dict(rows=[parent]),Executor(),3)
+            self.assertEqual(seen,['seed','frontier-1'],str(result.get('blocker')))
+            self.assertEqual(result['attempts'][0]['experiment_trace']['outcome'],'rejected')
+            self.assertIn(parent['expression_hash'],result['frontiers'][parent['expression_hash']]['archive'])
+            self.assertFalse(result['attempts'][0]['children'][0]['hard_pass'])
+
     def fixture(self, root):
         """Input: temporary Path. Output: parent/policy/context dict tuple with isolated evidence."""
         parent, policy = search_fixture()
