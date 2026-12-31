@@ -713,7 +713,13 @@ def _campaign_source_bundle_and_proof(root,prepared,*,narrow=False,sealed_seed=_
     scope,settings,period,resources=(prepared[k] for k in ('scope','settings','period','resources'))
     verify_resources(resources,scope)
     fields=sorted({(x['dataset_id'],x['field_id']) for x in prepared['current_compiler_receipt']['used_fields']})
-    if selected_resources(prepared['responses'],fields,scope,settings,operators=None)!=resources:
+    rebuilt=selected_resources(prepared['responses'],fields,scope,settings,operators=None)
+    if narrow and resources.get('neutralization_options')==[] and 'neutralization_options' in rebuilt:
+        # The independently sealed original Start may have granted no choices.
+        # verify_resources has already authenticated the empty historical grant;
+        # reconstruct the original without widening its authority.
+        rebuilt['neutralization_options']=[]
+    if rebuilt!=resources:
         raise ValueError('campaign current field provenance differs from response evidence')
     verified=verify_campaign_probe_source(root,prepared['source_reference'],scope,settings,period,resources,
         **(dict(narrow=True) if narrow else {}),

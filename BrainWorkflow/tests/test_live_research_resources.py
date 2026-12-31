@@ -323,6 +323,32 @@ class LiveResearchResourcesTests(unittest.TestCase):
         resources['neutralization_options'].append('SECTOR')
         with self.assertRaises(ValueError):verify_resources(resources,self.scope)
 
+
+    def test_region_dependent_neutralization_options_use_exact_selected_region(self):
+        from copy import deepcopy
+        from wqb.live_research_resources import selected_resources,verify_resources
+        choices={'instrumentType':{'EQUITY':{'region':{
+            'USA':[{'value':'SUBINDUSTRY'},{'value':'INDUSTRY'},{'value':'INVALID'}],
+            'EUR':[{'value':'SECTOR'}]}},'OTHER':{'region':{'USA':[{'value':'MARKET'}]}}}}
+        self.client.request.return_value.json.return_value={'actions':{'POST':{'settings':{'children':{'neutralization':{'choices':choices}}}}}}
+        self.reader.query('get_platform_setting_options',{})
+        resources=selected_resources(list(self.reader.cache.values()),[],self.scope,{})
+        self.assertEqual(resources['neutralization_options'],['INDUSTRY','SUBINDUSTRY'])
+        verify_resources(resources,self.scope)
+        old=deepcopy(resources);old['neutralization_options']=[]
+        # A historical empty grant remains empty, with no new setting authority.
+        verify_resources(old,self.scope)
+        self.assertEqual(old['neutralization_options'],[])
+        for other in ('SECTOR','MARKET'):
+            tampered=deepcopy(resources);tampered['neutralization_options'].append(other)
+            with self.assertRaises(ValueError):verify_resources(tampered,self.scope)
+        unknown_scope=dict(self.scope,region='UNLISTED')
+        reader=LiveResearchResources(self.client,unknown_scope)
+        reader.query('get_platform_setting_options',{})
+        unknown=selected_resources(list(reader.cache.values()),[],unknown_scope,{})
+        self.assertEqual(unknown['neutralization_options'],[])
+        verify_resources(unknown,unknown_scope)
+
     def test_settings_only_uses_options_not_simulation_post(self):
         self.client.request.return_value.json.return_value = dict(actions={})
         result = self.reader.query('get_platform_setting_options', {})

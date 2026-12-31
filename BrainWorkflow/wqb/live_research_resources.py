@@ -50,13 +50,20 @@ def _check_field_scope(fact: dict, scope: dict) -> None:
             raise ValueError('returned field scope differs from the scoped query: '+wire)
 
 
-def observed_neutralization_options(payload):
+def observed_neutralization_options(payload, scope=None):
     """Only explicit documented settings choices, never assume region support."""
     from wqb.repair_policy import NEUTRALIZATIONS
     try:
         choices=payload['actions']['POST']['settings']['children']['neutralization']['choices']
     except (KeyError,TypeError):
         return []
+    if isinstance(choices,dict) and isinstance(scope,dict):
+        # BRAIN OPTIONS exposes conditional choices keyed by instrument and region.
+        # No fallback to a different region, nor union of choices from all regions.
+        try:
+            choices=choices['instrumentType'][scope['instrument_type']]['region'][scope['region']]
+        except (KeyError,TypeError):
+            return []
     if not isinstance(choices,list):return []
     values=[item.get('value') if isinstance(item,dict) else item for item in choices]
     return sorted({v for v in values if isinstance(v,str) and v in NEUTRALIZATIONS})
@@ -129,7 +136,7 @@ def selected_resources(responses: list, selection: list, scope: dict, settings: 
     extra={}
     if setting_observations:
         paths=[material('settings_options',payload,source) for payload,source in setting_observations]
-        options=[set(observed_neutralization_options(payload)) for payload,_ in setting_observations]
+        options=[set(observed_neutralization_options(payload,scope)) for payload,_ in setting_observations]
         extra=dict(neutralization_options=sorted(set.intersection(*options)),setting_options_source_paths=paths)
     pack = dict(resource_contract_version=2, scope=deepcopy(scope), source_index=index,
                 source_texts=texts, histories=[], allowed_role_semantics=[], allowed_operator_intents=[])
@@ -161,13 +168,19 @@ def verify_resources(resources: dict, scope: dict) -> None:
     if option_materials:
         if sorted(resources.get('setting_options_source_paths',[]))!=sorted(option_materials):
             raise ValueError('settings option source identity changed')
-        options=[]
+        options=[];without_conditional_choices=[]
         for path in option_materials:
             observed=json.loads(texts[path]);origin=observed['origin']
             if origin.get('method')!='OPTIONS' or origin.get('path')!='/simulations':
                 raise ValueError('settings option origin changed')
-            options.append(set(observed_neutralization_options(observed['fact'])))
-        if resources.get('neutralization_options')!=sorted(set.intersection(*options)):
+            options.append(set(observed_neutralization_options(observed['fact'],scope)))
+            without_conditional_choices.append(set(observed_neutralization_options(observed['fact'])))
+        expected=sorted(set.intersection(*options))
+        supplied=resources.get('neutralization_options')
+        # Previously sealed evidence could grant no conditional settings. Preserve
+        # that empty grant without adding authority or altering historical receipts.
+        old_empty=(supplied==[] and not set.intersection(*without_conditional_choices))
+        if supplied!=expected and not old_empty:
             raise ValueError('settings choices differ from platform evidence')
     elif 'neutralization_options' in resources or 'setting_options_source_paths' in resources:
         raise ValueError('unproven settings choices')
