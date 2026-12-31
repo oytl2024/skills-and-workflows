@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,23 @@ from wqb.lockfile import exclusive_json_lock
 
 
 class LockfileTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows byte-range locking')
+    def test_empty_guard_initialization_waits_for_existing_byte_lock(self):
+        from wqb.lockfile import json_lock_transition_guard, _try_lock_guard, _unlock_guard
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'create'
+            guard=Path(str(path)+'.guard')
+            with guard.open('a+b') as holder:
+                _try_lock_guard(holder)
+                try:
+                    with self.assertRaisesRegex(ValueError, 'busy'):
+                        with json_lock_transition_guard(path, .01, .001, 'busy'):
+                            self.fail('concurrent guard must not enter')
+                finally:
+                    _unlock_guard(holder)
+            with json_lock_transition_guard(path, .1, .001, 'busy'):
+                self.assertEqual(guard.stat().st_size,1)
+
     def test_live_lock_holder_is_not_evicted_after_stale_threshold(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

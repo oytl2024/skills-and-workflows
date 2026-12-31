@@ -73,7 +73,6 @@ def json_lock_transition_guard(
     guard_path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + timeout_seconds
     with guard_path.open("a+b") as handle:
-        _ensure_guard_byte(handle)
         acquired = False
         while not acquired:
             try:
@@ -85,6 +84,9 @@ def json_lock_transition_guard(
             else:
                 acquired = True
         try:
+            # Windows permits locking past EOF. Initialize only under that lock,
+            # otherwise a competing initializer can write into a locked byte.
+            _ensure_guard_byte(handle)
             yield
         finally:
             _unlock_guard(handle)
