@@ -140,7 +140,9 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
                                     preparation_sha256=source['preparation_sha256'],row=row,
                                     source_reference=source,known_nominal=False,
                                     comparable=same_scope and row['settings']==settings and row['test_period']==period,
-                                    requires_resource_revalidation=True)
+                                    requires_resource_revalidation=True,
+                                    **({'requires_source_verification':True} if source.get('source_kind')=='reconciled_repair'
+                                       and same_scope and row['test_period']==period and _stage_settings_compatible(row['settings'],settings) else {}))
                                 (result['unscorable'] if unscorable_probe_reason(row) is not None
                                     else result['observations']).append(observation)
                             result['reconciliation_attempts'].append(dict(capture_reference=capture['reference'],
@@ -172,6 +174,14 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
                                 comparable=same_scope and row['settings']==settings and row['test_period']==period,
                                 requires_resource_revalidation=True))
                         result['stage_observations'].extend(stage_rows)
+                    except (OSError,ValueError,KeyError,TypeError,RuntimeError,AttributeError,RecursionError) as error:
+                        result['stage_quarantined'].append(dict(ref,error_type=type(error).__name__))
+                if task['status'] in TERMINAL and (run/'stages/repair/repair_execution.json').is_file():
+                    try:
+                        from wqb.repair_campaign_pending import pending_repair_references
+                        result['pending'].extend(dict(ref,preparation_sha256=original['receipt_sha256'],
+                            status='accepted_unresolved',phase='repair',identities=[r['expression_hash']])
+                            for r in pending_repair_references(root,task,run,original,scope))
                     except (OSError,ValueError,KeyError,TypeError,RuntimeError,AttributeError,RecursionError) as error:
                         result['stage_quarantined'].append(dict(ref,error_type=type(error).__name__))
                 if original.get('campaign_source'):
@@ -441,7 +451,7 @@ def _stage_source_artifacts(run,entry):
 
 
 def _read_stage_source(root,reference,*,stage_seal=None):
-    if isinstance(reference,dict) and reference.get('source_kind')=='reconciled_probe':
+    if isinstance(reference,dict) and reference.get('source_kind') in ('reconciled_probe','reconciled_repair'):
         from wqb.campaign_pending_read import read_reconciled_source
         return read_reconciled_source(root,reference,stage_seal=stage_seal)
     from wqb.research_tasks import read_task,TERMINAL
@@ -610,6 +620,9 @@ def verify_campaign_pending_batch(root,reference,scope):
     from wqb.research_group import _read
     from wqb.scout_rounds import _accepted_location
     from wqb.simulation_request_policy import CONSERVATIVE_BATCH_CEILING
+    if isinstance(reference,dict) and reference.get('source_kind')=='pending_repair':
+        from wqb.repair_campaign_pending import verify_pending_repair_batch
+        return verify_pending_repair_batch(root,reference,scope)
     run,bundle,proof,batch,_,location=_pending_source_context(root,reference,scope)
     phase=batch.get('phase','base')
     if phase=='base':
@@ -673,7 +686,8 @@ def campaign_probe_backlog(root,snapshot):
     for batch in snapshot['pending']:
         if batch['task_id'] not in terminal or batch['status']!='accepted_unresolved':continue
         pending.extend(dict(task_id=batch['task_id'],run_id=batch['run_id'],
-                       preparation_sha256=batch['preparation_sha256'],expression_hash=identity)
+                       preparation_sha256=batch['preparation_sha256'],expression_hash=identity,
+                       **({'source_kind':'pending_repair'} if batch.get('phase')=='repair' else {}))
                        for identity in batch['identities'])
     ranked=[]
     used={ref['expression_hash'] for ref in snapshot.get('carried_sources',[])}
@@ -946,7 +960,7 @@ def campaign_parent_proof(run,bundle,*,allow_partial=False):
              **(dict(measurement_period=deepcopy(source['period']),campaign_stage_lineage=deepcopy(original['lineage']),
                      campaign_stage_seal_sha256=_digest(source['stage_seal'])) if stage else {}),
              **(dict(campaign_resume_stage='repair',campaign_prior_seed_sha256=bundle['prior_seed_sha256']) if bundle.get('prior_seed_sha256') else
-                dict(campaign_resume_stage='repair') if stage and ref['source_kind']=='repair' else {}))
+                dict(campaign_resume_stage='repair') if stage and ref['source_kind'] in ('repair','reconciled_repair') else {}))
     result=select_probe_anchor(plan,[row],source['period'],run_dir=run)
     if result['status']!='anchor_selected':raise ValueError('campaign measured parent no longer eligible')
     return dict(preparation_sha256=bundle['receipt_sha256'],rows=[row],result=result,

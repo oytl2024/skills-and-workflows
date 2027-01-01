@@ -105,7 +105,12 @@ def _measured_pending_row(source,candidate,summary,alpha_id,lane_id):
         settings=candidate['settings'],hard_pass=summary.hard_pass,metrics=summary.metrics,
         failed=[c.name for c in summary.failed],pending=[c.name for c in summary.pending],
         warnings=[c.name for c in summary.warnings]),lane_id)
-    _validate_child(source['plan'],row,source['period'],None)
+    if source['phase']=='repair':
+        from wqb.seed_policy import _research_errors,_measurement_errors
+        if (_research_errors(row) or _measurement_errors(row) or row['test_period']!=source['period']
+                or row['measurement_period']!=source['period'] or row['expression_hash']!=source['variant']['expression_hash']):
+            raise ValueError('reconciled Repair result differs from its original measurement context')
+    else:_validate_child(source['plan'],row,source['period'],None)
     return row
 
 
@@ -413,6 +418,8 @@ def read_reconciled_entries(root,capture,scope):
     candidates={c['simulation_identity']:c for c in source['candidates']}
     original=receipt['source_reference'];ref=capture['reference']
     entries=[]
+    repair=source['phase']=='repair'
+    kind='reconciled_repair' if repair else 'reconciled_probe'
     for row in rows:
         identity=row['expression_hash'];candidate=candidates[identity]
         binding=candidate['compiler_receipt']['binding']
@@ -421,12 +428,15 @@ def read_reconciled_entries(root,capture,scope):
         fields=[list(x) for x in sorted({(v['dataset_id'],v['field_id'],v['field_type'])
                 for v in binding['bindings'].values()})]
         source_reference=dict(original,expression_hash=identity,alpha_id=row['alpha_id'],
-            row_sha256=_digest(row),source_kind='reconciled_probe',
+            row_sha256=_digest(row),source_kind=kind,
             capture_task_id=ref['owner_task_id'],capture_sha256=ref['receipt_sha256'])
-        entries.append(dict(kind='reconciled_probe',row=row,original_location=source['original_location'],
+        entries.append(dict(kind=kind,row=row,original_location=source['original_location'],
             original_scope=source['original_scope'],source_fields=fields,
-            lineage=dict(role='probe_reconciliation',hypothesis_status='not_proposed',
-                original_batch_offset=source['claim']['offset'],original_phase=source['phase']),
+            lineage=(dict(role='repair_reconciliation',hypothesis_status='preserved_parent_not_new_hypothesis',
+                parent_alpha_id=source['variant']['parent_alpha_id'],parent_identity=source['variant']['parent_expression_hash'],
+                repair_plan_digest=source['claim']['plan_digest'],original_phase=source['phase']) if repair else
+                dict(role='probe_reconciliation',hypothesis_status='not_proposed',
+                original_batch_offset=source['claim']['offset'],original_phase=source['phase'])),
             source_reference=source_reference,dispatch_authority=False,submission_qualified=False))
     return entries
 
@@ -438,7 +448,7 @@ def read_reconciled_source(root,reference,*,stage_seal=None):
     from wqb.research_group import read_group
     keys={'task_id','run_id','preparation_sha256','expression_hash','alpha_id','row_sha256',
           'source_kind','capture_task_id','capture_sha256'}
-    if (not isinstance(reference,dict) or set(reference)!=keys or reference['source_kind']!='reconciled_probe'
+    if (not isinstance(reference,dict) or set(reference)!=keys or reference['source_kind'] not in ('reconciled_probe','reconciled_repair')
             or any(not isinstance(v,str) or not v for v in reference.values())):
         raise ValueError('invalid recovered probe reference')
     root=canonical_runs_root(root)
@@ -488,8 +498,10 @@ def select_pending_reference(root,references,attempts,scope,settings,period):
         if key in seen:continue
         seen.add(key)
         compare=lambda s:{k:v for k,v in s.items() if k!='as_of'}
+        from wqb.research_campaign import _stage_settings_compatible
+        comparable=lambda measured: _stage_settings_compatible(measured,settings) if source['phase']=='repair' else measured==settings
         if (compare(source['original_scope'])!=compare(scope) or source['period']!=period
-                or any(c['settings']!=settings for c in source['candidates'])):
+                or any(not comparable(c['settings']) for c in source['candidates'])):
             continue
         spent=sum((a['source_reference']['task_id'],a['source_reference']['run_id'],
                    a['source_phase'],_digest(a['source_claim']))==key for a in attempts)

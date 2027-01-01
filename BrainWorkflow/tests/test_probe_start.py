@@ -347,7 +347,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False,technical_preflight_case=False,repair_deferred_case=False,repair_deferred_reverse_arrival=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False,technical_preflight_case=False,repair_deferred_case=False,repair_deferred_reverse_arrival=False,repair_terminal_pending_case=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -469,7 +469,7 @@ class ProbeStartTests(unittest.TestCase):
             repair_id=simulation_identity_hash(repair_expression,anchor['settings'])
             self.assertNotIn(repair_id,metrics)
             metrics[anchor['simulation_identity']].update(sharpe=1.9,fitness=.82,returns=.15,turnover=.82,after_cost=.2)
-            metrics[repair_id]=dict(sharpe=1.95,fitness=1.3,returns=.15,turnover=.35,after_cost=1.1)
+            metrics[repair_id]=dict(sharpe=1.95,fitness=.98 if repair_terminal_pending_case else 1.3,returns=.15,turnover=.35,after_cost=1.1)
         if reverse_case:
             from wqb.expression_tools import compile_expression
             from wqb.cli import simulation_identity_hash
@@ -494,6 +494,9 @@ class ProbeStartTests(unittest.TestCase):
                 self.assertTrue(repair_case,'only fixture Repair should re-authenticate')
                 response=requests.Response();response.status_code=201;response._content=b'{}'
                 return response
+            if repair_terminal_pending_case and method=='OPTIONS' and path=='/simulations':
+                response=requests.Response();response.status_code=405;response._content=b'{}'
+                return response
             if method=='GET' and path in ('/operators','/data-sets','/data-fields'):
                 response=requests.Response();response.status_code=200
                 response._content=json.dumps(fetch(url[url.index(path):])).encode()
@@ -507,6 +510,14 @@ class ProbeStartTests(unittest.TestCase):
                 for payload in payloads:
                     identity=simulation_identity_hash(payload['regular'],payload['settings'])
                     if identity not in metrics:metrics[identity]=dict(sharpe=.2,fitness=.1,returns=.01,turnover=.3,after_cost=.1)
+            if repair_terminal_pending_case and method=='GET' and path in transport.progress and transport.progress[path].get('alpha')=='a'+repair_id[:20] and len(pending_repair_progress)<2:
+                pending_repair_progress.append(path)
+                if len(pending_repair_progress)==2:
+                    from wqb.research_task_console import stop_task
+                    # Normal Stop implementation, with the original accepted claim still pending.
+                    self.assertEqual(stop_task(host.paths,task['task_id'])['status'],'accepted')
+                response=requests.Response();response.status_code=200;response.headers['Retry-After']='5';response._content=b'{"progress":0.1}'
+                transport.calls.append((method,path));return response
             if repair_deferred_case and method=='GET' and path in transport.progress:
                 if transport.progress[path].get('alpha')=='a'+repair_id[:20] and len(transport.posted)==len(candidates)+1:
                     pending_repair_progress.append(path)
@@ -689,7 +700,7 @@ class ProbeStartTests(unittest.TestCase):
               patch.object(codex_ai_worker,'scoped_research_mcp',side_effect=partial(
                   codex_ai_worker.scoped_research_mcp,runner=fixture_cli_inventory)),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
-              patch('wqb.repair_runtime.REPAIR_PROGRESS_RETRY_SECONDS',0 if repair_window_wait or repair_deferred_case else 60),
+              patch('wqb.repair_runtime.REPAIR_PROGRESS_RETRY_SECONDS',0 if repair_window_wait or repair_deferred_case or repair_terminal_pending_case else 60),
               patch('wqb.repair_unknown.DEFERRED_PROGRESS_MIN_WAIT_SECONDS',0 if repair_deferred_case else 1800)):
             if historical_reverse_case:
                 # Model a legacy terminal campaign with the negative parent checked
@@ -704,6 +715,110 @@ class ProbeStartTests(unittest.TestCase):
                 peer_cfg=json.loads((Path(peer_worker['evidence_dir'])/'config.json').read_text())['config']
                 peer_result=driver.run_group_lane(paths,Path(group['group_dir']),peer,config=peer_cfg)
                 self.assertEqual(peer_result['runtime_status'],'completed',peer_result)
+        if repair_terminal_pending_case:
+            from wqb.research_campaign import project_probe_campaign,campaign_probe_backlog,verify_campaign_pending_batch
+            from wqb.campaign_pending_read import verify_pending_read
+            from wqb.research_tasks import canonical_runs_root,read_task
+            self.assertEqual(len(pending_repair_progress),2)
+            self.assertEqual(len(model_calls),0)
+            (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
+            canonical=canonical_runs_root(host.paths.runs_root)
+            self.assertEqual(read_task(canonical,task['task_id'])['status'],'stopped')
+            inputs=probe['inputs'];scope=inputs['scope'];settings=inputs['settings'];period=inputs['period']
+            snapshot=project_probe_campaign(canonical,scope,settings,period,include_stage_hints=True)
+            backlog=campaign_probe_backlog(canonical,snapshot)
+            refs=[r for r in backlog['read_only_pending'] if r['expression_hash']==repair_id]
+            self.assertEqual(len(refs),1,snapshot.get('stage_quarantined'))
+            ref=refs[0]
+            source=verify_campaign_pending_batch(canonical,ref,scope)
+            self.assertEqual(source['phase'],'repair')
+            self.assertEqual(source['pending_identities'],[repair_id])
+            before=list(transport.posted)
+            journal=next((lane/'stages/repair/parents').rglob('simulation_events.jsonl'))
+            original_journal=journal.read_bytes()
+            try:
+                mutated=original_journal.replace(b'PROGRESS_WAIT',b'FOREIGN_EVENT',1)
+                self.assertNotEqual(mutated,original_journal)
+                journal.write_bytes(mutated)
+                with self.assertRaises(ValueError):verify_campaign_pending_batch(canonical,ref,scope)
+            finally:journal.write_bytes(original_journal)
+            from wqb.research_group import _shared_directory
+            ledger=_shared_directory(Path(group['group_dir']))/'simulation_reservations.json'
+            old_ledger=ledger.read_bytes()
+            try:
+                changed=json.loads(old_ledger);changed[repair_id]['status_code']=200
+                ledger.write_text(json.dumps(changed),encoding='utf-8')
+                with self.assertRaises(ValueError):verify_campaign_pending_batch(canonical,ref,scope)
+            finally:ledger.write_bytes(old_ledger)
+            from wqb.campaign_pending_read import read_start_capture,read_reconciled_entries,read_reconciled_source
+            from wqb.research_task_console import stop_task
+            with (patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
+                  patch('wqb.client.WQBClient',side_effect=actual_client),
+                  patch.object(console_server,'_record_async_console_job_context'),
+                  patch('wqb.research_task_console.watch_task'),
+                  patch.dict(os.environ,WQB_USERNAME='fictional',WQB_PASSWORD='fictional')):
+                accepted=LiveResearchPlanningTests()._application_button(host,'repair-capture-new-start',option_id=host.case.option['option_id'])
+                self.assertEqual(accepted['status'],'accepted',accepted)
+                new_scoped,form,job,request=jobs[-1]
+                prepared=console_start.execute_start(new_scoped,form,request['request_id'])
+                self.assertTrue(prepared['passed'],prepared)
+                Path(job.stdout_path).write_text(json.dumps(prepared))
+                console_server._complete_start_job(new_scoped,finish_job(job,'completed',exit_code=0))
+            capture=read_start_capture(new_scoped.runs_root,scope)
+            self.assertIsNotNone(capture)
+            outcome=capture['result']
+            self.assertEqual(outcome['source_reference'],ref)
+            self.assertEqual(outcome['status'],'complete',outcome.get('errors'))
+            self.assertEqual([r['expression_hash'] for r in outcome['rows']],[repair_id])
+            self.assertEqual(verify_pending_read(canonical,outcome,scope),outcome['rows'])
+            entries=read_reconciled_entries(canonical,capture,scope)
+            recovered=entries[0]['source_reference']
+            self.assertEqual(recovered['source_kind'],'reconciled_repair')
+            self.assertEqual(entries[0]['lineage']['role'],'repair_reconciliation')
+            self.assertFalse(entries[0]['submission_qualified'])
+            with (patch.object(driver,'start_group_workers',side_effect=lambda *a,**k:real(*a,**k,spawn_runner=spawn)),
+                  patch('wqb.research_task_console.watch_task')):
+                launched=LiveResearchPlanningTests()._application_button(host,'repair-capture-second-start',task_id=accepted['task_id'])
+            self.assertEqual(launched['status'],'accepted',launched)
+            self.assertEqual(stop_task(host.paths,accepted['task_id'])['status'],'accepted')
+            self.assertEqual(read_reconciled_source(canonical,recovered)['row'],outcome['rows'][0])
+            snapshot=project_probe_campaign(canonical,scope,settings,period,include_stage_hints=True)
+            backlog=campaign_probe_backlog(canonical,snapshot)
+            self.assertNotIn(ref,backlog['read_only_pending'])
+            self.assertTrue(any(x['source_reference']==recovered and x['next_stage']=='repair_candidate' for x in backlog['source_candidates']),backlog)
+            with (patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
+                  patch('wqb.client.WQBClient',side_effect=actual_client),
+                  patch.object(console_server,'_record_async_console_job_context'),
+                  patch('wqb.research_task_console.watch_task'),
+                  patch.dict(os.environ,WQB_USERNAME='fictional',WQB_PASSWORD='fictional')):
+                third=LiveResearchPlanningTests()._application_button(host,'repair-capture-reuse-start',option_id=host.case.option['option_id'])
+                self.assertEqual(third['status'],'accepted',third)
+                third_scoped,form,job,request=jobs[-1]
+                prepared=console_start.execute_start(third_scoped,form,request['request_id'])
+                self.assertTrue(prepared['passed'],prepared.get('error'))
+                Path(job.stdout_path).write_text(json.dumps(prepared))
+                console_server._complete_start_job(third_scoped,finish_job(job,'completed',exit_code=0))
+            third_task=read_task(canonical,third['task_id']);third_group=read_group(Path(third_task['group_dir']))
+            third_lane=third_scoped.runs_root/third_group['lanes'][0]['run_id']
+            carried=json.loads((third_lane/'runtime/probe_preparation.json').read_bytes())
+            self.assertEqual(carried['campaign_source']['source_reference'],recovered)
+            with (patch.object(driver,'start_group_workers',side_effect=lambda *a,**k:real(*a,**k,spawn_runner=spawn)),
+                  patch('wqb.research_task_console.watch_task')):
+                launched=LiveResearchPlanningTests()._application_button(host,'repair-capture-reuse-second-start',task_id=third['task_id'])
+            self.assertEqual(launched['status'],'accepted',launched)
+            from wqb.probe_runtime import execute_probe_step,read_measured_probe
+            from wqb.runtime_control import CONTROL_ENV,DEADLINE_ENV
+            from wqb.scout_rounds import _probe_initial
+            with patch.dict(os.environ,{CONTROL_ENV:str(third_lane),DEADLINE_ENV:'inf'}),patch('wqb.cli.WQBClient',side_effect=AssertionError('historical Repair child needs no new POST')):
+                self.assertEqual(execute_probe_step(third_lane,{})['status'],'anchor_selected')
+                proof=read_measured_probe(third_lane)
+                self.assertEqual(proof['rows'][0]['campaign_resume_stage'],'repair')
+                self.assertEqual(_probe_initial(third_lane)['parent']['row']['expression_hash'],repair_id)
+                self.assertEqual(read_daily_budget(third_lane)['task_used'],0)
+            self.assertEqual(transport.posted,before)
+            self.assertEqual(journal.read_bytes(),original_journal)
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(before))
+            return
         if repair_deferred_case:
             self.assertGreaterEqual(len(pending_repair_progress),2)
             self.assertEqual(len(model_calls),0)
@@ -1378,6 +1493,9 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual(result['status'],'blocked')
         self.assertIn('probe-first',result['reason'])
         model.assert_not_called()
+
+    def test_stopped_normal_repair_pending_is_reconciled_without_new_post(self):
+        self._application_probe_driver(repair_case=True,repair_terminal_pending_case=True)
 
     def test_normal_repair_defers_long_original_progress_and_settles_without_repost(self):
         self._application_probe_driver(repair_case=True,repair_deferred_case=True)
