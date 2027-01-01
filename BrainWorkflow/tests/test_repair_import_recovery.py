@@ -102,6 +102,73 @@ class RepairImportRecoveryTests(unittest.TestCase):
                 if kind=='valid':
                     args=executor.call_args.args;self.assertEqual(args[2],[{'repair_plan':plan,'existing_submission_only':True}]);saved=json.loads((root/'stages/repair/repair_execution.json').read_text());self.assertEqual(saved['attempts'][1]['phase'],'platform_rejected');self.assertTrue(saved['attempts'][1]['progress_contract_recovery_used'])
 
+    def test_completed_check_contract_fault_resumes_exact_accepted_alpha_once(self):
+        from wqb.repair_unknown import submitted_progress_source
+        for kind in ('valid', 'unknown_claim', 'foreign_claim', 'wrong_location', 'missing_completion',
+                     'wrong_completion', 'already_replayed'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); receipt, child=fixture(root)
+                source=root/'all_alphas.jsonl'
+                rows=[json.loads(l) for l in source.read_text().splitlines()]; parent=rows[0]
+                receipt['attempts'][0].update(phase='checked',status='completed',children=[child])
+                receipt['attempts'][0].pop('blocker', None)
+                # Keep the checked prefix; this is a separate, accepted, completed arm.
+                digest='a'*64
+                sub=root/'stages/repair/parents'/(parent['alpha_id']+'-'+parent['expression_hash'][:12])/'iterations'/digest
+                sub.mkdir(parents=True)
+                variant=dict(expression='rank(cash)',settings={'decay':1},parent_alpha_id=parent['alpha_id'],
+                             parent_expression_hash=parent['expression_hash'])
+                identity=hashlib.sha256(json.dumps([variant['expression'],variant['settings']],sort_keys=True).encode()).hexdigest()
+                variant['expression_hash']=identity
+                plan=dict(evidence_digest=digest,variants=[variant])
+                (sub/'repair_plan.json').write_text(json.dumps(dict(parent_alpha_id=parent['alpha_id'],
+                    parent_expression_hash=parent['expression_hash'],maximum=1,variants=[variant])))
+                (sub/'planned_candidates.jsonl').write_text(json.dumps(variant)+'\n')
+                url='https://api.worldquantbrain.com/simulations/original'
+                events=[dict(variant,event='SUBMIT_INTENT'),dict(variant,event='SUBMITTED',progress_url=url)]
+                if kind!='missing_completion':
+                    events.append(dict(variant,event='SIMULATION_COMPLETED',alpha_id='originalAlpha'))
+                if kind=='wrong_completion':events[-1]['settings']={'decay':2}
+                (sub/'simulation_events.jsonl').write_text(''.join(json.dumps(e)+'\n' for e in events))
+                error='RuntimeError: repair check non-transient RequestException; preserve submitted identity'
+                attempt=dict(parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'],
+                    max_simulations=1,legacy=False,phase='blocked',status='started',blocker=error,
+                    plan=plan,actions=[{'repair_plan':plan}],source_run_dir=str(sub),children=[])
+                if kind=='already_replayed':attempt['progress_contract_recovery_used']=True
+                receipt.update(max_simulations=2,blocker=error);receipt['attempts'].append(attempt)
+                # Remove the earlier qualified result from the search's outcomes, while
+                # retaining a consistent checked prefix and the exact original lineage.
+                rows[-1].update(hard_pass=False,failed=['LOW_FITNESS'])
+                child.update(hard_pass=False,failed=['LOW_FITNESS'])
+                write_rows(root,rows)
+                earlier=next(p for p in (root/'stages/repair/parents').glob('**/all_alphas.jsonl'))
+                earlier.write_text(json.dumps(child)+'\n')
+                receipt['last_sha256']=hashlib.sha256(source.read_bytes()).hexdigest()
+                (root/'stages/repair/repair_execution.json').write_text(json.dumps(receipt))
+                shared=root/'ledger';shared.mkdir()
+                claim=dict(group_id='group',run_id=root.name,submission_status='sent',status_code=201,progress_url=url)
+                if kind=='unknown_claim':claim['submission_status']='unknown'
+                if kind=='foreign_claim':claim['run_id']='foreign'
+                if kind=='wrong_location':claim['progress_url']=url+'wrong'
+                (shared/'simulation_reservations.json').write_text(json.dumps({identity:claim}))
+                executor=Mock(supports_plan_preparation=True,supports_durable_recovery=True)
+                executor.side_effect=RuntimeError('specific new read diagnosis')
+                before=(sub/'simulation_events.jsonl').read_bytes()
+                with patch('wqb.research_group.group_for_run',return_value={'group_id':'group'}), \
+                     patch('wqb.research_group._shared_directory',return_value=shared):
+                    self.assertEqual(submitted_progress_source(root,attempt),sub if kind=='valid' else None)
+                    result=advance_post_schedule_stage(root,'repair',repair_executor=executor,repair_max_simulations=2)
+                    self.assertEqual(executor.call_count,1 if kind=='valid' else 0,result)
+                    if kind=='valid':
+                        self.assertTrue(executor.call_args.args[2][0]['existing_submission_only'])
+                        self.assertTrue(executor.call_args.args[2][0]['completed_alpha_only'])
+                        attempt_after=json.loads((root/'stages/repair/repair_execution.json').read_text())['attempts'][1]
+                        self.assertTrue(attempt_after['progress_contract_recovery_used'])
+                        self.assertIn('specific new read diagnosis',attempt_after['blocker'])
+                        advance_post_schedule_stage(root,'repair',repair_executor=executor,repair_max_simulations=2)
+                        self.assertEqual(executor.call_count,1)
+                self.assertEqual(before,(sub/'simulation_events.jsonl').read_bytes())
+
     def test_verified_output_contract_failure_reaches_repaired_planner(self):
         for suffix in ('', '; Repair planning failed: RepairPlanningBlocked: AI Repair action must be test or stop',
                        '; unknown fault'):

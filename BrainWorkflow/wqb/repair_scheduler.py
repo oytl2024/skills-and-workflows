@@ -7,7 +7,7 @@ from pathlib import Path
 
 from wqb.runtime_control import _write, check_submission_allowed, RuntimePaused, DailyBudgetExhausted
 from wqb.repair_runtime import RepairPlatformRejected, RepairProgressPending, RepairRateLimited, RepairResultUnknown
-from wqb.repair_unknown import quarantine_source, record_unknown, local_completion_source, submitted_progress_source
+from wqb.repair_unknown import quarantine_source, record_unknown, local_completion_source, submitted_progress_source, CHECK_CONTRACT_FAILURE
 from wqb.repair_trace import compare_repair_experiment
 from wqb.repair_identity import verified_platform_alias, matching_simulation_rows, identity_hash_scheme
 
@@ -464,7 +464,8 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
             reserved += 1
             _write(path, receipt)
         if attempt.get('phase') == 'blocked' and submitted_progress_source(root, attempt) is not None:
-            attempt.update(phase='ready', progress_contract_recovery_used=True)
+            attempt.update(phase='ready', progress_contract_recovery_used=True,
+                           completed_contract_recovery_used=attempt.get('blocker') == CHECK_CONTRACT_FAILURE)
             attempt.pop('blocker', None)
             receipt.update(status='running', recovery_eligible=False)
             _write(path, receipt)
@@ -504,7 +505,9 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         try:
             actions = attempt['actions']
             if attempt.get('progress_contract_recovery_used') is True:
-                actions = [{**a, 'existing_submission_only': True} for a in actions]
+                actions = [{**a, 'existing_submission_only': True,
+                            **({'completed_alpha_only': True} if attempt.get('completed_contract_recovery_used') is True else {})}
+                           for a in actions]
             returned = executor(root, parent, actions, attempt['max_simulations'])
             children = validate_checked_rows(returned)
             if not children or len(children) != len(returned) or len(children) > attempt['max_simulations']:

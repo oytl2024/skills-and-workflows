@@ -57,6 +57,26 @@ class RepairProgressWaitTests(unittest.TestCase):
         self.assertEqual(self.poll.call_count, 1)
         self.assertEqual(checks.call_count, 2)
 
+    def test_completed_only_recovery_never_repolls_or_reposts(self):
+        executor=RepairRuntimeExecutor({},enable_live_api=True)
+        actions=[dict(repair_actions()[0],completed_alpha_only=True)]
+        with patch('wqb.cli.fetch_check_summary',side_effect=requests.RequestException('old check error')):
+            with self.assertRaisesRegex(RuntimeError,'non-transient'):
+                executor(self.root,parent_row(),repair_actions(),1)
+        subrun=self.root/'stages/repair/parents/parent-parent-hash'
+        journal=subrun/'simulation_events.jsonl'
+        original=journal.read_text()
+        # A missing completion cannot turn a read-only recovery into a poll.
+        journal.write_text(''.join(line+'\n' for line in original.splitlines()
+                                   if json.loads(line)['event']!='SIMULATION_COMPLETED'))
+        with self.assertRaisesRegex(RuntimeError,'existing completed Alpha'):
+            executor(self.root,parent_row(),actions,1)
+        journal.write_text(original)
+        rows=executor(self.root,parent_row(),actions,1)
+        self.assertEqual(rows[0]['alpha_id'],'child')
+        self.submit.assert_called_once()
+        self.poll.assert_called_once()
+
     def test_measurement_window_pending_recovers_existing_completed_alpha(self):
         from wqb.measurement_window import _pending
         from wqb.models import CheckSummary

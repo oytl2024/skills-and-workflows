@@ -10,6 +10,7 @@ from wqb.repair_identity import identity_hash_scheme
 
 UNKNOWN_FILE = 'result_unknown.json'
 LEGACY_POLL_404 = 'RuntimeError: repair poll terminal HTTP 404; preserve submitted identity'
+CHECK_CONTRACT_FAILURE = 'RuntimeError: repair check non-transient RequestException; preserve submitted identity'
 
 
 def _bound_original_submission(subrun: Path, parent_id: str, parent_hash: str, *, completed: bool = False) -> dict:
@@ -95,27 +96,43 @@ def _attempt_source(root: Path, attempt: dict) -> Path:
 
 
 def submitted_progress_source(root: Path, attempt: dict) -> Path | None:
-    """Recover one known original poll contract fault; never authorize a new POST."""
+    """Prove one original accepted poll/check contract recovery, never a new POST."""
+    completed = attempt.get('blocker') == CHECK_CONTRACT_FAILURE
     if (attempt.get('phase') != 'blocked' or attempt.get('legacy') is not False
-            or attempt.get('blocker') != 'SimulationResultError: simulation progress missing alpha id'
+            or (not completed and attempt.get('blocker') != 'SimulationResultError: simulation progress missing alpha id')
             or attempt.get('progress_contract_recovery_used') is True
             or attempt.get('actions') != [{'repair_plan': attempt.get('plan')}]):
         return None
     try:
         import re
         subrun = _attempt_source(root, attempt)
-        proof = _bound_original_submission(subrun, attempt['parent_alpha_id'], attempt['parent_expression_hash'])
+        proof = _bound_original_submission(subrun, attempt['parent_alpha_id'], attempt['parent_expression_hash'], completed=completed)
         if not re.fullmatch(r'https://api\.worldquantbrain\.com/simulations/[A-Za-z0-9_-]+', proof['progress_url']):
             return None
         if (subrun / UNKNOWN_FILE).exists():
             return None
         events = [json.loads(line) for line in (subrun/'simulation_events.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
         variants = attempt['plan']['variants']
+        expected = ['SUBMIT_INTENT','SUBMITTED'] + (['SIMULATION_COMPLETED'] if completed else [])
         if ([json.loads(line) for line in (subrun/'planned_candidates.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()] != variants
-                or [e['event'] for e in events if e['event'] != 'PROGRESS_WAIT'] != ['SUBMIT_INTENT','SUBMITTED']
+                or [e['event'] for e in events if e['event'] != 'PROGRESS_WAIT'] != expected
                 or any(e.get('expression_hash') != proof['expression_hash'] for e in events)
                 or any({k:e.get(k) for k in variants[0]} != variants[0] for e in events if e['event'] != 'PROGRESS_WAIT')):
             return None
+        if completed:
+            # Old check failures did not retain a typed reason. Only a complete
+            # journal *and* an independent accepted ledger permit one diagnostic
+            # check replay under repaired code. Unknown claims stay fenced.
+            from wqb.research_group import group_for_run, _shared_directory
+            group = group_for_run(root)
+            if group is None or (subrun/'all_alphas.jsonl').exists():
+                return None
+            group_id = group['group_id']
+            shared = _shared_directory(root.parent/'research_groups'/group_id)
+            claim = json.loads((shared/'simulation_reservations.json').read_text(encoding='utf-8')).get(proof['expression_hash'], {})
+            if any(claim.get(k) != v for k,v in dict(group_id=group_id,run_id=root.name,
+                    submission_status='sent',status_code=201,progress_url=proof['progress_url']).items()):
+                return None
         return subrun
     except (OSError, ValueError, KeyError, TypeError):
         return None

@@ -262,6 +262,8 @@ class RepairRuntimeExecutor:
             raise ValueError('model-driven Repair payload is retired')
         original_plan = actions[0].get('repair_plan') if len(actions) == 1 else None
         existing_only = any(a.get('existing_submission_only') is True for a in actions if isinstance(a, dict))
+        completed_only = any(a.get('completed_alpha_only') is True for a in actions if isinstance(a, dict))
+        existing_only = existing_only or completed_only
         if original_plan is not None:
             from wqb.repair_policy import verify_consumed_plan
             verify_consumed_plan(Path(root), original_plan)
@@ -453,6 +455,8 @@ class RepairRuntimeExecutor:
                 recorder.append_jsonl("simulation_events.jsonl", submitted)
                 events.append(submitted)
             completed = next((event for event in reversed(prior) if event.get('event') == 'SIMULATION_COMPLETED'), None)
+            if completed_only and completed is None:
+                raise RepairRecoveryPending('existing completed Alpha required; no poll or resubmission')
             phase = 'poll'
             try:
                 check_source_retry_authorization(subrun)
