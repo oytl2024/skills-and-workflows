@@ -135,16 +135,41 @@ def _run_cancellable(argv: list[str], timeout_seconds: int,
         if cancellation_check is not None and cancellation_check():
             raise AICheckpointCancelled('knowledge_job_cancelled')
     check_cancel()
-    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                               shell=False, start_new_session=os.name != 'nt', env=_model_worker_environment(),
-                               **background_process_options(text=True))
+    # CreateProcess limits the entire quoted command to 32767 UTF-16 code
+    # units, not the prompt's UTF-8 byte budget. A correction can exceed that
+    # limit even when the first draft fits. Codex exec supports '-' (stdin).
+    # Select the transport *before* starting the child; never retry a launch.
+    dispatch_argv = argv
+    stdin_file = None
+    if (os.name == 'nt' and len(argv) >= 4
+            and Path(argv[0]).name.lower() in ('codex','codex.exe','codex.cmd')
+            and argv[1] == 'exec' and '--output-last-message' in argv
+            and argv[-1] != '-'
+            and len(subprocess.list2cmdline(argv).encode('utf-16-le')) // 2 >= 28000):
+        import tempfile
+        stdin_file = tempfile.TemporaryFile(mode='w+b')
+        try:
+            stdin_file.write(argv[-1].encode('utf-8'))
+            stdin_file.seek(0)
+            dispatch_argv = [*argv[:-1], '-']
+        except BaseException:
+            stdin_file.close()
+            raise
+    try:
+        process = subprocess.Popen(dispatch_argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   shell=False, start_new_session=os.name != 'nt', env=_model_worker_environment(),
+                                   **({'stdin':stdin_file} if stdin_file is not None else {}),
+                                   **background_process_options(text=True))
+    finally:
+        if stdin_file is not None:
+            stdin_file.close()
     deadline = time.monotonic() + timeout_seconds
     try:
         while True:
             check_cancel()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise subprocess.TimeoutExpired(argv, timeout_seconds)
+                raise subprocess.TimeoutExpired(dispatch_argv, timeout_seconds)
             try:
                 stdout, stderr = process.communicate(timeout=min(1, remaining))
                 check_cancel()

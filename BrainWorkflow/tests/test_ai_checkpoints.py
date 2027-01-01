@@ -97,6 +97,40 @@ class AICheckpointTests(unittest.TestCase):
                 result = run_ai_checkpoint(tmp, checkpoint.checkpoint_id, ['fake', '{input}', '{output}'])
             self.assertEqual(result['status'], 'completed', result)
 
+    @unittest.skipUnless(__import__('os').name=='nt','Windows command length')
+    def test_long_codex_prompt_uses_exact_utf8_stdin_without_relaunch(self):
+        import subprocess
+        from unittest.mock import MagicMock
+        from wqb.ai_checkpoints import _run_cancellable
+        prompt=('quoted \" and unicode '+chr(0x4e2d)+'\n')*2500
+        original=['C:\\fake\\codex.exe','exec','--output-last-message','output.json',prompt]
+        process=MagicMock();process.returncode=0
+        process.communicate.return_value=('result','')
+        def launch(argv,**kwargs):
+            self.assertEqual(argv,original[:-1]+['-'])
+            self.assertEqual(kwargs['stdin'].read(),prompt.encode('utf-8'))
+            self.assertLess(len(subprocess.list2cmdline(argv).encode('utf-16-le'))//2,32767)
+            return process
+        with patch('wqb.ai_checkpoints.subprocess.Popen',side_effect=launch) as popen:
+            result=_run_cancellable(original,5,cancel_on_pause=False)
+        self.assertEqual(result.stdout,'result')
+        self.assertEqual(original[-1],prompt)
+        popen.assert_called_once()
+
+    @unittest.skipUnless(__import__('os').name=='nt','Windows command length')
+    def test_long_codex_stdin_handle_remains_readable_in_real_child(self):
+        import subprocess,sys,hashlib
+        from wqb.ai_checkpoints import _run_cancellable
+        prompt=(chr(0x4e2d)+' \"line\"\n')*4000
+        real_popen=subprocess.Popen
+        def fake_codex(argv,**kwargs):
+            self.assertEqual(argv[-1],'-')
+            return real_popen([sys.executable,'-c','import sys,hashlib; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'],**kwargs)
+        with patch('wqb.ai_checkpoints.subprocess.Popen',side_effect=fake_codex):
+            result=_run_cancellable(['codex.exe','exec','--output-last-message','output.json',prompt],10,cancel_on_pause=False)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(result.stdout.strip(),hashlib.sha256(prompt.encode('utf-8')).hexdigest())
+
     def test_model_child_does_not_inherit_platform_or_secret_environment(self):
         """Input: synthetic environment and mocked process. Output: assertions. Keep credentials out of model workers."""
         import os
