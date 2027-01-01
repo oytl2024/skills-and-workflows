@@ -45,6 +45,27 @@ class ResearchQueryIndexTests(unittest.TestCase):
                              'Task1 query-index implementation is missing')
         return importlib.import_module('wqb.research_query_index')
 
+    def test_transient_windows_lock_on_index_publication_retries_staged_replace(self):
+        from unittest.mock import patch
+        module, first = self.prepare()
+        self.write_rows('source_index', [dict(path='raw/platform/sample.json', revision='next')])
+        original = os.replace
+        index = self.root / module.INDEX_PATH
+        attempts = []
+        def transient(source, destination):
+            if destination == index:
+                attempts.append(source)
+                if len(attempts) == 1:
+                    error = PermissionError('simulated temporary Windows sharing denial')
+                    error.winerror = 5
+                    raise error
+            return original(source, destination)
+        with patch('os.replace', side_effect=transient):
+            result = module.prepare_query_index(self.root)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertNotEqual(first['generation'], result['generation'])
+        self.assertEqual(module.validate_query_generation(self.root, result['generation']), result)
     def prepare(self):
         """Input: fixture. Output: tuple[module, dict] for explicit preparation."""
         module = self.module()

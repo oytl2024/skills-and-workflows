@@ -10,6 +10,7 @@ from uuid import uuid4
 from wqb.field_source_catalog import CATALOG_ROOT, _hash_file, _json_bytes
 from wqb.knowledge_contracts import _capture_timestamp, _source_contract_bytes, _source_contract_path
 from wqb.lockfile import exclusive_json_lock
+from wqb.atomic_publication import replace_staged
 from wqb.semantic_contracts import resource_scope_from_dict
 
 
@@ -201,10 +202,10 @@ def prepare_query_index(root: Path) -> dict:
             destination = _source_contract_path(root, manifest['index_path'])
             manifest['index_sha256'] = _hash_file(temporary)
             # Publish the DB before its receipt: interrupted publication fails closed.
-            os.replace(temporary, destination)
+            replace_staged(temporary, destination)
             receipt.write_bytes(_json_bytes(manifest))
             _check_inputs(root, manifest)
-            os.replace(receipt, pointer)
+            replace_staged(receipt, pointer)
             return manifest
         finally:
             if connection is not None:
