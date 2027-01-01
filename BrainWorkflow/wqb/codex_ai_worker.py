@@ -74,6 +74,9 @@ def scoped_research_mcp(executable, run, brain_overrides, *, brain_enabled, runn
     after = inventory(flags) if unrelated else before
     if {name for name, (enabled, _) in after.items() if enabled} != ({'brain_research'} if brain_enabled else set()):
         raise ScoutToolScopeError('research tool scope still includes unrelated enabled servers')
+    # Task-owned indexed research Skill and broker are the only research
+    # context. Exec-only flags do not modify user configuration or auth.
+    flags.extend(['--no-read-memories','--no-subagents','--web-search','disabled'])
     return flags, dict(configured_servers=len(before), disabled_unrelated_servers=len(unrelated),
                        brain_research_enabled=brain_enabled)
 

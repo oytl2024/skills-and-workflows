@@ -37,6 +37,16 @@ class CodexResearchContextTests(unittest.TestCase):
                 brain_enabled=brain,runner=inspect)
         return args,receipt,seen
 
+    def test_research_exec_does_not_inherit_personal_memories_subagents_or_web_search(self):
+        args,receipt,seen=self._scope([[dict(name='brain_research',enabled=True)]])
+        self.assertIn('--no-read-memories',args)
+        self.assertIn('--no-subagents',args)
+        self.assertEqual(args[args.index('--web-search')+1],'disabled')
+        self.assertNotIn('--ignore-user-config',args)
+        self.assertNotIn('--ignore-rules',args)
+        self.assertNotIn('--no-read-memories',seen[0][0])  # exec-only options, not MCP inventory
+        self.assertTrue(receipt['brain_research_enabled'])
+
     def test_discover_and_disable_unrelated_servers_for_this_process_only(self):
         args,receipt,seen=self._scope([[dict(name='brain_research',enabled=True),dict(name='node_repl',enabled=True,transport={'secret':'never persist'}),dict(name='other',enabled=False)],
             [dict(name='brain_research',enabled=True),dict(name='node_repl',enabled=False),dict(name='other',enabled=False)]])

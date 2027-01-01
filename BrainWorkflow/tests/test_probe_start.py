@@ -628,6 +628,9 @@ class ProbeStartTests(unittest.TestCase):
                         return subprocess.CompletedProcess(argv,code,'',stderr.getvalue())
                     code=codex_ai_worker.main()
                 return subprocess.CompletedProcess(argv,code,'','worker error' if code else '')
+            self.assertIn('--no-read-memories',argv)
+            self.assertIn('--no-subagents',argv)
+            self.assertEqual(argv[argv.index('--web-search')+1],'disabled')
             expected_posts={c['simulation_identity'] for c in candidates}
             if two_forks and child_id in transport.posted:expected_posts.add(child_id)
             self.assertEqual(set(transport.posted),expected_posts)
