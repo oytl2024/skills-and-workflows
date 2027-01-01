@@ -5,6 +5,24 @@ from wqb.checker import classify_check_response, fetch_check_summary
 
 
 class CheckerTests(unittest.TestCase):
+    def test_unavailable_full_check_preserves_successful_baseline_for_recovery(self):
+        import requests
+        baseline = {'id':'alpha1','status':'UNSUBMITTED','is':{'sharpe':2.03,'fitness':4.08,
+            'checks':[dict(name=n,result='PASS') for n in ('LOW_SHARPE','LOW_FITNESS')]}}
+        for error in (ValueError('empty full check response'), requests.Timeout('full check timeout')):
+            with self.subTest(error=type(error).__name__):
+                client=Mock();client.get_json.side_effect=[baseline,error]
+                result=fetch_check_summary(client,'alpha1',max_check_retries=0)
+                self.assertFalse(result.hard_pass)
+                self.assertEqual(result.metrics['sharpe'],2.03)
+                self.assertEqual(result.metrics['fitness'],4.08)
+                self.assertIn('NO_CHECKS',[item.name for item in result.pending])
+                self.assertEqual(client.get_json.call_count,2)
+                self.assertEqual(result.failed,[])
+        rate=requests.Response();rate.status_code=429
+        client=Mock();client.get_json.side_effect=[baseline,requests.HTTPError(response=rate)]
+        with self.assertRaises(requests.HTTPError):
+            fetch_check_summary(client,'alpha1',max_check_retries=0)
     def test_malformed_full_check_never_qualifies_baseline_pass(self):
         """Input: malformed full check payloads. Output: assertions. Fail closed without discarding evidence."""
         baseline = {"is": {"checks": [{"name": "LOW_SHARPE", "result": "PASS"},

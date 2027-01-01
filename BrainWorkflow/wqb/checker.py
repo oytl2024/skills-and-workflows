@@ -178,14 +178,23 @@ def fetch_check_summary(
         except ValueError:
             if attempt >= max_check_retries:
                 if not baseline_ready and route_needs_check:return baseline_result(optional_unavailable=True)
+                # Completed baseline evidence must survive an empty full-check
+                # response. The same missing-check projection as a malformed
+                # full payload is recoverable, never qualification.
+                if baseline_ready:
+                    check_response = {}
+                    break
                 raise
             sleep_func(sleep_seconds)
         except requests.RequestException as error:
             response=getattr(error,'response',None)
             status=getattr(response,'status_code',None)
-            if (not baseline_ready and route_needs_check and status!=429
-                    and (status in {404,500,502,503,504} or isinstance(error,(requests.Timeout,requests.ConnectionError)))):
-                return baseline_result(optional_unavailable=True)
+            if (status!=429 and (status in {404,500,502,503,504}
+                    or isinstance(error,(requests.Timeout,requests.ConnectionError)))):
+                if not baseline_ready and route_needs_check:return baseline_result(optional_unavailable=True)
+                if baseline_ready:
+                    check_response = {}
+                    break
             raise
     if not isinstance(check_response, dict):
         check_response = {}
