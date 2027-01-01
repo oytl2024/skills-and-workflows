@@ -217,9 +217,15 @@ def read_campaign_stage_measurements(run):
         if partial and (task['status'] not in ('failed','stalled','stopped') or
                 _read(_safe(run/'runtime/group_worker.json')).get('status')!='exited'):
             raise ValueError('partial stage requires original terminal task with exited worker')
-        _,repair=_seed_and_repair(run,dict(snapshot=snapshot),
-            dict(tree,adaptive_scout=dict(checked_prefix_sha256=prefix)),view['rows'],refs,checked,
-            confirmed_prefix_only=partial)
+        # Every consumed plan, comparison and frontier is still replayed.
+        # The frozen policy is invariant within this terminal historical read;
+        # re-derive it on entry/exit rather than recursively replaying the same
+        # historical Scout proof for every comparison.
+        from wqb.repair_search import _historical_policy_replay
+        with _historical_policy_replay(run):
+            _,repair=_seed_and_repair(run,dict(snapshot=snapshot),
+                dict(tree,adaptive_scout=dict(checked_prefix_sha256=prefix)),view['rows'],refs,checked,
+                confirmed_prefix_only=partial)
     else:
         from wqb.pending_check_recovery import verify_adaptive_check_recovery
         verify_adaptive_check_recovery(run,view['rows'])
@@ -651,12 +657,16 @@ def prior_seed_receipt(root,reference,row):
         path=_safe(run/'stages/scout_seed/seed_selection.json')
         if not path.is_file():return None
         saved=_read(path)
-        tree,view=verify_adaptive_import(run,require_publication=False)
         measured=lambda r:{k:v for k,v in r.items() if k!='benchmark_label'}
+        # A later stage child is usually not the original measured Seed.
+        # A cheap mismatch can only reject prior-Seed authority, never grant it.
+        if (saved['run_id']!=run.name or len(saved['seed_rows'])!=1
+                or measured(saved['seed_rows'][0])!=measured(row)):
+            return None
+        tree,view=verify_adaptive_import(run,require_publication=False)
         incumbent=view['incumbent']
         if (incumbent is None or measured(incumbent)!=measured(row)
-                or saved['tree_digest']!=tree['tree_digest'] or saved['run_id']!=run.name
-                or len(saved['seed_rows'])!=1 or measured(saved['seed_rows'][0])!=measured(row)):
+                or saved['tree_digest']!=tree['tree_digest']):
             return None
         rules=load_run_benchmark_rules(run)
         if rules is None:return None

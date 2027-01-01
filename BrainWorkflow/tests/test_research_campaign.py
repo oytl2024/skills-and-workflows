@@ -223,6 +223,12 @@ class ResearchCampaignTests(unittest.TestCase):
                 self.assertEqual(prior_seed_receipt(root,ref,row),_digest(saved))
                 path.write_text(json.dumps(dict(saved,tree_digest='tampered')))
                 self.assertIsNone(prior_seed_receipt(root,ref,row))
+            # An unrelated historical child cannot be the original Seed;
+            # reject the cheap exact mismatch before replaying the whole tree.
+            path.write_text(json.dumps(saved))
+            unrelated=dict(row,alpha_id='different',expression_hash='b'*64)
+            with patch('wqb.tree_runtime.verify_adaptive_import',side_effect=AssertionError('unrelated child needs no prior Seed proof')):
+                self.assertIsNone(prior_seed_receipt(root,ref,unrelated))
             from wqb.research_campaign import sealed_prior_seed_receipt
             path.write_text(json.dumps(saved))
             with patch('wqb.tree_runtime.verify_adaptive_import',side_effect=AssertionError('already proved at sealed Start')):

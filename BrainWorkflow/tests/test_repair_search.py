@@ -398,5 +398,35 @@ class RepairSearchTests(unittest.TestCase):
             self.assertTrue(variant['expression'].startswith('ts_mean(-rank('))
 
 
+class HistoricalPolicyReadScopeTests(unittest.TestCase):
+    def test_policy_recheck_rejects_change_and_never_reuses_outside_scope(self):
+        from wqb import repair_search as search
+        run=Path('historical-run')
+        original=({'rules':['original']},'digest-original')
+        changed=({'rules':['changed']},'digest-changed')
+        with patch.object(search,'_read_frozen_policy',side_effect=[original,changed,changed]) as read:
+            with self.assertRaisesRegex(ValueError,'policy changed during replay'):
+                with search._historical_policy_replay(run):
+                    obtained=search._frozen_policy(run)
+                    obtained[0]['rules'].append('mutable caller')
+                    self.assertEqual(search._frozen_policy(run),original)
+                    self.assertEqual(read.call_count,1)
+            self.assertEqual(search._frozen_policy(run),changed)
+            self.assertEqual(read.call_count,3)
+
+    def test_other_run_is_not_admitted_by_scoped_proof(self):
+        from wqb import repair_search as search
+        run=Path('original-run')
+        other=Path('other-run')
+        original=({'rules':['original']},'digest-original')
+        foreign=({'rules':['foreign']},'digest-foreign')
+        with patch.object(search,'_read_frozen_policy',side_effect=[original,foreign,original]) as read:
+            with search._historical_policy_replay(run):
+                self.assertEqual(search._frozen_policy(run),original)
+                self.assertEqual(search._frozen_policy(other),foreign)
+                self.assertEqual(search._frozen_policy(run),original)
+            self.assertEqual(read.call_count,3)
+
+
 if __name__ == '__main__':
     unittest.main()

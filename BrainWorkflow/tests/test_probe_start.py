@@ -634,7 +634,11 @@ class ProbeStartTests(unittest.TestCase):
             from wqb.research_campaign import read_campaign_stage_measurements
             from wqb.probe_runtime import read_measured_probe
             original=read_measured_probe(lane)
-            stages=read_campaign_stage_measurements(lane)
+            from wqb import repair_search
+            with patch.object(repair_search,'_adaptive_policy',wraps=repair_search._adaptive_policy) as replay_policy:
+                stages=read_campaign_stage_measurements(lane)
+                self.assertEqual(replay_policy.call_count,2,
+                    'historical read-only replay should verify the same frozen policy once at entry and once at exit')
             self.assertEqual([r['kind'] for r in stages],['repair'])
             self.assertEqual(stages[0]['row']['expression'],repair_expression)
             self.assertNotIn(stages[0]['row']['expression_hash'],{r['expression_hash'] for r in original['rows']})

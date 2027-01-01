@@ -32,6 +32,8 @@ absence of the marker preserves strict historical validation.
 
 import ast
 import copy
+from contextvars import ContextVar
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -1151,7 +1153,34 @@ def _adaptive_policy(run, snapshot, manifest_digest):
     raise ValueError('adaptive Repair incumbent lacks a verified source package')
 
 
+# Only historical, read-only publication verification may reuse this proof.
+# Never persist it or share it between independent live planning operations.
+
+_HISTORICAL_POLICY_REPLAY = ContextVar('historical_repair_policy_replay', default=None)
+
+
+@contextmanager
+def _historical_policy_replay(run: Path):
+    state = dict(run=Path(run).absolute(), value=None)
+    token = _HISTORICAL_POLICY_REPLAY.set(state)
+    try:
+        yield
+    finally:
+        _HISTORICAL_POLICY_REPLAY.reset(token)
+    if state['value'] is not None and _read_frozen_policy(run) != state['value']:
+        raise ValueError('historical Repair frozen policy changed during replay')
+
+
 def _frozen_policy(run: Path) -> tuple[dict, str]:
+    state = _HISTORICAL_POLICY_REPLAY.get()
+    if state is None or Path(run).absolute() != state['run']:
+        return _read_frozen_policy(run)
+    if state['value'] is None:
+        state['value'] = copy.deepcopy(_read_frozen_policy(run))
+    return copy.deepcopy(state['value'])
+
+
+def _read_frozen_policy(run: Path) -> tuple[dict, str]:
     """Input: owning run Path. Output: policy dict/manifest digest str; validate explicit frozen provenance."""
     from wqb.hypothesis_selection import validate_operational_resource_context
     from wqb.execution_package import SUCCESSOR_ACTIVATION_PATH, load_active_execution_package
