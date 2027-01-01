@@ -382,7 +382,7 @@ def project_probe_rows(run,manifest):
                 rejected.extend(_checked_rejection(run,workdir,claim,batch))
                 status='TECHNICAL_REJECTED'
             elif _safe(workdir,'checked.json').exists():
-                items,bad=_checked_batch_observations(workdir,claim,_batch_location(run,batch))
+                items,bad=_checked_batch_observations(workdir,claim,_batch_location(run,batch),batch=batch,plan=plan,run=run)
                 checked.extend(items);unscorable.extend(bad)
                 measured={r['expression_hash']:dict(r,state='CHECKED') for r in items}
                 measured.update({r['expression_hash']:dict(r,state='UNSCORABLE') for r in bad})

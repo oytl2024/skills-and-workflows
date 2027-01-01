@@ -194,7 +194,8 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
                          requires_resource_revalidation=inputs['scope']!=scope)
                 rows=proof['rows']+proof.get('unscorable',[])
                 if any(row['scope']!=inputs['scope'] or row['settings']!=inputs['settings']
-                       or row['measurement_period']!=inputs['period'] or row['test_period']!=inputs['period']
+                       or (row.get('requested_period')!=inputs['period'] if row.get('status')=='UNSCORABLE'
+                           else row['measurement_period']!=inputs['period'] or row['test_period']!=inputs['period'])
                        for row in rows):
                     raise ValueError('campaign historical measurement context changed')
                 attempt['lanes'].append(dict(ref,status=proof['result']['status'],

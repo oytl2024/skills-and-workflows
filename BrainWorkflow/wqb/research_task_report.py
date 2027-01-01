@@ -368,7 +368,7 @@ def render_report(task: dict) -> str:
     """Input: terminal task dict. Output: Markdown trajectory/errors with explicit missing or unknown observations."""
     root = _safe(Path(task['runs_root']))
     points, errors, trees, repairs, finals, routing, usage_paths = [], [], [], [], [], [], []
-    lanes, tool_usage, window_conflicts = [], [], []
+    lanes, tool_usage, window_conflicts, probe_conflicts = [], [], [], []
     checkpoint_inputs, model_usage_paths, http_paths = [], [], []
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or path.is_junction():
@@ -491,6 +491,10 @@ def render_report(task: dict) -> str:
                             for index,row in enumerate(archived['round_decisions'],2)]))
                     continue
                 tree, view = verify_adaptive_import(lane, require_publication=False)
+                if probe_lane and tree.get('unscorable_count',0):
+                    from wqb.probe_runtime import read_measured_probe
+                    probe_conflicts.extend(row['window_conflict'] for row in read_measured_probe(lane)['unscorable']
+                        if row.get('status')=='UNSCORABLE')
                 if research_evidence_blocker(lane):
                     raise ValueError('incremental Scout publication is unresolved')
                 from wqb.historical_exploration import _verified_unretired_rounds
@@ -565,9 +569,10 @@ def render_report(task: dict) -> str:
         lines.append('No measured experiment was recorded; this is not evidence of no signal.')
     for index, point in enumerate(points, 1):
         lines.extend(['### Point ' + str(index), _json_block(point)])
-    if window_conflicts:
-        lines.append('## Unscorable Repair Observations')
-        for proof in window_conflicts:
+    for stage,conflicts in (('Probe',probe_conflicts),('Repair',window_conflicts)):
+        if not conflicts:continue
+        lines.append('## Unscorable '+stage+' Observations')
+        for proof in conflicts:
             lines.append(f"- Unscorable Alpha: {_clean(proof['alpha_id'])}; reported IS start {_clean(proof['reported_start'])}; raw PNL {_clean(proof['observed_first'])} to {_clean(proof['observed_last'])}; not comparable or qualified.")
             for metric in ('sharpe','fitness','turnover','returns'):
                 if metric in proof['reported_metrics']:

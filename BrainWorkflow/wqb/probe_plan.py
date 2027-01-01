@@ -173,6 +173,12 @@ def unscorable_probe_reason(row):
     checks distinguish this narrow observed case from incomplete evidence.
     """
     from wqb.seed_policy import _research_errors
+    if isinstance(row,dict) and row.get('status')=='UNSCORABLE' and row.get('hard_pass') is False:
+        from wqb.measurement_window import verified_conflict_proof
+        if ('measurement_period' not in row and 'test_period' not in row
+                and verified_conflict_proof(row.get('window_conflict'),row.get('alpha_id'),row.get('expression'),row.get('settings'))):
+            return 'platform_pnl_window_conflict'
+        return None
     if not isinstance(row,dict) or row.get('status')!='CHECKED' or row.get('hard_pass') is not False:
         return None
     metrics=row.get('metrics',{})
@@ -220,11 +226,13 @@ def select_probe_anchor(plan,rows,period,*,run_dir=None,technical_rejections=(),
     for row in unscorable:
         identity=row.get('expression_hash')
         candidate=expected.get(identity)
+        reason=unscorable_probe_reason(row)
+        window_ok=(row.get('requested_period')==period if reason=='platform_pnl_window_conflict'
+                   else row.get('measurement_period')==period and row.get('test_period')==period)
         if (candidate is None or identity in seen or identity in unscorable_ids
-                or row.get('alpha_id') in alphas or not unscorable_probe_reason(row)
+                or row.get('alpha_id') in alphas or not reason
                 or row.get('expression')!=candidate['expression'] or row.get('settings')!=candidate['settings']
-                or row.get('scope')!=candidate['scope'] or row.get('measurement_period')!=period
-                or row.get('test_period')!=period):
+                or row.get('scope')!=candidate['scope'] or not window_ok):
             raise ValueError('unscorable probe observation differs from exact frozen identity')
         unscorable_ids.add(identity);alphas.add(row['alpha_id'])
     rejected=set(technical_rejections)

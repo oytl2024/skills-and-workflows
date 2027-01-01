@@ -179,6 +179,28 @@ def make_window_evidence(alpha_id: str, alpha_detail: dict, pnl_recordset: dict)
     return receipt
 
 
+def verified_conflict_proof(proof,alpha_id,expression,settings):
+    """Validate the compact non-comparison contract. Caller must verify raw source separately."""
+    from wqb.simulation_settings_contract import reported_mode_conflicts
+    try:
+        if (not isinstance(proof,dict) or proof['schema_version']!=1
+                or proof['reason']!='pnl_precedes_reported_is_start' or proof['alpha_id']!=alpha_id
+                or proof['reported_expression']!=expression or proof['comparable'] is not False
+                or proof['submission_qualified'] is not False
+                or any(re.fullmatch('[0-9a-f]{64}',proof[k]) is None for k in ('alpha_sha256','pnl_sha256','evidence_sha256'))
+                or _hash({k:v for k,v in proof.items() if k!='evidence_sha256'})!=proof['evidence_sha256']):
+            return False
+        reported=proof['reported_settings']
+        if (reported_mode_conflicts(settings,reported)
+                or any(k not in reported or not _same_json(v,reported[k]) for k,v in settings.items())):
+            return False
+        first,last,start=(_date(proof[k]) for k in ('observed_first','observed_last','reported_start'))
+        n,before=proof['observations'],proof['observations_before_start']
+        return (first<start and first<=last and type(n) is int and type(before) is int
+                and 1<=before<=n<=min(MAX_RECORDS,(last-first).days+1))
+    except (KeyError,TypeError,ValueError,OverflowError,RecursionError):return False
+
+
 def verified_window_period(row: dict) -> dict | None:
     """Input: checked result dict. Output: copied verified receipt period or None, never plan dates.
 

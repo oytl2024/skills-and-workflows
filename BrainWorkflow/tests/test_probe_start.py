@@ -347,7 +347,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -504,6 +504,13 @@ class ProbeStartTests(unittest.TestCase):
                 for payload in payloads:
                     identity=simulation_identity_hash(payload['regular'],payload['settings'])
                     if identity not in metrics:metrics[identity]=dict(sharpe=.2,fitness=.1,returns=.01,turnover=.3,after_cost=.1)
+            if probe_window_conflict and method=='GET' and path=='/alphas/a'+candidates[0]['simulation_identity'][:20]+'/recordsets/pnl':
+                response=requests.Response();response.status_code=200
+                transport.calls.append((method,path))
+                response._content=json.dumps(dict(schema=dict(name='pnl',properties=[
+                    dict(name='date',type='date'),dict(name='pnl',type='amount')]),
+                    records=[['2019-01-02',1],['2020-01-02',2],['2024-10-30',3]])).encode()
+                return response
             if repair_window_conflict and method=='GET' and path=='/alphas/a'+repair_id[:20]+'/recordsets/pnl':
                 response=requests.Response();response.status_code=200
                 transport.calls.append((method,path))
@@ -529,6 +536,8 @@ class ProbeStartTests(unittest.TestCase):
             if method=='GET' and path.startswith('/alphas/') and not path.endswith('/check'):
                 m=transport.details[path.split('/')[2]]['is']
                 if (repair_window_wait or repair_window_conflict) and path.split('/')[2]=='a'+repair_id[:20]:
+                    m.pop('endDate',None)
+                if probe_window_conflict and path.split('/')[2]=='a'+candidates[0]['simulation_identity'][:20]:
                     m.pop('endDate',None)
                 m['checks']=[dict(name=name,result='FAIL' if (name=='LOW_SHARPE' and m['sharpe']<1.25)
                     or (name=='LOW_FITNESS' and m['fitness']<1.) else 'PASS') for name in sorted(BASELINE_REQUIRED_CHECKS)]
@@ -657,6 +666,41 @@ class ProbeStartTests(unittest.TestCase):
                 peer_cfg=json.loads((Path(peer_worker['evidence_dir'])/'config.json').read_text())['config']
                 peer_result=driver.run_group_lane(paths,Path(group['group_dir']),peer,config=peer_cfg)
                 self.assertEqual(peer_result['runtime_status'],'completed',peer_result)
+        if probe_window_conflict:
+            from wqb.probe_runtime import read_measured_probe
+            self.assertEqual(result['runtime_status'],'completed',result)
+            proof=read_measured_probe(lane)
+            self.assertEqual(len(proof['rows']),len(candidates)-1)
+            self.assertEqual(len(proof['unscorable']),1)
+            bad=proof['unscorable'][0]
+            self.assertEqual(bad['expression_hash'],candidates[0]['simulation_identity'])
+            self.assertEqual(bad['status'],'UNSCORABLE')
+            self.assertFalse(bad['window_conflict']['comparable'])
+            self.assertNotIn('measurement_period',bad)
+            self.assertNotIn('test_period',bad)
+            self.assertEqual(bad['requested_period'],probe['inputs']['period'])
+            self.assertEqual(len(model_calls),0)
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(candidates))
+            self.assertEqual(set(transport.posted),{x['simulation_identity'] for x in candidates})
+            self.assertEqual(len(transport.posted),len(candidates))
+            self.assertNotIn(bad['alpha_id'],(lane/'all_alphas.jsonl').read_text(encoding='utf-8'))
+            (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
+            ended=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(ended['status'],'completed_no_candidate',ended)
+            report=Path(ended['report_path']).read_text(encoding='utf-8')
+            self.assertIn('Unscorable Alpha: '+bad['alpha_id'],report)
+            from wqb.research_campaign import project_probe_campaign
+            snapshot=project_probe_campaign(host.paths.runs_root,probe['inputs']['scope'],probe['inputs']['settings'],probe['inputs']['period'])
+            self.assertEqual(len(snapshot['observations']),len(candidates)-1)
+            self.assertEqual(len(snapshot['unscorable']),1)
+            sidecar=next((lane/'probe_runtime').rglob('window-conflict-*.json'))
+            raw=sidecar.read_bytes()
+            try:
+                data=json.loads(raw);data['pnl_recordset']['records'][0][0]='2018-01-02'
+                sidecar.write_text(json.dumps(data),encoding='utf-8')
+                with self.assertRaises(ValueError):read_measured_probe(lane)
+            finally:sidecar.write_bytes(raw)
+            return
         if historical_reverse_case:
             from wqb.probe_runtime import read_measured_probe
             self.assertEqual(result['runtime_status'],'completed',result)
@@ -1183,6 +1227,9 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual(result['status'],'blocked')
         self.assertIn('probe-first',result['reason'])
         model.assert_not_called()
+
+    def test_normal_probe_isolates_verified_pnl_conflict_without_losing_siblings(self):
+        self._application_probe_driver(probe_window_conflict=True)
 
     def test_application_resumes_historical_unmeasured_negative_direction(self):
         self._application_probe_driver(reverse_case=True,historical_reverse_case=True)

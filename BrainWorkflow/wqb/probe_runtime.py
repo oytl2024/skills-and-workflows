@@ -70,6 +70,30 @@ def _child_path(workdir, identity):
     return _safe(workdir, 'child-' + identity + '.json')
 
 
+def _window_conflict_record(workdir,claim,location,candidate,period,alpha_id,detail,pnl,*,write=False):
+    """Bind raw contradictory observation to the original accepted slot, never a checked result."""
+    from wqb.measurement_window import make_window_conflict_evidence,verified_conflict_proof
+    identity=candidate['simulation_identity']
+    proof=make_window_conflict_evidence(alpha_id,detail,pnl)
+    if identity not in claim['candidates'] or not verified_conflict_proof(proof,alpha_id,candidate['expression'],candidate['settings']):
+        raise ValueError('probe window conflict does not match its original candidate')
+    row=dict(status='UNSCORABLE',alpha_id=alpha_id,expression_hash=identity,expression=candidate['expression'],
+        settings=candidate['settings'],scope=candidate['scope'],requested_period=period,hard_pass=False,
+        window_conflict=proof)
+    body=dict(claim=claim,location_sha256=_digest(location),identity=identity,alpha_detail=detail,pnl_recordset=pnl,proof=proof)
+    record=dict(body,sha256=_digest(body))
+    path=_safe(workdir,'window-conflict-'+identity+'.json')
+    if write and not path.exists():_write(path,record)
+    if _read(path,max_bytes=4_016_384)!=record:raise ValueError('probe raw window conflict receipt changed')
+    return row
+
+
+def _verify_conflict_child(workdir,claim,location,candidate,period,row):
+    raw=_read(_safe(workdir,'window-conflict-'+candidate['simulation_identity']+'.json'),max_bytes=4_016_384)
+    exact=_window_conflict_record(workdir,claim,location,candidate,period,row['alpha_id'],raw['alpha_detail'],raw['pnl_recordset'])
+    if exact!=row:raise ValueError('probe window conflict row changed')
+
+
 def _validate_child(plan, row, period, run):
     bad=unscorable_probe_reason(row) is not None
     select_probe_anchor(plan, [] if bad else [row], period, run_dir=run,
@@ -86,6 +110,8 @@ def _read_child(workdir, claim, location, candidate, plan, period, run):
     if receipt!=dict(body,sha256=_digest(body)) or receipt['row'].get('expression_hash')!=identity:
         raise ValueError('probe child checkpoint changed')
     _validate_child(plan,receipt['row'],period,run)
+    if receipt['row'].get('status')=='UNSCORABLE':
+        _verify_conflict_child(workdir,claim,location,candidate,period,receipt['row'])
     return receipt
 
 
@@ -139,6 +165,17 @@ def _poll_batch(client, run, candidates, location, period, *, workdir, claim, pl
             # cancellation/deadline checks remain in force.
             if not getattr(error,'measurement_window_pending',False):
                 raise
+            payload=getattr(error,'window_conflict_payload',None)
+            if (getattr(error,'measurement_reason',None)=='verified PNL date conflict'
+                    and getattr(error,'alpha_id',None)==alpha_id and isinstance(payload,dict)):
+                check_submission_allowed()
+                row=_window_conflict_record(workdir,claim,location,candidate,period,alpha_id,
+                    payload['alpha_detail'],payload['pnl_recordset'],write=True)
+                _validate_child(plan,row,period,run)
+                body=dict(claim=claim,location_sha256=_digest(location),identity=candidate['simulation_identity'],row=row)
+                _write(_child_path(workdir,candidate['simulation_identity']),dict(body,sha256=_digest(body)))
+                rows.append(row)
+                continue
             if pending is None: pending=error
             continue
         row=measured_row(dict(status='CHECKED', alpha_id=alpha_id,
@@ -182,12 +219,19 @@ def _checked(workdir,claim,location):
     return _checked_record(workdir,claim,location)['rows']
 
 
-def _checked_batch_observations(workdir,claim,location):
+def _checked_batch_observations(workdir,claim,location,*,batch=None,plan=None,run=None):
     record=_checked_record(workdir,claim,location)
     rows=record['rows'];unscorable=record.get('unscorable',[])
     all_rows=rows+unscorable
     if len(all_rows)!=len(claim['candidates']) or {r['expression_hash'] for r in all_rows}!=set(claim['candidates']):
         raise ValueError('probe checked batch outcomes incomplete')
+    for row in unscorable:
+        if row.get('status')=='UNSCORABLE':
+            if batch is None or plan is None or run is None:raise ValueError('window conflict needs original batch proof')
+            candidate=next((c for c in batch if c['simulation_identity']==row['expression_hash']),None)
+            if candidate is None:raise ValueError('window conflict candidate missing')
+            receipt=_read_child(workdir,claim,location,candidate,plan,plan['measurement_period'],run)
+            if not receipt or receipt['row']!=row:raise ValueError('window conflict child checkpoint changed')
     return rows,unscorable
 
 
@@ -257,7 +301,7 @@ def _verify_plan_dispatch(run,bundle,root,payloads):
             rejected.extend(_checked_rejection(run,workdir,claim,batch))
             continue
         if _safe(workdir, 'checked.json').is_file():
-            valid,bad=_checked_batch_observations(workdir,claim,_batch_location(run,batch))
+            valid,bad=_checked_batch_observations(workdir,claim,_batch_location(run,batch),batch=batch,plan=plan,run=run)
             rows.extend(valid);unscorable.extend(bad)
             continue
         if any(_safe(workdir, name).exists() for name in ('unresolved.json', 'resume.json', 'results.json', 'resume_failure.json')):
@@ -327,7 +371,7 @@ def _execute_plan_step(run,config,bundle,root,*,original):
         if done.exists():
             if _read(seal) != claim:
                 raise ValueError('probe execution binding changed')
-            valid,bad=_checked_batch_observations(workdir,claim,_batch_location(run,batch))
+            valid,bad=_checked_batch_observations(workdir,claim,_batch_location(run,batch),batch=batch,plan=plan,run=run)
             rows.extend(valid);unscorable.extend(bad)
             continue
         resuming = seal.exists()
@@ -469,7 +513,7 @@ def read_proven_probe_source(run,bundle,identity):
         raise ValueError('source probe batch execution binding unavailable')
     location=_batch_location(run,batch)
     if _safe(workdir,'checked.json').is_file():
-        rows,bad=_checked_batch_observations(workdir,claim,location)
+        rows,bad=_checked_batch_observations(workdir,claim,location,batch=batch,plan=plan,run=run)
         select_probe_anchor(plan,rows,plan['measurement_period'],run_dir=run,unscorable=bad)
         found=[r for r in rows if r['expression_hash']==identity]
     else:
@@ -521,7 +565,7 @@ def _read_plan_measurements(run,bundle,root,*,allow_partial):
             incomplete.append(dict(offset=offset,status=status,identities=claim['candidates']))
             continue
         location=_batch_location(run,batch)
-        measured,bad=_checked_batch_observations(workdir,claim,location)
+        measured,bad=_checked_batch_observations(workdir,claim,location,batch=batch,plan=plan,run=run)
         rows.extend(measured);unscorable.extend(bad)
         evidence.append(dict(offset=offset,results_sha256=_read(_safe(workdir,'checked.json'))['results_sha256']))
     result=select_probe_anchor(plan,rows,plan['measurement_period'],run_dir=run,technical_rejections=rejected,unscorable=unscorable)
