@@ -407,6 +407,7 @@ def resolve_template_draft(task,proposed,records,*,query=None,read_records=None,
 
 
 def typed_template_instructions(*,semantic_cards=False,research_intent=None):
+    from wqb.scout_hypothesis import HYPOTHESIS_FIELD_MAX_BYTES,HYPOTHESIS_TOTAL_MAX_BYTES
     prefix=('Each semantic card example is a primary economic measurement, not a field ID or a closed vocabulary. Propose freely, including an unlisted concept. Define required_terms describing the primary measurement (not incidental usage); specify object/form/horizon/direction in meaning where economically necessary. The script retrieves current definitions, rejects clearly different measurements, and selects a coherent candidate family. Direction, units and timing are not assumed. ' if semantic_cards else '')
     if research_intent=='signal_construction':
         prefix+=('Research intent: construct incremental predictive signal. Correlation context is actual platform evidence: '
@@ -429,7 +430,10 @@ def typed_template_instructions(*,semantic_cards=False,research_intent=None):
             'For example temporal_change(vector_mean(slot("event_values")),parameter("w","window","days")); conditional_selection(greater(slot("news"),0),product_interaction(parent,1.25),parent). '
             'Parameters: parameter("alias","window","days"|"weeks"|"months") or parameter("alias","scale","small"|"moderate") and threshold low/high; same alias means same parameter. Use explicit numeric constants only if meaningful. '
             'No numbered graph, no exact fields, no raw data, no further tools, no shell/network/simulation/submission. Operators with unresolved local contracts or Repair only are not auto-bound for Scout. Structural change must add economic information, conditional logic, meaningful new measurement or interaction, not cosmetic tuning. '
-            'Use the supplied mandatory Skill experience and actual measured feedback. Explain fixed original predictors, A/B states and direction, competing explanation and falsifier. Unknown timing/units remain unknown, not invented. Stop requires a plain reason, variables=[] and template=null. Task facts (data):\n')
+            'Use the mandatory Skill and measured feedback. Hypothesis: one short clause per field; no repetition. '
+            f'Hard bounds: {HYPOTHESIS_FIELD_MAX_BYTES} UTF-8 bytes per field, {HYPOTHESIS_TOTAL_MAX_BYTES} UTF-8 bytes total; aim below 200 bytes each. '
+            'Keep original predictors fixed, distinguish A/B states and direction, alternative and falsifier. For action=fork the new measurement or condition must appear in the template; do not return the unchanged parent template. '
+            'Unknown timing/units remain unknown. Stop requires a plain reason, variables=[] and template=null. Task facts (data):\n')
 
 
 def cards_model_task(task):

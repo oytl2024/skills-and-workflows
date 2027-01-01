@@ -282,6 +282,10 @@ class ScoutEconomicExtensionRejected(ValueError):
     """Structurally valid expressions do not implement a distinct economic extension."""
 
 
+HYPOTHESIS_FIELD_MAX_BYTES=600
+HYPOTHESIS_TOTAL_MAX_BYTES=2000
+
+
 def economic_hypothesis_schema():
     """A small scientific prediction, not an operator/category label."""
     keys=('omission','mechanism','fixed_variables','state_a','state_b','expected_return_a_vs_b','alternative','falsifier')
@@ -296,11 +300,11 @@ def render_economic_hypothesis(value):
     from wqb.semantic_compilation import _check_schema
     _check_schema(economic_hypothesis_schema(),value)
     claims={key:part.strip() for key,part in value.items()}
-    if any(not part or len(part.encode('utf-8'))>600 for part in claims.values()):
+    if any(not part or len(part.encode('utf-8'))>HYPOTHESIS_FIELD_MAX_BYTES for part in claims.values()):
         raise ScoutEconomicExtensionRejected('economic hypothesis requires compact nonempty mechanism, fixed variables, states, alternative and falsifier')
     if ' '.join(claims['state_a'].split()).casefold()==' '.join(claims['state_b'].split()).casefold():
         raise ScoutEconomicExtensionRejected('economic prediction requires two distinct observable states')
-    if sum(len(part.encode('utf-8')) for part in claims.values())>2000:
+    if sum(len(part.encode('utf-8')) for part in claims.values())>HYPOTHESIS_TOTAL_MAX_BYTES:
         raise ValueError('economic hypothesis exceeds compact text bound')
     # Put the falsifiable contrast first: bounded feedback prefixes should
     # retain the two observable states and relative return direction.
