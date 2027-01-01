@@ -364,6 +364,33 @@ def _observed_efficiency(task: dict, records: list[dict], lanes: list[Path]) -> 
                 realized_usd_per_full_workflow_token=None, **attempts)
 
 
+def _submission_route_opportunities(points):
+    """Show distinct recorded non-Regular route hits, never authorize submission.
+
+    Contradictory copies of a checked identity cannot establish a shortlist hit.
+    Route receipts are observations; no model, external reads or KPI mutation.
+    """
+    by_identity={}
+    for point in points:
+        if point.get('status')!='CHECKED':continue
+        identity=point.get('expression_hash');alpha_id=point.get('alpha_id')
+        if not isinstance(identity,str) or not identity or not isinstance(alpha_id,str) or not alpha_id:continue
+        metrics=point.get('metrics')
+        routes=metrics.get('submission_routes') if isinstance(metrics,dict) else None
+        if not isinstance(routes,dict):continue
+        by_identity.setdefault((alpha_id,identity),[]).append(routes)
+    hits=[]
+    for (alpha_id,identity),versions in sorted(by_identity.items()):
+        routes=versions[0]
+        if any(v!=routes for v in versions[1:]):continue
+        for key,label,status in (('atom','ATOM','platform_checks_pass'),('power_pool','Power Pool','basic_checks_pass')):
+            route=routes.get(key)
+            if not isinstance(route,dict) or route.get('status')!=status or route.get('submission_qualified') is not False:continue
+            hits.append(dict(alpha_id=alpha_id,expression_hash=identity,route=label,
+                observed_status=status,unresolved=route.get('unresolved',[]),submission_qualified=False))
+    return hits
+
+
 def render_report(task: dict) -> str:
     """Input: terminal task dict. Output: Markdown trajectory/errors with explicit missing or unknown observations."""
     root = _safe(Path(task['runs_root']))
@@ -563,6 +590,9 @@ def render_report(task: dict) -> str:
                     observed_efficiency=_observed_efficiency(task, finals, lanes))
     lines = ['<!-- research-task-report:v1 -->', '# ' + task['task_id'], _json_block(metadata),
         '## Initial Hypotheses And Planned Tree', _json_block(trees) if trees else 'No sealed tree was recorded.',
+        '## Submission Route Opportunities',
+        'Recorded ATOM and Power Pool screening hits, not current submission eligibility or Regular gate passes. They do not authorize submission.',
+        _json_block(_submission_route_opportunities(points)),
         '## Optimization Trajectory',
         'Every point below is a recorded observation, not proof of economic causality. Missing metrics or Alpha IDs remain unknown.']
     if not points:

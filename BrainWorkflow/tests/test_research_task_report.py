@@ -6,6 +6,28 @@ import unittest
 
 
 class ResearchTaskReportTests(unittest.TestCase):
+    def test_report_highlights_distinct_atom_and_pp_hits_without_regular_qualification(self):
+        from wqb.research_task_report import render_report
+        with TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            row=dict(status='CHECKED',alpha_id='atom1',expression_hash='a'*64,hard_pass=False,
+                metrics=dict(submission_routes=dict(regular=dict(platform_hard_checks_pass=False),
+                    atom=dict(status='platform_checks_pass',dataset_count_verified=1,submission_qualified=False,unresolved=[]),
+                    power_pool=dict(status='basic_checks_pass',field_count_verified=1,submission_qualified=False,unresolved=['theme']))))
+            other=dict(row,alpha_id='pending',expression_hash='b'*64,metrics=dict(submission_routes=dict(atom=dict(status='single_dataset_potential'))))
+            invalid=dict(row,alpha_id='invalid',status='UNSCORABLE',expression_hash='c'*64)
+            conflict=dict(row,alpha_id='conflict',expression_hash='d'*64)
+            failed=dict(conflict,metrics=dict(submission_routes=dict(atom=dict(status='platform_checks_fail'))))
+            (root/'all_alphas.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in [row,row,other,invalid,conflict,failed]),encoding='utf-8')
+            report=render_report(dict(runs_root=str(root),task_id='test',selection={},status='completed_no_candidate',reason='',created_at='',ended_at=''))
+            meta=json.loads(report.split('```json\n',1)[1].split('\n```',1)[0])
+            self.assertEqual(meta['observed_efficiency']['unique_gate_pass_expression_count'],0)
+            section=report.split('## Submission Route Opportunities',1)[1].split('## Optimization Trajectory',1)[0]
+            self.assertIn('not current submission eligibility',section)
+            shortlist=json.loads(section.split('```json\n',1)[1].split('\n```',1)[0])
+            self.assertEqual([(x['alpha_id'],x['route']) for x in shortlist],[('atom1','ATOM'),('atom1','Power Pool')])
+            self.assertTrue(all(x['submission_qualified'] is False for x in shortlist))
+
     def test_report_counts_unique_checked_results_not_provenance_copies(self):
         from wqb.research_task_report import render_report
 

@@ -347,7 +347,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -435,6 +435,7 @@ class ProbeStartTests(unittest.TestCase):
             from wqb.cli import simulation_identity_hash
             anchor=candidates[0]
             metrics[anchor['simulation_identity']].update(sharpe=.75 if audit_reject or stage_continuation_case else 1.1,fitness=.31 if audit_reject or stage_continuation_case else .65,returns=.03)
+            if atom_case:metrics[anchor['simulation_identity']].update(sharpe=1.8,fitness=1.1,returns=.12)
             child_expression=f"ts_delta({anchor['expression']}, 7)"
             if ablation_case:
                 from wqb.expression_tools import expression_ast,compile_expression
@@ -560,6 +561,11 @@ class ProbeStartTests(unittest.TestCase):
                     m['checks'].extend(dict(name=n,result='PASS') for n in
                         ('LOW_TURNOVER','HIGH_TURNOVER','LOW_SUB_UNIVERSE_SHARPE'))
                     m['checks'].append(dict(name='POWER_POOL_CORRELATION',result='PENDING'))
+                if atom_case and path.split('/')[2]=='a'+anchor['simulation_identity'][:20]:
+                    d=transport.details[path.split('/')[2]]
+                    d['classifications']=[dict(id='DATA_USAGE:SINGLE_DATA_SET')]
+                    m['checks'].extend(dict(name=n,result='PASS') for n in ('LOW_TURNOVER','HIGH_TURNOVER','CONCENTRATED_WEIGHT','LOW_SUB_UNIVERSE_SHARPE','LOW_2Y_SHARPE'))
+                    m['checks'].append(dict(name='IS_LADDER_SHARPE',result='FAIL'))
                 if repair_case and path.split('/')[2] in ('a'+anchor['simulation_identity'][:20],'a'+repair_id[:20]):
                     checks={c['name']:c for c in m['checks']}
                     for name,metric,limit in (('LOW_SHARPE','sharpe',1.58),('LOW_FITNESS','fitness',1.),('HIGH_TURNOVER','turnover',.7)):
@@ -575,6 +581,8 @@ class ProbeStartTests(unittest.TestCase):
                         dict(name='REGULAR_SUBMISSION',result='PASS',limit=4,value=0),
                         dict(name='POWER_POOL_DESCRIPTION_LENGTH',result='WARNING',limit=100,value=0),
                         dict(name='MATCHES_THEMES',result='WARNING')])
+                if atom_case and path.split('/')[2]=='a'+anchor['simulation_identity'][:20]:
+                    full.append(dict(name='REGULAR_SUBMISSION',result='PASS',limit=4,value=0))
                 response._content=json.dumps({'is':{'checks':full}}).encode()
             return response
         transport.session.request.side_effect=request
@@ -1054,12 +1062,26 @@ class ProbeStartTests(unittest.TestCase):
             return
         if model_stop:
             self.assertEqual(result['runtime_status'],'completed',result)
-            self.assertEqual(len(model_calls),1)
+            self.assertEqual(len(model_calls),0 if atom_case else 1)
             self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
             tree,view=verify_adaptive_import(lane)
             self.assertEqual(view['origin'],'deterministic_probe')
             self.assertEqual(view['forks_completed'],0)
             self.assertEqual(tree['origin'],'deterministic_probe')
+            if atom_case:
+                row=next(r for r in view['rows'] if r['expression_hash']==anchor['simulation_identity'])
+                atom=row['metrics']['submission_routes']['atom']
+                self.assertEqual(atom['status'],'platform_checks_pass')
+                self.assertEqual(atom['dataset_count_verified'],1)
+                self.assertFalse(atom['submission_qualified'])
+                self.assertFalse(row['hard_pass'])
+                self.assertIn(('GET','/alphas/a'+anchor['simulation_identity'][:20]+'/check'),transport.calls)
+                (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
+                ended=refresh_task(host.paths,task['task_id'])
+                self.assertEqual(ended['status'],'completed_no_candidate')
+                report=Path(ended['report_path']).read_text(encoding='utf-8')
+                self.assertIn('## Submission Route Opportunities',report)
+                self.assertIn('"route": "ATOM"',report)
             if power_pool_case:
                 row=next(r for r in view['rows'] if r['expression_hash']==anchor['simulation_identity'])
                 pp=row['metrics']['submission_routes']['power_pool']
@@ -1290,6 +1312,9 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_application_first_start_uses_model_free_probe_preparation(self):
         self._application_probe_driver()
+
+    def test_normal_start_reports_atom_without_qualifying_regular(self):
+        self._application_probe_driver(anchor_case=True,model_stop=True,atom_case=True)
 
     def test_normal_start_reports_power_pool_without_qualifying_regular(self):
         self._application_probe_driver(anchor_case=True,model_stop=True,power_pool_case=True)

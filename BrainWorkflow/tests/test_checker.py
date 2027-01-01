@@ -106,6 +106,71 @@ class CheckerTests(unittest.TestCase):
             self.assertEqual(client.get_json.call_count,1,kind)
             self.assertFalse(result.hard_pass)
 
+    def test_atom_screen_is_independent_of_ladder_and_power_pool_complexity(self):
+        from copy import deepcopy
+        # Synthetic platform fixture: confirmed single dataset, regular IS tests and 2Y pass;
+        # a ladder failure must not prevent the ATOM-specific full check.
+        code='rank('*9+'cash'+')'*9
+        checks=[{'name':n,'result':'PASS'} for n in ('LOW_SHARPE','LOW_FITNESS','LOW_TURNOVER',
+                 'HIGH_TURNOVER','CONCENTRATED_WEIGHT','LOW_SUB_UNIVERSE_SHARPE','LOW_2Y_SHARPE')]
+        checks[-1].update(value=2.6,limit=2.38)
+        checks.extend([{'name':'IS_LADDER_SHARPE','result':'FAIL'},
+                       {'name':'SELF_CORRELATION','result':'PENDING'},
+                       {'name':'PROD_CORRELATION','result':'PENDING'}])
+        detail={'id':'alpha1','status':'UNSUBMITTED','regular':{'code':code,'operatorCount':9},
+                'settings':{'region':'USA','delay':1,'universe':'TOP3000'},
+                'classifications':[{'id':'DATA_USAGE:SINGLE_DATA_SET'}],
+                'is':{'sharpe':2.,'fitness':1.2,'checks':checks}}
+        full={'is':{'checks':[{'name':n,'result':'PASS'} for n in ('SELF_CORRELATION','PROD_CORRELATION','REGULAR_SUBMISSION')]}}
+        client=Mock();client.get_json.side_effect=[detail,full]
+        result=fetch_check_summary(client,'alpha1')
+        self.assertEqual([x.args[0] for x in client.get_json.call_args_list],['/alphas/alpha1','/alphas/alpha1/check'])
+        self.assertFalse(result.hard_pass)
+        atom=result.metrics['submission_routes']['atom']
+        self.assertEqual(atom['status'],'platform_checks_pass')
+        self.assertEqual(atom['two_year_sharpe_check'],'PASS')
+        self.assertFalse(atom['submission_qualified'])
+        self.assertEqual(atom['excluded_checks'],['IS_LADDER_SHARPE'])
+        for failure in ('LOW_SHARPE','LOW_2Y_SHARPE','LOW_SUB_UNIVERSE_SHARPE'):
+            bad=deepcopy(detail);next(c for c in bad['is']['checks'] if c['name']==failure)['result']='FAIL'
+            client=Mock();client.get_json.return_value=bad
+            result=fetch_check_summary(client,'alpha1')
+            client.get_json.assert_called_once_with('/alphas/alpha1')
+            self.assertEqual(result.metrics['submission_routes']['atom']['status'],'platform_checks_fail')
+        for missing in ('PROD_CORRELATION','REGULAR_SUBMISSION'):
+            partial=deepcopy(full);partial['is']['checks']=[c for c in partial['is']['checks'] if c['name']!=missing]
+            client=Mock();client.get_json.side_effect=[detail,partial]
+            self.assertNotEqual(fetch_check_summary(client,'alpha1').metrics['submission_routes']['atom']['status'],'platform_checks_pass')
+        stale=deepcopy(detail);stale['is']['checks'].append({'name':'DATA_DIVERSITY','result':'PENDING'})
+        client=Mock();client.get_json.side_effect=[stale,full]
+        atom=fetch_check_summary(client,'alpha1').metrics['submission_routes']['atom']
+        self.assertNotEqual(atom['status'],'platform_checks_pass')
+        self.assertIn('DATA_DIVERSITY',atom['unresolved'])
+        import requests
+        client=Mock();client.get_json.side_effect=[detail,requests.Timeout('optional ATOM check')]
+        result=fetch_check_summary(client,'alpha1',max_check_retries=0)
+        self.assertFalse(result.hard_pass)
+        self.assertIn('atom_full_check_unavailable',result.metrics['submission_routes']['atom']['unresolved'])
+        client=Mock();client.get_json.return_value=detail
+        self.assertNotIn('submission_routes',fetch_check_summary(client,'alpha1',submission_route_screen=False).metrics)
+
+    def test_atom_catalog_count_includes_implicit_pv1_operators(self):
+        from wqb.submission_routes import bind_route_fields,screen_routes
+        from wqb.models import CheckSummary
+        for code in ('inst_pnl(cash)','convert(cash)'):
+            detail={'id':'alpha1','status':'UNSUBMITTED','regular':{'code':code,'operatorCount':1},
+                    'settings':{'region':'USA','delay':1,'universe':'TOP3000'},
+                    'classifications':[{'id':'DATA_USAGE:SINGLE_DATA_SET'}],
+                    'is':{'sharpe':1.2}}
+            routes=screen_routes('alpha1',detail,[],full_check=False,regular_hard_pass=False)
+            summary=CheckSummary('alpha1',False,[],[],[],{'submission_routes':routes})
+            candidate={'expression':code,'binding':{'bound_expression':code,'bindings':{
+                'f0':{'field_id':'cash','dataset_id':'fund','field_type':'MATRIX'}}}}
+            route=bind_route_fields(summary,candidate).metrics['submission_routes']['atom']
+            self.assertEqual(route['dataset_count_verified'],2,code)
+            self.assertEqual(route['status'],'not_single_dataset')
+            self.assertFalse(route['submission_qualified'])
+
     def test_missing_baseline_evidence_does_not_trigger_correlation(self):
         client = Mock()
         client.get_json.return_value = {"is": {"sharpe": 1.7}}

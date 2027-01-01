@@ -151,9 +151,12 @@ def fetch_check_summary(
     baseline_ready = (BASELINE_REQUIRED_CHECKS.issubset(names)
                       and all(str(item.get("result", "UNKNOWN")).upper() in PASS_RESULTS | WARNING_RESULTS
                               for item in baseline))
-    from wqb.submission_routes import power_pool_screen,screen_routes
+    from wqb.submission_routes import power_pool_screen,atom_screen,screen_routes
     pp_precheck=power_pool_screen(alpha_id,alpha,baseline_checks) if submission_route_screen else None
     pp_needs_check=bool(pp_precheck and pp_precheck['should_check'])
+    atom_precheck=atom_screen(alpha_id,alpha,baseline_checks) if submission_route_screen else None
+    atom_needs_check=bool(atom_precheck and atom_precheck['should_check'])
+    route_needs_check=pp_needs_check or atom_needs_check
     def baseline_result(optional_unavailable=False):
         summary = classify_check_response(alpha_id, {"is": {"checks": baseline_checks}}, metrics)
         if baseline_checks and not BASELINE_REQUIRED_CHECKS.issubset(names):
@@ -161,10 +164,11 @@ def fetch_check_summary(
                 *summary.pending, CheckItem(name="NO_CHECKS", result="PENDING")])
         routes=screen_routes(alpha_id,alpha,baseline_checks,full_check=False,regular_hard_pass=summary.hard_pass) if submission_route_screen else None
         if routes is not None and optional_unavailable:
-            routes['power_pool']['unresolved'].append('power_pool_full_check_unavailable')
+            if pp_needs_check:routes['power_pool']['unresolved'].append('power_pool_full_check_unavailable')
+            if atom_needs_check:routes['atom']['unresolved'].append('atom_full_check_unavailable')
         return replace(summary, metrics={**metrics, "candidate_evidence": audit,
             **(dict(submission_routes=routes) if routes is not None else {})})
-    if not baseline_ready and not pp_needs_check:
+    if not baseline_ready and not route_needs_check:
         return baseline_result()
     check_response = None
     for attempt in range(max_check_retries + 1):
@@ -173,20 +177,20 @@ def fetch_check_summary(
             break
         except ValueError:
             if attempt >= max_check_retries:
-                if not baseline_ready and pp_needs_check:return baseline_result(optional_unavailable=True)
+                if not baseline_ready and route_needs_check:return baseline_result(optional_unavailable=True)
                 raise
             sleep_func(sleep_seconds)
         except requests.RequestException as error:
             response=getattr(error,'response',None)
             status=getattr(response,'status_code',None)
-            if (not baseline_ready and pp_needs_check and status!=429
+            if (not baseline_ready and route_needs_check and status!=429
                     and (status in {404,500,502,503,504} or isinstance(error,(requests.Timeout,requests.ConnectionError)))):
                 return baseline_result(optional_unavailable=True)
             raise
     if not isinstance(check_response, dict):
         check_response = {}
     latest_checks = _checks(check_response) if check_identity_matches(alpha_id, alpha, check_response) else None
-    if not latest_checks and not baseline_ready and pp_needs_check:
+    if not latest_checks and not baseline_ready and route_needs_check:
         return baseline_result(optional_unavailable=True)
     merged = {item["name"]: item for item in baseline_checks}
     if not latest_checks:
@@ -201,10 +205,11 @@ def fetch_check_summary(
                 merged[name] = {'name': name, 'result': 'PENDING'}
     summary = classify_check_response(alpha_id, {"is": {"checks": list(merged.values())}}, metrics)
     if not baseline_ready:
-        # Extra Power Pool checks may never bypass the existing Regular evidence gate.
+        # Extra type-specific checks may never bypass the existing Regular evidence gate.
         summary=replace(summary,hard_pass=False)
     pp_full_check=bool(latest_checks and any(item.get('name')=='POWER_POOL_CORRELATION' for item in latest_checks))
-    routes=screen_routes(alpha_id,alpha,list(merged.values()),full_check=pp_full_check,regular_hard_pass=summary.hard_pass) if submission_route_screen else None
+    routes=screen_routes(alpha_id,alpha,list(merged.values()),full_check=pp_full_check,regular_hard_pass=summary.hard_pass,
+        atom_full_names={item['name'] for item in latest_checks or []}) if submission_route_screen else None
     if routes is not None:metrics={**metrics,'submission_routes':routes}
     if summary.hard_pass:
         audit = save_candidate_evidence(client, alpha_id, alpha, check_response, evidence_revision)
