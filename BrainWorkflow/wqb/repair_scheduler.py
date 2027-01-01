@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from wqb.runtime_control import _write, check_submission_allowed, RuntimePaused, DailyBudgetExhausted
-from wqb.repair_runtime import RepairPlatformRejected, RepairProgressPending, RepairRateLimited, RepairResultUnknown
-from wqb.repair_unknown import quarantine_source, record_unknown, local_completion_source, submitted_progress_source, CHECK_CONTRACT_FAILURE
+from wqb.repair_runtime import RepairPlatformRejected, RepairProgressPending, RepairRateLimited, RepairResultUnknown, RepairWindowUnscorable
+from wqb.repair_unknown import quarantine_source, record_unknown, local_completion_source, submitted_progress_source, CHECK_CONTRACT_FAILURE, window_conflict_source, window_conflict_trace
 from wqb.repair_trace import compare_repair_experiment
 from wqb.repair_identity import verified_platform_alias, matching_simulation_rows, identity_hash_scheme
 
@@ -85,7 +85,11 @@ def _frontier_state(root,initial,attempts):
         evidence=json.loads(Path(plan['receipt_path']).with_suffix('.input.json').read_text(encoding='utf-8'))
         if evidence['parent']!=parent or evidence['history']!=history:
             raise ValueError('Repair frontier input history changed')
-    return replay(initial,attempts,verify,lambda parent,child,plan:_compare_attempt(parent,child,plan,root))
+    def verify_unscorable(attempt,parent):
+        conflict=window_conflict_source(root,attempt)
+        return conflict is not None and attempt.get('experiment_trace')==window_conflict_trace(parent,conflict[1])
+    return replay(initial,attempts,verify,lambda parent,child,plan:_compare_attempt(parent,child,plan,root),
+                  verify_unscorable=verify_unscorable)
 
 
 def _accepted_parent(root: Path, initial: dict, attempts: list) -> dict:
@@ -252,6 +256,8 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         from wqb.repair_policy import verify_consumed_plan
         try:
             for attempt in receipt.get('attempts', []):
+                if attempt.get('phase') == 'unscorable' and window_conflict_source(root,attempt) is None:
+                    raise ValueError('window conflict evidence changed')
                 if attempt.get('phase') == 'result_unknown' and quarantine_source(root, attempt) is None:
                     raise ValueError('result-unknown isolation evidence changed')
                 if attempt.get('reused_existing_simulation') is True:
@@ -345,7 +351,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                 continue
         if any(row.get('hard_pass') is True for row in history):
             continue
-        attempt = next((a for a in attempts if a['phase'] != 'checked'), None)
+        attempt = next((a for a in attempts if a['phase'] not in {'checked','unscorable'}), None)
         if not use_frontier and any(a.get('plan', {}).get('planner_kind') == 'deterministic' for a in attempts):
             try:
                 parent = _accepted_parent(root, parent, attempts)
@@ -463,6 +469,15 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
             receipt['attempts'].append(attempt)
             reserved += 1
             _write(path, receipt)
+        conflict=window_conflict_source(root,attempt)
+        if conflict is not None:
+            subrun,proof=conflict
+            attempt.update(phase='unscorable',status='unscorable',children=[],source_run_dir=str(subrun),
+                window_conflict=proof,experiment_trace=window_conflict_trace(parent,proof),
+                automatic_resubmission_allowed=False)
+            attempt.pop('blocker',None)
+            _write(path,receipt)
+            continue
         if attempt.get('phase') == 'blocked' and submitted_progress_source(root, attempt) is not None:
             attempt.update(phase='ready', progress_contract_recovery_used=True,
                            completed_contract_recovery_used=attempt.get('blocker') == CHECK_CONTRACT_FAILURE)
@@ -549,6 +564,18 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                 automatic_resubmission_allowed=False, experiment_trace=dict(schema_version=1,
                     baseline=parent, outcome='inconclusive', metric_changes={},
                     submission_qualified=False, reason=str(exc)[:500]))
+        except RepairWindowUnscorable as exc:
+            attempt['source_run_dir']=exc.source_run_dir
+            conflict=window_conflict_source(root,attempt)
+            if conflict is None:
+                attempt.update(phase='blocked',blocker='Repair window conflict proof missing or changed')
+                blockers.append(attempt['blocker'])
+            else:
+                subrun,proof=conflict
+                attempt.update(phase='unscorable',status='unscorable',children=[],source_run_dir=str(subrun),
+                    window_conflict=proof,experiment_trace=window_conflict_trace(parent,proof),
+                    automatic_resubmission_allowed=False)
+                attempt.pop('blocker',None)
         except RepairResultUnknown as exc:
             attempt.update(phase='result_unknown', status='result_unknown', children=[],
                 source_run_dir=exc.source_run_dir,
@@ -591,6 +618,8 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                 blockers.append('Repair frontier evidence invalid: '+str(exc))
     receipt['budget_reserved'] = reserved
     receipt['unknown_result_count'] = sum(a.get('phase') == 'result_unknown' for a in receipt['attempts'])
+    if any(a.get('phase')=='unscorable' for a in receipt['attempts']):
+        receipt['unscorable_count']=sum(a.get('phase')=='unscorable' for a in receipt['attempts'])
     if daily_wait is not None and not blockers:
         receipt.update(status='paused', recovery_eligible=True, blocker=str(daily_wait))
         _write(path, receipt)
@@ -598,7 +627,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
     for key in ('rate_limit_retry_at', 'rate_limit_source_run_dir', 'progress_retry_at', 'progress_source_run_dir'):
         receipt.pop(key, None)
     budget_closed=(task_budget_closure(root) if not blockers and not waits and not receipt['unknown_result_count']
-                   and all(a.get('phase')=='checked' for a in receipt['attempts']) else None)
+                   and all(a.get('phase') in {'checked','unscorable'} for a in receipt['attempts']) else None)
     if budget_closed:
         receipt['task_budget_stop']=budget_closed
     if blockers:

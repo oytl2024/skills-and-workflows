@@ -81,6 +81,22 @@ def _alpha_parts(alpha_id: str, detail: dict) -> tuple[str, dict, dict]:
     return regular['code'], settings, metrics
 
 
+class WindowDateConflict(ValueError):
+    """A structurally valid server PNL series conflicts with its reported IS start."""
+    def __init__(self, proof):
+        super().__init__('PNL observations precede reported IS start')
+        self.proof=proof
+
+
+def make_window_conflict_evidence(alpha_id: str, alpha_detail: dict, pnl_recordset: dict) -> dict:
+    """Reproduce positive evidence of a date contradiction, never an IS measurement."""
+    try:
+        make_window_evidence(alpha_id,alpha_detail,pnl_recordset)
+    except WindowDateConflict as exc:
+        return deepcopy(exc.proof)
+    raise ValueError('No verified PNL date conflict')
+
+
 def make_window_evidence(alpha_id: str, alpha_detail: dict, pnl_recordset: dict) -> dict:
     """Input: same Alpha ID/detail and actual PNL dict. Output: detached compact IS-window receipt.
 
@@ -119,13 +135,14 @@ def make_window_evidence(alpha_id: str, alpha_detail: dict, pnl_recordset: dict)
     cutoff = _date(os_start) if os_start is not None else None
     if cutoff is not None and cutoff <= start:
         raise ValueError('OS cutoff conflicts with IS start')
-    observed, previous = [], None
+    observed, previous, dates = [], None, []
     for record in records:
         if type(record) is not list or len(record) != len(properties):
             raise ValueError('PNL record width differs from schema')
         current = _date(record[column])
-        if current < start or (previous is not None and current <= previous):
-            raise ValueError('PNL dates precede IS start or are duplicated/unsorted')
+        if previous is not None and current <= previous:
+            raise ValueError('PNL dates are duplicated/unsorted')
+        dates.append(current)
         if record[names.index('pnl')] is None:
             raise ValueError('primary PNL observation is missing')
         for index, value in enumerate(record):
@@ -135,6 +152,17 @@ def make_window_evidence(alpha_id: str, alpha_detail: dict, pnl_recordset: dict)
         previous = current
         if cutoff is None or current < cutoff:
             observed.append(current)
+    if dates[0] < start:
+        proof=dict(schema_version=1,reason='pnl_precedes_reported_is_start',alpha_id=alpha_id,
+            reported_start=start.isoformat(),reported_end=metrics.get('endDate'),
+            reported_metrics={k:metrics[k] for k in ('sharpe','fitness','turnover','returns','pnl') if k in metrics},
+            reported_expression=expression,reported_settings=deepcopy(settings),
+            observed_first=dates[0].isoformat(),observed_last=dates[-1].isoformat(),
+            observations=len(dates),observations_before_start=sum(d<start for d in dates),
+            alpha_sha256=_hash(alpha_detail),pnl_sha256=_hash(pnl_recordset),
+            comparable=False,submission_qualified=False)
+        proof['evidence_sha256']=_hash(proof)
+        raise WindowDateConflict(proof)
     if not observed:
         raise ValueError('PNL has no IS observations')
     last = observed[-1].isoformat()
@@ -414,6 +442,10 @@ def fetch_window_evidence(client, alpha_id: str, alpha_detail: dict) -> dict:
                         _write(path,envelope)
                     return receipt
                 wait = _delay(retry_after)
+            except WindowDateConflict as error:
+                pending=_pending(alpha_id,'verified PNL date conflict')
+                pending.window_conflict_payload=dict(alpha_detail=deepcopy(alpha_detail),pnl_recordset=recordset)
+                raise pending from error
             except (OSError, ValueError, TypeError, OverflowError, RecursionError) as error:
                 raise _pending(alpha_id, 'invalid PNL response or cache write') from error
         if attempt == MAX_ATTEMPTS - 1 or wait >= deadline - time.monotonic():

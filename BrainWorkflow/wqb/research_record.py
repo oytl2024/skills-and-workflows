@@ -392,6 +392,14 @@ def render_repair_report_lines(repairs: dict) -> list[str]:
                 f"- Economic rationale: {text(decision.get('economic_rationale'))}",
                 f"- Single change: {_repair_change_text(baseline, child, decision)}",
             ])
+            conflict=trace.get('window_conflict')
+            if isinstance(conflict,dict):
+                lines.append(f"- Unscorable Alpha: {text(conflict.get('alpha_id'))}; reported IS start {text(conflict.get('reported_start'))}; raw PNL {text(conflict.get('observed_first'))} to {text(conflict.get('observed_last'))}; not comparable or qualified.")
+                metrics=conflict.get('reported_metrics',{})
+                if isinstance(metrics,dict):
+                    for metric in ('sharpe','fitness','turnover','returns'):
+                        if metric in metrics:
+                            lines.append(f"- Platform-reported (not comparable) {metric}: {text(metrics[metric])}")
             changes = trace.get('metric_changes', {})
             changes = changes if isinstance(changes, dict) else {}
             for metric, change in list(changes.items())[:REPAIR_REPORT_ITEM_LIMIT]:

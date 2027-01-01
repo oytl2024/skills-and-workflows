@@ -256,11 +256,11 @@ def advance_post_schedule_stage(
                 from wqb.repair_scheduler import _verified_prefix, cached_collision_children
                 append_only = _verified_prefix(root / 'all_alphas.jsonl', repair, root)
                 blocked_attempts = [a for a in repair.get('attempts', []) if a.get('phase') == 'blocked']
-                from wqb.repair_unknown import quarantine_source, local_completion_source, submitted_progress_source
+                from wqb.repair_unknown import quarantine_source, local_completion_source, submitted_progress_source, window_conflict_source
                 if (append_only and repair.get('status') == 'paused' and blocked_attempts
                         and getattr(repair_executor, 'supports_durable_recovery', False) is True
                         and all(quarantine_source(root, a) is not None or local_completion_source(root, a) is not None
-                            or submitted_progress_source(root, a) is not None
+                            or submitted_progress_source(root, a) is not None or window_conflict_source(root, a) is not None
                             or cached_collision_children(root, a, outcome['rows']) for a in blocked_attempts)):
                     can_resume = True
                 if (append_only and repair.get('status') == 'paused' and blocked_attempts

@@ -368,7 +368,7 @@ def render_report(task: dict) -> str:
     """Input: terminal task dict. Output: Markdown trajectory/errors with explicit missing or unknown observations."""
     root = _safe(Path(task['runs_root']))
     points, errors, trees, repairs, finals, routing, usage_paths = [], [], [], [], [], [], []
-    lanes, tool_usage = [], []
+    lanes, tool_usage, window_conflicts = [], [], []
     checkpoint_inputs, model_usage_paths, http_paths = [], [], []
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or path.is_junction():
@@ -456,6 +456,13 @@ def render_report(task: dict) -> str:
                                             submission_qualified=False))
                     for attempt in row.get('attempts', []):
                         plan = attempt.get('plan', {})
+                        if attempt.get('phase')=='unscorable':
+                            from wqb.repair_unknown import window_conflict_source
+                            conflict=window_conflict_source(path.parent.parent.parent,attempt)
+                            if conflict is not None:
+                                window_conflicts.append(conflict[1])
+                            else:
+                                errors.append(dict(code='unverified_repair_window_conflict',path=str(path.relative_to(root))))
                         repairs.append(dict(path=str(path.relative_to(root)),
                             **{key: attempt[key] for key in ('phase', 'status', 'trace', 'comparison', 'reason') if key in attempt},
                             variants=[{key: variant[key] for key in POINT_KEYS if key in variant} for variant in plan.get('variants', [])],
@@ -558,6 +565,13 @@ def render_report(task: dict) -> str:
         lines.append('No measured experiment was recorded; this is not evidence of no signal.')
     for index, point in enumerate(points, 1):
         lines.extend(['### Point ' + str(index), _json_block(point)])
+    if window_conflicts:
+        lines.append('## Unscorable Repair Observations')
+        for proof in window_conflicts:
+            lines.append(f"- Unscorable Alpha: {_clean(proof['alpha_id'])}; reported IS start {_clean(proof['reported_start'])}; raw PNL {_clean(proof['observed_first'])} to {_clean(proof['observed_last'])}; not comparable or qualified.")
+            for metric in ('sharpe','fitness','turnover','returns'):
+                if metric in proof['reported_metrics']:
+                    lines.append(f"- Platform-reported (not comparable) {metric}: {_clean(str(proof['reported_metrics'][metric]))}")
     lines.extend(['## Branch Decisions And Fallbacks', _json_block(routing),
         '## Repair Decisions And Rollbacks', _json_block(repairs),
         '## Errors And Blockers', _clean(task.get('reason', '')) or 'No terminal cause recorded.',

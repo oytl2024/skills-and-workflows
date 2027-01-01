@@ -666,7 +666,7 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
     verified_attempts=[]
     for index, attempt in enumerate(repair.get('attempts', [])):
         phase = attempt.get('phase', attempt.get('status'))
-        if phase not in {'checked', 'completed', 'stopped', 'cached'}:
+        if phase not in {'checked', 'completed', 'stopped', 'cached','unscorable'}:
             if confirmed_prefix_only:break
             raise ValueError('repair_attempt_not_terminal: ' + str(phase))
         plan = attempt.get('plan', {})
@@ -691,7 +691,19 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
                 or attempt.get('parent_expression_hash') != parent['expression_hash']
                 or evidence['parent'] != parent or evidence['history'] != histories[key]):
             raise ValueError('repair_parent_or_history_changed')
-        if not plan.get('variants'):
+        if phase=='unscorable':
+            from wqb.repair_unknown import window_conflict_source,window_conflict_trace,WINDOW_CONFLICT_FILE
+            conflict=window_conflict_source(run,attempt)
+            if (conflict is None or saved.get('status')!='consumed' or attempt.get('max_simulations')!=1
+                    or attempt.get('children') or attempt.get('automatic_resubmission_allowed') is not False
+                    or attempt.get('experiment_trace')!=window_conflict_trace(parent,conflict[1])):
+                raise ValueError('repair_window_conflict_evidence_changed')
+            source,proof=conflict
+            if source in sources:raise ValueError('repair_source_claimed_twice')
+            for name in ('repair_plan.json','planned_candidates.jsonl','simulation_events.jsonl',WINDOW_CONFLICT_FILE):
+                _read(source,name,refs,lines=name.endswith('.jsonl'))
+            sources.add(source);reserved+=1
+        elif not plan.get('variants'):
             if (attempt.get('children') or attempt.get('max_simulations') != 0
                     or (not use_frontier and list(key) not in repair.get('stopped_parents', []))
                     or attempt.get('source_run_dir')

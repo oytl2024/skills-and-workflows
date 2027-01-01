@@ -347,7 +347,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -498,6 +498,19 @@ class ProbeStartTests(unittest.TestCase):
             if unknown_child and method=='POST' and path=='/simulations' and set(transport.posted)=={c['simulation_identity'] for c in candidates}:
                 unknown_posts.append(kw['json'])
                 raise requests.Timeout('fictional lost child POST response')
+            if repair_window_conflict and method=='POST' and path=='/simulations':
+                from wqb.cli import simulation_identity_hash
+                payloads=kw['json'] if isinstance(kw['json'],list) else [kw['json']]
+                for payload in payloads:
+                    identity=simulation_identity_hash(payload['regular'],payload['settings'])
+                    if identity not in metrics:metrics[identity]=dict(sharpe=.2,fitness=.1,returns=.01,turnover=.3,after_cost=.1)
+            if repair_window_conflict and method=='GET' and path=='/alphas/a'+repair_id[:20]+'/recordsets/pnl':
+                response=requests.Response();response.status_code=200
+                transport.calls.append((method,path))
+                response._content=json.dumps(dict(schema=dict(name='pnl',properties=[
+                    dict(name='date',type='date'),dict(name='pnl',type='amount')]),
+                    records=[['2019-01-02',1],['2020-01-02',2],['2024-10-30',3]])).encode()
+                return response
             if (repair_window_wait and method=='GET'
                     and path == '/alphas/a'+repair_id[:20]+'/recordsets/pnl'):
                 response=requests.Response();response.status_code=200
@@ -515,7 +528,7 @@ class ProbeStartTests(unittest.TestCase):
                 return response
             if method=='GET' and path.startswith('/alphas/') and not path.endswith('/check'):
                 m=transport.details[path.split('/')[2]]['is']
-                if repair_window_wait and path.split('/')[2]=='a'+repair_id[:20]:
+                if (repair_window_wait or repair_window_conflict) and path.split('/')[2]=='a'+repair_id[:20]:
                     m.pop('endDate',None)
                 m['checks']=[dict(name=name,result='FAIL' if (name=='LOW_SHARPE' and m['sharpe']<1.25)
                     or (name=='LOW_FITNESS' and m['fitness']<1.) else 'PASS') for name in sorted(BASELINE_REQUIRED_CHECKS)]
@@ -693,6 +706,40 @@ class ProbeStartTests(unittest.TestCase):
             rotation=make_rotation_receipt(host.paths.runs_root,task['task_id'])
             self.assertEqual(rotation['config']['task_simulation_cap'],12-len(metrics))
             self.assertEqual(rotation['measured_budget']['raw_tokens'],0)
+            return
+        if repair_window_conflict:
+            self.assertEqual(result['runtime_status'],'completed',result)
+            receipt=json.loads((lane/'stages/repair/repair_execution.json').read_text(encoding='utf-8'))
+            self.assertEqual(receipt['attempts'][0]['phase'],'unscorable')
+            self.assertEqual(receipt['attempts'][0]['children'],[])
+            self.assertFalse(receipt['attempts'][0]['window_conflict']['comparable'])
+            self.assertEqual(transport.posted.count(repair_id),1)
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(transport.posted))
+            self.assertEqual(len(transport.posted),len(set(transport.posted)))
+            self.assertEqual(len(model_calls),0)
+            self.assertGreater(len(receipt['attempts']),1)
+            self.assertNotIn('a'+repair_id[:20],(lane/'all_alphas.jsonl').read_text(encoding='utf-8'))
+            (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
+            ended=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(ended['status'],'completed_no_candidate',ended)
+            report=Path(ended['report_path']).read_text(encoding='utf-8')
+            self.assertIn('Unscorable Alpha: a'+repair_id[:20],report)
+            self.assertIn('Platform-reported (not comparable) sharpe',report)
+            from wqb.root_rotation_runtime import make_rotation_receipt,_completed_root
+            from wqb.execution_retirement import _seed_and_repair,_checked
+            from wqb.tree_runtime import _canonical_rows
+            import hashlib
+            tree,view=verify_adaptive_import(lane,require_publication=False)
+            refs={};checked=_checked(lane,refs)
+            pkg=dict(snapshot=json.loads((lane/'run_manifest.json').read_text())['start_snapshot'])
+            projection=dict(tree,adaptive_scout=dict(checked_prefix_sha256=
+                hashlib.sha256(_canonical_rows(view['rows']).encode()).hexdigest()))
+            _,proved=_seed_and_repair(lane,pkg,projection,view['rows'],refs,checked)
+            self.assertEqual(proved['attempts'][0]['phase'],'unscorable')
+            self.assertIsNotNone(_completed_root(lane))
+            rotation=make_rotation_receipt(host.paths.runs_root,task['task_id'])
+            if rotation is not None:self.assertEqual(rotation['measured_budget']['raw_tokens'],0)
+            else:self.assertLess(read_daily_budget(lane)['task_remaining'],2)
             return
         if repair_case:
             if repair_window_wait:
@@ -1062,6 +1109,9 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_current_probe_repair_uses_measured_turnover_and_exact_window_without_model(self):
         self._application_probe_driver(repair_case=True)
+
+    def test_normal_start_marks_conflicting_pnl_unscorable_and_continues(self):
+        self._application_probe_driver(repair_case=True,repair_window_conflict=True)
 
     def test_normal_start_recovers_pending_repair_pnl_without_reposting(self):
         self._application_probe_driver(repair_case=True,repair_window_wait=True)

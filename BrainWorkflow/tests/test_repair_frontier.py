@@ -84,6 +84,20 @@ class RepairFrontierTests(unittest.TestCase):
         with self.assertRaises(ValueError):replay(root,[a,corrupt],verify,compare)
 
 
+    def test_unscorable_attempt_keeps_root_and_does_not_teach_false_metrics(self):
+        from wqb.repair_frontier import replay
+        root=row('root',4,1.53,.98,.1413)
+        plan=dict(planner_kind='deterministic',variants=[{}],decision={})
+        a=dict(parent_alpha_id=root['alpha_id'],parent_expression_hash=root['expression_hash'],
+               phase='unscorable',plan=plan,children=[],max_simulations=1)
+        verify=lambda p,parent,history:None
+        compare=lambda *args:self.fail('unscorable is not a measured comparison')
+        with self.assertRaises(ValueError):replay(root,[a],verify,compare)
+        state=replay(root,[a],verify,compare,verify_unscorable=lambda a,parent:True)
+        self.assertEqual(state['parent'],root)
+        self.assertEqual(state['history'],[])
+        self.assertEqual(state['counts'],{root['expression_hash']:1})
+
     def test_check_margin_tradeoffs_do_not_collapse_to_scalar(self):
         from wqb.repair_frontier import frontier
         root=row('root',4,1.53,.98,.14,sub=.32)

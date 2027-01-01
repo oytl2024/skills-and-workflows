@@ -169,6 +169,72 @@ class RepairImportRecoveryTests(unittest.TestCase):
                         self.assertEqual(executor.call_count,1)
                 self.assertEqual(before,(sub/'simulation_events.jsonl').read_bytes())
 
+    def test_window_conflict_preserves_exact_accepted_attempt_without_post_or_qualification(self):
+        from wqb.repair_unknown import record_window_conflict, window_conflict_source
+        from tests.test_measurement_window import pnl
+        for tamper in ('none','raw','claim'):
+            with self.subTest(tamper=tamper), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); receipt,child=fixture(root)
+                source=root/'all_alphas.jsonl'
+                rows=[json.loads(l) for l in source.read_text().splitlines()]
+                parent=rows[0]
+                rows[-1].update(hard_pass=False,failed=['LOW_FITNESS'])
+                child.update(hard_pass=False,failed=['LOW_FITNESS'])
+                write_rows(root,rows)
+                next((root/'stages/repair/parents').glob('**/all_alphas.jsonl')).write_text(json.dumps(child)+'\n')
+                receipt['last_sha256']=hashlib.sha256(source.read_bytes()).hexdigest()
+                receipt['attempts'][0].update(phase='checked',status='completed',children=[child])
+                receipt['attempts'][0].pop('blocker',None)
+                digest='b'*64;sub=root/'stages/repair/parents'/(parent['alpha_id']+'-'+parent['expression_hash'][:12])/'iterations'/digest
+                sub.mkdir(parents=True)
+                variant=dict(expression='rank(cash)',settings={'decay':1},parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'])
+                identity=hashlib.sha256(json.dumps([variant['expression'],variant['settings']],sort_keys=True).encode()).hexdigest()
+                variant['expression_hash']=identity
+                plan=dict(evidence_digest=digest,variants=[variant])
+                (sub/'repair_plan.json').write_text(json.dumps(dict(parent_alpha_id=parent['alpha_id'],
+                    parent_expression_hash=parent['expression_hash'],maximum=1,variants=[variant])))
+                (sub/'planned_candidates.jsonl').write_text(json.dumps(variant)+'\n')
+                url='https://api.worldquantbrain.com/simulations/accepted'
+                events=[dict(variant,event='SUBMIT_INTENT'),dict(variant,event='SUBMITTED',progress_url=url),
+                        dict(variant,event='SIMULATION_COMPLETED',alpha_id='known')]
+                (sub/'simulation_events.jsonl').write_text(''.join(json.dumps(e)+'\n' for e in events))
+                error='RuntimeError: repair check non-transient RequestException: measurement window invalid PNL response or cache write; preserve submitted identity'
+                attempt=dict(parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'],
+                    max_simulations=1,legacy=False,phase='blocked',status='started',blocker=error,
+                    plan=plan,actions=[{'repair_plan':plan}],source_run_dir=str(sub),children=[])
+                receipt.update(max_simulations=2,blocker=error);receipt['attempts'].append(attempt)
+                (root/'stages/repair/repair_execution.json').write_text(json.dumps(receipt))
+                shared=root/'ledger';shared.mkdir()
+                claim=dict(group_id='group',run_id=root.name,submission_status='sent',status_code=201,progress_url=url)
+                ledger=shared/'simulation_reservations.json';ledger.write_text(json.dumps({identity:claim}))
+                detail={'id':'known','regular':{'code':variant['expression']},'settings':variant['settings'],
+                        'is':{'startDate':'2020-01-01','sharpe':1.5,'fitness':1.0,'turnover':.1,'returns':.05}}
+                series=pnl();series['records']=[['2019-01-02',1],['2020-01-02',2]]
+                executor=Mock(supports_plan_preparation=True,supports_durable_recovery=True)
+                old=source.read_bytes();journal=(sub/'simulation_events.jsonl').read_bytes()
+                with patch('wqb.research_group.group_for_run',return_value={'group_id':'group'}), \
+                     patch('wqb.research_group._shared_directory',return_value=shared):
+                    proof=record_window_conflict(root,attempt,detail,series)
+                    self.assertFalse(proof['comparable'])
+                    self.assertFalse(proof['submission_qualified'])
+                    if tamper=='claim':
+                        claim['submission_status']='unknown';ledger.write_text(json.dumps({identity:claim}))
+                    if tamper=='raw':
+                        file=sub/'measurement_window_conflict.json'
+                        d=json.loads(file.read_text());d['pnl_recordset']['records'][0][0]='2018-01-02';file.write_text(json.dumps(d))
+                    result=advance_post_schedule_stage(root,'repair',repair_executor=executor,repair_max_simulations=2)
+                    executor.assert_not_called()
+                    saved=json.loads((root/'stages/repair/repair_execution.json').read_text())
+                    if tamper=='none':
+                        self.assertEqual(saved['attempts'][1]['phase'],'unscorable')
+                        self.assertEqual(saved['attempts'][1]['children'],[])
+                        self.assertEqual(saved['budget_reserved'],2)
+                        self.assertEqual(saved['status'],'completed',result)
+                        self.assertIsNotNone(window_conflict_source(root,saved['attempts'][1]))
+                    else:self.assertEqual(saved['attempts'][1]['phase'],'blocked')
+                    self.assertEqual(source.read_bytes(),old)
+                    self.assertEqual((sub/'simulation_events.jsonl').read_bytes(),journal)
+
     def test_verified_output_contract_failure_reaches_repaired_planner(self):
         for suffix in ('', '; Repair planning failed: RepairPlanningBlocked: AI Repair action must be test or stop',
                        '; unknown fault'):

@@ -140,7 +140,7 @@ def projection(state):
                 attempt_counts=dict(sorted(state['counts'].items())))
 
 
-def replay(initial,attempts,verify,compare):
+def replay(initial,attempts,verify,compare,*,verify_unscorable=None):
     # Re-derive all scheduling decisions from immutable checked observations.
     # verify and compare are the owning run's receipt verifier and comparator.
     from copy import deepcopy
@@ -158,6 +158,13 @@ def replay(initial,attempts,verify,compare):
         plan=attempt['plan']
         if plan.get('planner_kind')!='deterministic':raise ValueError('frontier requires deterministic repair')
         verify(plan,parent,history)
+        if attempt.get('phase')=='unscorable':
+            if (not callable(verify_unscorable) or not verify_unscorable(attempt,parent)
+                    or attempt.get('children') or attempt.get('max_simulations')!=1
+                    or len(plan.get('variants',[]))!=1):
+                raise ValueError('unscorable Repair evidence invalid')
+            counts[parent['expression_hash']]=counts.get(parent['expression_hash'],0)+1
+            continue
         if attempt.get('phase')!='checked':
             if index!=len(attempts)-1:raise ValueError('unresolved Repair frontier attempt is not last')
             return current

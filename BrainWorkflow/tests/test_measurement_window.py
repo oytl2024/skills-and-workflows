@@ -134,6 +134,24 @@ class MeasurementWindowTests(unittest.TestCase):
             with self.subTest(detail=detail, series=series), self.assertRaises(ValueError):
                 make_window_evidence('fixture1', detail, series)
 
+    def test_conflicting_server_pnl_window_is_typed_and_never_a_comparable_receipt(self):
+        from wqb.measurement_window import WindowDateConflict, make_window_conflict_evidence
+        self.detail['os']=None
+        self.series['records']=[['2019-03-01',1],['2020-01-02',2],['2020-10-30',3]]
+        with self.assertRaises(WindowDateConflict):
+            make_window_evidence('fixture1',self.detail,self.series)
+        proof=make_window_conflict_evidence('fixture1',self.detail,self.series)
+        self.assertEqual(proof['reported_start'],'2020-01-01')
+        self.assertEqual(proof['observed_first'],'2019-03-01')
+        self.assertEqual(proof['observed_last'],'2020-10-30')
+        self.assertEqual(proof['observations_before_start'],1)
+        self.assertFalse(proof['comparable'])
+        self.assertFalse(proof['submission_qualified'])
+        self.assertNotIn('period',proof)
+        self.series['records'].append(['2020-02-01',4])
+        with self.assertRaises(ValueError):
+            make_window_conflict_evidence('fixture1',self.detail,self.series)
+
     def test_verified_period_rejects_tampering_identity_or_metric_conflicts(self):
         """Input: modified rows/receipts. Output: None on any unrelated or inconsistent evidence."""
         receipt = make_window_evidence('fixture1', self.detail, self.series)

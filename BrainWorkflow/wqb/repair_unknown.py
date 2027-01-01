@@ -138,6 +138,93 @@ def submitted_progress_source(root: Path, attempt: dict) -> Path | None:
         return None
 
 
+WINDOW_CONFLICT_FILE = 'measurement_window_conflict.json'
+WINDOW_CONFLICT_BLOCKER = ('RuntimeError: repair check non-transient RequestException: '
+    'measurement window invalid PNL response or cache write; preserve submitted identity')
+
+
+def _completed_window_source(root, attempt):
+    """Bind exact completed single arm, accepted account reservation and journal; no write or network."""
+    import re
+    from wqb.research_group import group_for_run, _shared_directory
+    if (attempt.get('legacy') is not False or attempt.get('actions') != [{'repair_plan':attempt.get('plan')}]
+            or attempt.get('children')):
+        raise ValueError('window conflict attempt is not an original unchecked deterministic arm')
+    subrun=_attempt_source(root,attempt)
+    variant=attempt['plan']['variants'][0]
+    source=_bound_original_submission(subrun,attempt['parent_alpha_id'],attempt['parent_expression_hash'],completed=True)
+    events=[json.loads(line) for line in (subrun/'simulation_events.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
+    completion=[e for e in events if e.get('event')=='SIMULATION_COMPLETED']
+    if (not re.fullmatch(r'(?:https://api\.worldquantbrain\.com)?/simulations/[A-Za-z0-9_-]+',source['progress_url'])
+            or (subrun/UNKNOWN_FILE).exists() or (subrun/'all_alphas.jsonl').exists()
+            or [json.loads(line) for line in (subrun/'planned_candidates.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]!=[variant]
+            or [e['event'] for e in events if e['event']!='PROGRESS_WAIT']!=['SUBMIT_INTENT','SUBMITTED','SIMULATION_COMPLETED']
+            or any(e.get('expression_hash')!=source['expression_hash'] for e in events)
+            or any({k:e.get(k) for k in variant}!=variant for e in events if e['event']!='PROGRESS_WAIT')
+            or len(completion)!=1):
+        raise ValueError('window conflict original completed journal differs')
+    group=group_for_run(root)
+    if group is None:raise ValueError('window conflict needs verified group')
+    gid=group['group_id']
+    shared=_shared_directory(root.parent/'research_groups'/gid)
+    claim=json.loads((shared/'simulation_reservations.json').read_text(encoding='utf-8')).get(source['expression_hash'],{})
+    if any(claim.get(k)!=v for k,v in dict(group_id=gid,run_id=root.name,
+            submission_status='sent',status_code=201,progress_url=source['progress_url']).items()):
+        raise ValueError('window conflict accepted claim differs')
+    return subrun,source,completion[0]['alpha_id'],variant
+
+
+def _conflict_envelope(root,attempt,detail,pnl):
+    from wqb.measurement_window import make_window_conflict_evidence,_same_json
+    from wqb.simulation_settings_contract import reported_mode_conflicts
+    subrun,source,aid,variant=_completed_window_source(root,attempt)
+    proof=make_window_conflict_evidence(aid,detail,pnl)
+    settings=proof['reported_settings']
+    if (proof['reported_expression']!=variant['expression'] or reported_mode_conflicts(variant['settings'],settings)
+            or any(k not in settings or not _same_json(v,settings[k]) for k,v in variant['settings'].items())):
+        raise ValueError('window conflict detail is not the exact original arm')
+    from wqb.measurement_window import _hash
+    proof=dict(proof,original_submission=source)
+    proof['receipt_sha256']=_hash(proof)
+    return subrun,dict(alpha_detail=detail,pnl_recordset=pnl,proof=proof)
+
+
+def record_window_conflict(root,attempt,detail,pnl):
+    """Capture factual raw contradictory data for an exact accepted completed arm; no checked row."""
+    subrun,envelope=_conflict_envelope(root,attempt,detail,pnl)
+    path=subrun/WINDOW_CONFLICT_FILE
+    if path.exists():
+        if json.loads(path.read_text(encoding='utf-8'))!=envelope:
+            raise ValueError('window conflict receipt changed')
+    else:_write(path,envelope)
+    return envelope['proof']
+
+
+def window_conflict_source(root,attempt):
+    """Independently re-prove immutable incompatible observation; no simulation authority."""
+    if not (attempt.get('phase')=='unscorable' or
+            (attempt.get('phase')=='blocked' and attempt.get('blocker')==WINDOW_CONFLICT_BLOCKER)
+            or attempt.get('phase') in {'ready','waiting'}):
+        return None
+    try:
+        subrun=_attempt_source(root,attempt)
+        path=subrun/WINDOW_CONFLICT_FILE
+        if not path.is_file() or path.stat().st_size>4_016_384:return None
+        saved=json.loads(path.read_text(encoding='utf-8'))
+        bound,envelope=_conflict_envelope(root,attempt,saved['alpha_detail'],saved['pnl_recordset'])
+        if bound!=subrun or saved!=envelope:return None
+        if attempt.get('phase')=='unscorable' and attempt.get('window_conflict')!=envelope['proof']:
+            return None
+        return subrun,envelope['proof']
+    except (OSError,ValueError,KeyError,TypeError,OverflowError,RecursionError):return None
+
+
+def window_conflict_trace(parent,proof):
+    return dict(schema_version=1,baseline=parent,outcome='inconclusive',metric_changes={},
+                submission_qualified=False,reason='Server PNL and reported IS window conflict; not a comparable experiment',
+                window_conflict=proof)
+
+
 def quarantine_source(root: Path, attempt: dict) -> Path | None:
     """Input: run Path and attempt dict. Output: validated source or None. Read-only eligibility, never treats404 as failure."""
     if not (attempt.get('phase') == 'result_unknown' or

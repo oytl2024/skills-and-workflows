@@ -49,6 +49,12 @@ class RepairResultUnknown(RepairRecoveryPending):
         self.source_run_dir = source_run_dir
 
 
+class RepairWindowUnscorable(RepairRecoveryPending):
+    def __init__(self, source_run_dir: str) -> None:
+        super().__init__('Completed Alpha PNL window conflicts; no comparable result or resubmission')
+        self.source_run_dir=source_run_dir
+
+
 class RepairRateLimited(RepairRecoveryPending):
     def __init__(self, retry_at: str, source_run_dir: str) -> None:
         """Input: retry timestamp and source path. Output: exception. Carry bounded cooldown evidence."""
@@ -349,6 +355,16 @@ class RepairRuntimeExecutor:
                 saved['status'] = 'consumed'
                 _write(receipt_path, saved)
                 search_plan['status'] = 'consumed'
+        conflict_attempt=None
+        if search_plan is not None:
+            from wqb.repair_unknown import window_conflict_source,WINDOW_CONFLICT_FILE
+            conflict_attempt=dict(parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'],
+                phase='ready',legacy=False,plan=search_plan,actions=[{'repair_plan':search_plan}],
+                max_simulations=maximum,source_run_dir=str(subrun),children=[])
+            if (subrun/WINDOW_CONFLICT_FILE).exists():
+                if window_conflict_source(Path(root),conflict_attempt) is None:
+                    raise ValueError('persisted Repair window conflict evidence changed')
+                raise RepairWindowUnscorable(str(subrun))
         now = datetime.now(timezone.utc).isoformat()
         rate_state = read_rate_limit_state(subrun / "rate_limit_state.json")
         if cooldown_is_active(rate_state, now):
@@ -486,6 +502,14 @@ class RepairRuntimeExecutor:
             except RateLimitRecoveryRequired as exc:
                 raise RepairRateLimited(exc.retry_at, exc.source_run_dir) from exc
             except requests.exceptions.RequestException as exc:
+                if (phase=='check' and conflict_attempt is not None
+                        and getattr(exc,'alpha_id',None)==alpha_id
+                        and getattr(exc,'measurement_reason',None)=='verified PNL date conflict'
+                        and isinstance(getattr(exc,'window_conflict_payload',None),dict)):
+                    from wqb.repair_unknown import record_window_conflict
+                    payload=exc.window_conflict_payload
+                    record_window_conflict(Path(root),conflict_attempt,payload['alpha_detail'],payload['pnl_recordset'])
+                    raise RepairWindowUnscorable(str(subrun)) from exc
                 raise _classify_get_failure(subrun, variant, exc, phase, alpha_id=alpha_id if phase == 'check' else None) from exc
             reset_rate_limit(subrun, 'repair_checked', datetime.now(timezone.utc).isoformat())
             if wait_path.exists():
