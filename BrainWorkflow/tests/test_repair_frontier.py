@@ -36,6 +36,32 @@ class RepairFrontierTests(unittest.TestCase):
         self.assertEqual(choose_parent(archive,{root['expression_hash']:1},set())['alpha_id'],'child')
         self.assertEqual(choose_parent(archive,{root['expression_hash']:1},{child['expression_hash']})['alpha_id'],'root')
         self.assertFalse(child['hard_pass'])
+    def test_qualification_frontier_preserves_near_pass_below_relative_retention(self):
+        from wqb.repair_frontier import frontier,admit,choose_parent
+        root=row('root',4,2.10,3.8,.1542,sub=.60,ret=.3)
+        child=row('near',5,1.71,2.54,.1254,sub=.95,ret=.22)
+        for r in (root,child):
+            r['failed'].append('CONCENTRATED_WEIGHT')
+            r['metrics']['checks'].append(dict(name='CONCENTRATED_WEIGHT',result='FAIL'))
+        trace=comparison(root,child)
+        self.assertFalse(admit(root,root,child,trace))
+        self.assertTrue(admit(root,root,child,trace,qualification=True))
+        archive=frontier(root,[child],qualification=True)
+        self.assertEqual({r['alpha_id'] for r in archive},{'root','near'})
+        self.assertEqual(choose_parent(archive,{root['expression_hash']:1},set(),qualification=True)['alpha_id'],'near')
+        self.assertFalse(child['hard_pass'])
+
+    def test_qualification_never_guesses_core_pass_or_permits_new_failures(self):
+        from wqb.repair_frontier import admit
+        root=row('root',4,2.1,3.8,.1542,sub=.60,ret=.3)
+        weak=row('weak',5,1.4,2.54,.1254,sub=.95,ret=.22)
+        self.assertFalse(admit(root,root,weak,comparison(root,weak),qualification=True))
+        missing=row('missing',6,1.71,2.54,.1254,sub=.95,ret=.22)
+        missing['metrics']['checks']=[x for x in missing['metrics']['checks'] if x['name']!='LOW_FITNESS']
+        self.assertFalse(admit(root,root,missing,comparison(root,missing),qualification=True))
+        changed=row('scope',7,1.71,2.54,.1254,sub=.95,ret=.22);changed['lane_id']='other'
+        self.assertFalse(admit(root,root,changed,comparison(root,changed),qualification=True))
+
     def test_no_creeping_loss_unknown_or_new_failures(self):
         from wqb.repair_frontier import admit
         root=row('root',4,1.53,.98,.1413)

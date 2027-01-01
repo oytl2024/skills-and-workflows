@@ -39,8 +39,10 @@ def _finite(v):return type(v) in (int,float) and math.isfinite(v)
 
 def validate_diagnostic_catalog(value):
     from wqb.semantic_compilation import _check_schema
-    from wqb.repair_search import _metric_rule
-    _check_schema(SCHEMA,value)
+    from wqb.repair_search import _metric_rule,BASELINE_FAILURES
+    if not isinstance(value,dict):raise ValueError('diagnostic catalog must be an object')
+    if 'semantic_guard' in value and value['semantic_guard'] is not True:raise ValueError('invalid sealed semantic guard')
+    _check_schema(SCHEMA,{k:v for k,v in value.items() if k!='semantic_guard'})
     if not 1<=len(value['rules'])<=32 or len(json.dumps(value,allow_nan=False).encode())>64000:
         raise ValueError('invalid diagnostic catalog size')
     clean=deepcopy(value);seen=set()
@@ -54,7 +56,7 @@ def validate_diagnostic_catalog(value):
             raise ValueError('diagnostic metric direction invalid')
         selector=row['selector'];edit=row['edit'];evidence=row['evidence']
         _metric_rule(dict(trigger=row['trigger'],basis='project_hypothesis',rationale=row['rationale'],
-                          parameter_direction=edit['direction']))
+                          parameter_direction=edit['direction']),allowed_checks=BASELINE_FAILURES|{'SELF_CORRELATION','PROD_CORRELATION'} if clean.get('semantic_guard') is True else None)
         grid=edit['grid']
         if not 1<=len(grid)<=12 or any(not (_finite(v) or isinstance(v,str) and 0<len(v)<=128) for v in grid):
             raise ValueError('diagnostic grid must be finite and bounded')

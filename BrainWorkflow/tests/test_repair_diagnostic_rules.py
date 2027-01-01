@@ -48,6 +48,21 @@ class DiagnosticRepairTests(unittest.TestCase):
         broken=deepcopy(catalog);broken['rules'][0]['evidence']['status']='measured'
         with self.assertRaises(ValueError):validate_diagnostic_catalog(broken)
 
+    def test_semantic_guard_does_not_change_normalization_inside_decision_predicate(self):
+        res,parent=self.fixture(expression='if_else(rank(signal) > 0.75, rank(signal), 0)',fail='CONCENTRATED_WEIGHT')
+        for item in res['operator_rows']:
+            if item['operator']=='rank':item.update(raw_definition='rank(x)',operator_scope=['REGULAR'])
+        res['operator_rows'].append(dict(operator='zscore',raw_definition='zscore(x)',raw_description='Standard score',operator_scope=['REGULAR']))
+        parent['metrics']['turnover']=.14
+        legacy_catalog=load_diagnostic_catalog();legacy_catalog.pop('semantic_guard',None);legacy_catalog['rules']=[r for r in legacy_catalog['rules'] if not r['rule_id'].startswith('correlation-')]
+        legacy=compile_policy(res,[],dict(rules=[]),diagnostic_catalog=legacy_catalog)
+        old=prepare_search(parent,[],8,legacy)
+        self.assertTrue(any('zscore(signal) > 0.75' in v['expression'] for v in old['variants']))
+        guarded=compile_policy(res,[],dict(rules=[]),diagnostic_catalog=dict(load_diagnostic_catalog(),semantic_guard=True))
+        result=prepare_search(parent,[],8,guarded)
+        self.assertFalse(any('zscore(signal) > 0.75' in v['expression'] for v in result['variants']))
+        self.assertTrue(any('rank(signal) > 0.75' in v['expression'] and 'zscore(signal)' in v['expression'] for v in result['variants']))
+
     def test_independent_local_import(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -59,6 +74,18 @@ class DiagnosticRepairTests(unittest.TestCase):
             self.assertEqual(load_diagnostic_catalog(path),catalog)
             with self.assertRaises(ValueError):
                 import_diagnostic_catalog(path.with_name('repair_diagnostic_rules.json'),catalog)
+
+    def test_direct_correlation_diagnostic_and_root_shape_are_measured_hypotheses(self):
+        res,parent=self.fixture(expression='signal',fail='PROD_CORRELATION');parent['metrics']['turnover']=.15
+        res['neutralization_options']=['SUBINDUSTRY','INDUSTRY']
+        for item in res['operator_rows']:
+            if item['operator']=='rank':item.update(raw_definition='rank(x)',operator_scope=['REGULAR'])
+        policy=compile_policy(res,[],dict(rules=[]),diagnostic_catalog=load_diagnostic_catalog())
+        plan=prepare_search(parent,[],8,policy)
+        self.assertEqual(plan['status'],'validated',plan)
+        self.assertTrue(any(v['decision'].get('diagnostic_rule_id')=='correlation-neutralization' for v in plan['variants']))
+        self.assertTrue(any(v['decision'].get('diagnostic_rule_id')=='correlation-root-shape' and v['expression']=='rank(signal)' for v in plan['variants']))
+        self.assertTrue(any(v['decision'].get('diagnostic_rule_id')=='correlation-root-smoothing' for v in plan['variants']))
 
     def test_neutralization_is_derived_only_from_observed_options(self):
         res,parent=self.fixture(fail='LOW_SUB_UNIVERSE_SHARPE')

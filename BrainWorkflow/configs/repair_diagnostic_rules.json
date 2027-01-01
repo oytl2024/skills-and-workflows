@@ -482,6 +482,220 @@
         "scope": "global",
         "refs": []
       }
+    },
+    {
+      "rule_id": "concentration-root-rank",
+      "priority": 12,
+      "trigger": {
+        "checks": [
+          "CONCENTRATED_WEIGHT"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "root",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "wrap",
+        "operator": "rank",
+        "grid": [
+          1
+        ],
+        "direction": "any"
+      },
+      "target_metric": "fitness",
+      "target_direction": "increase",
+      "rationale": "Test a monotone cross-sectional ordering of the entire signal, rather than changing a decision threshold; actual weight concentration and qualification decide.",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "concentration-root-standardize",
+      "priority": 13,
+      "trigger": {
+        "checks": [
+          "CONCENTRATED_WEIGHT"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "root",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "wrap",
+        "operator": "zscore",
+        "grid": [
+          1
+        ],
+        "direction": "any"
+      },
+      "target_metric": "fitness",
+      "target_direction": "increase",
+      "rationale": "Test standardized whole-signal relative amplitudes while keeping source fields and original gating semantics.",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "correlation-neutralization",
+      "priority": 4,
+      "trigger": {
+        "checks": [
+          "SELF_CORRELATION",
+          "PROD_CORRELATION"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "setting",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "setting",
+        "operator": "neutralization",
+        "grid": [
+          "SUBINDUSTRY",
+          "INDUSTRY",
+          "SECTOR",
+          "MARKET"
+        ],
+        "direction": "any"
+      },
+      "target_metric": "sharpe",
+      "target_direction": "increase",
+      "rationale": "A verified correlation failure warrants testing observed platform risk groupings. Correlation itself must be rechecked; higher Sharpe is not proof of lower similarity.",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "correlation-root-shape",
+      "priority": 7,
+      "trigger": {
+        "checks": [
+          "SELF_CORRELATION",
+          "PROD_CORRELATION"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "root",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "wrap",
+        "operator": "rank",
+        "grid": [
+          1
+        ],
+        "direction": "any"
+      },
+      "target_metric": "fitness",
+      "target_direction": "increase",
+      "rationale": "Test a whole-signal relative weighting alternative without adding economic information or changing the gate. Recheck actual correlation.",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
+    },
+    {
+      "rule_id": "correlation-root-smoothing",
+      "priority": 10,
+      "trigger": {
+        "checks": [
+          "SELF_CORRELATION",
+          "PROD_CORRELATION"
+        ],
+        "metric": null,
+        "operator": null,
+        "threshold": null
+      },
+      "selector": {
+        "kind": "root",
+        "operators": [],
+        "arg_index": null
+      },
+      "edit": {
+        "kind": "wrap",
+        "operator": "ts_mean",
+        "grid": [
+          3,
+          5,
+          10
+        ],
+        "direction": "any"
+      },
+      "target_metric": "sharpe",
+      "target_direction": "increase",
+      "rationale": "Test temporal weighting of the same signal; actual measured correlation and quality determine whether the hypothesis is useful.",
+      "protect": [
+        "sharpe",
+        "fitness",
+        "no_new_baseline_failures",
+        "turnover_bounds"
+      ],
+      "evidence": {
+        "status": "hypothesis",
+        "attempts": 0,
+        "accepted": 0,
+        "scope": "global",
+        "refs": []
+      }
     }
-  ]
+  ],
+  "semantic_guard": true
 }

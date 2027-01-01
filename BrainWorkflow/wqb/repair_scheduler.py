@@ -78,7 +78,7 @@ def _compare_attempt(parent: dict, child: dict, plan: dict, root: Path | None = 
 
 
 def _frontier_state(root,initial,attempts):
-    from wqb.repair_frontier import replay
+    from wqb.repair_frontier import replay,qualification_enabled
     from wqb.repair_policy import verify_consumed_plan
     def verify(plan,parent,history):
         verify_consumed_plan(root,plan)
@@ -90,7 +90,7 @@ def _frontier_state(root,initial,attempts):
         return conflict is not None and attempt.get('experiment_trace')==window_conflict_trace(parent,conflict[1])
     from wqb.repair_unknown import deferred_progress_proof
     return replay(initial,attempts,verify,lambda parent,child,plan:_compare_attempt(parent,child,plan,root),
-                  verify_unscorable=verify_unscorable,
+                  verify_unscorable=verify_unscorable,qualification=qualification_enabled(root),
                   verify_deferred=lambda attempt,parent:deferred_progress_proof(root,attempt) is not None
                       and (attempt.get('phase')!='result_unknown' or quarantine_source(root,attempt) is not None))
 

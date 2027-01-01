@@ -643,7 +643,7 @@ def _bounded_text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= MAX_POLICY_TEXT
 
 
-def _metric_rule(rule: dict) -> None:
+def _metric_rule(rule: dict, *, allowed_checks=None) -> None:
     """Input: v2 rule dict. Output: None or ValueError; validate hypothesis and exact finite trigger."""
     trigger = rule['trigger']
     if (rule['basis'] != 'project_hypothesis' or not _bounded_text(rule['rationale'])
@@ -651,8 +651,9 @@ def _metric_rule(rule: dict) -> None:
             or not isinstance(trigger, dict) or set(trigger) != {'checks', 'metric', 'operator', 'threshold'}):
         raise ValueError('Invalid metric-directed hypothesis/trigger')
     checks = trigger['checks']
-    if (not isinstance(checks, list) or len(checks) > len(BASELINE_FAILURES)
-            or any(not isinstance(name, str) or name not in BASELINE_FAILURES for name in checks)
+    permitted=BASELINE_FAILURES if allowed_checks is None else allowed_checks
+    if (not isinstance(checks, list) or len(checks) > len(permitted)
+            or any(not isinstance(name, str) or name not in permitted for name in checks)
             or len(set(checks)) != len(checks)):
         raise ValueError('Trigger checks must be known distinct baseline failures')
     metric = trigger['metric']

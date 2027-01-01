@@ -48,7 +48,7 @@ def _safe_relative(root,row):
     return row['metrics']['turnover']>=0
 
 
-def admit(root,parent,child,comparison):
+def _quality_admit(root,parent,child,comparison):
     """Require a verified controlled comparison and bounded cumulative loss.
 
     A previously accepted child and a tradeoff child may both be eligible.
@@ -77,6 +77,79 @@ def admit(root,parent,child,comparison):
     return official_gain or improved
 
 
+def _official_core_pass(row):
+    """Absolute observed platform floors, not guessed local target values."""
+    for name,metric,lower in (('LOW_SHARPE','sharpe',True),('LOW_FITNESS','fitness',True),
+                              ('LOW_TURNOVER','turnover',True),('HIGH_TURNOVER','turnover',False)):
+        check=_numeric_check(row,name,{'PASS'},metric)
+        if check is None or (check['value']<check['limit'] if lower else check['value']>check['limit']):
+            return False
+    return row['metrics']['returns']>0
+
+
+def _passed_names(row):
+    from wqb.candidate_evidence import _checks
+    grouped={}
+    for item in _checks({'is':row.get('metrics',{})}) or []:
+        grouped.setdefault(item.get('name'),[]).append(item.get('result'))
+    return {name for name,statuses in grouped.items() if statuses==['PASS']}
+
+
+def _official_progress(before,after):
+    # Pending, missing, or WARNING is not a verified resolved failure.
+    before_corr=(_check_names(before.get('failed'),'FAIL') or set())&{'SELF_CORRELATION','PROD_CORRELATION'}
+    after_corr=(_check_names(after.get('failed'),'FAIL') or set())&{'SELF_CORRELATION','PROD_CORRELATION'}
+    if ((_fail(before)-_fail(after))|(before_corr-after_corr))&_passed_names(after):return True
+    a,b=_gaps(before),_gaps(after)
+    for name in ('SELF_CORRELATION','PROD_CORRELATION'):
+        for row,gaps in ((before,a),(after,b)):
+            item=_numeric_check(row,name,{'PASS','FAIL'})
+            if item is None:continue
+            gap=max(0.,(item['value']-item['limit'])/item['limit'])
+            if (gap>0)==(item['result']=='FAIL'):gaps[name]=gap
+    return any(a[k]>b[k] for k in a.keys()&b.keys())
+
+
+def _qualification_relative(root,row):
+    """A separate, lower-relative-performance route with real official PASS."""
+    if (_research_errors(root) or _research_errors(row) or _measurement_errors(root) or _measurement_errors(row)
+            or root['lane_id']!=row['lane_id'] or root['test_period']!=row['test_period']
+            or root['measurement_scope']!=row['measurement_scope'] or _fail(row)-_fail(root)
+            or not _official_core_pass(row) or not _official_progress(root,row)):
+        return False
+    baseline,current=_gaps(root),_gaps(row)
+    for name in ROBUSTNESS_CHECKS & baseline.keys():
+        if name not in current or current[name]-baseline[name]>MAX_ROBUSTNESS_DEFICIT_INCREASE:return False
+    return True
+
+
+def admit(root,parent,child,comparison,*,qualification=False):
+    """Keep quality admission and a distinct, measured qualification route."""
+    if _quality_admit(root,parent,child,comparison):return True
+    if not qualification:return False
+    if (comparison.get('outcome') not in ('accepted','rejected')
+            or comparison.get('baseline')!=parent or comparison.get('measured_child')!=child
+            or comparison.get('submission_qualified') is not False
+            or not (_safe_relative(root,parent) or _qualification_relative(root,parent))
+            or not _qualification_relative(root,child) or _fail(child)-_fail(parent)
+            or comparison.get('new_baseline_failures')
+            or 'turnover_out_of_declared_bounds' in comparison.get('reasons',[])):
+        return False
+    # The root is preserved. A distinct child moving the root's observed
+    # qualification deficit forward may be explored even when it sacrifices
+    # excess in-sample performance. Ranking still uses actual check evidence.
+    return True
+
+
+def _qualification_rank(row):
+    failed=_check_names(row.get('failed'),'FAIL') or set()
+    pending=_check_names(row.get('pending'),'PENDING') or set()
+    # Known correlation failures count, pending is not a pass, and the
+    # existing WQ qualification procedure decides any actual submission.
+    m=row['metrics'];gaps=_gaps(row)
+    return (len(failed),len(pending),sum(gaps.values()),-m['sharpe'],-m['fitness'],-m['returns'],row['expression_hash'])
+
+
 def _objectives(row,common):
     m=row['metrics'];gaps=_gaps(row)
     return (m['sharpe'],m['fitness'],m['returns'],-len(_fail(row)),
@@ -88,7 +161,7 @@ def _rank(row,common):
     return (-n,-sum(gaps),-s,-f,-r,row['expression_hash'])
 
 
-def frontier(root,rows,*,width=WIDTH,exhausted=()):
+def frontier(root,rows,*,width=WIDTH,exhausted=(),qualification=False):
     """Root plus up to width-1 non-dominated measured alternatives.
 
     All inputs must have previously passed admission; this recomputes the
@@ -96,6 +169,17 @@ def frontier(root,rows,*,width=WIDTH,exhausted=()):
     numeric check margins only are used for pairwise comparable ranking.
     """
     if type(width) is not int or not 2<=width<=WIDTH:raise ValueError('invalid frontier width')
+    if qualification:
+        if type(width) is not int or not 2<=width<=WIDTH:raise ValueError('invalid frontier width')
+        kept=frontier(root,rows,width=width,exhausted=exhausted)
+        candidates={r['expression_hash']:r for r in rows if r['expression_hash'] not in exhausted
+                    and r['expression_hash']!=root['expression_hash'] and _qualification_relative(root,r)}
+        if not candidates:return kept
+        best=min(candidates.values(),key=_qualification_rank)
+        # Reserve one slot specifically for official-check progress, even
+        # when a quality-only Pareto front would prune that candidate.
+        alternatives=[r for r in kept[1:] if r['expression_hash']!=best['expression_hash']]
+        return [root]+alternatives[:width-2]+[best]
     by_hash={root['expression_hash']:root}
     for row in rows:
         if not _safe_relative(root,row):continue
@@ -113,11 +197,12 @@ def frontier(root,rows,*,width=WIDTH,exhausted=()):
     return [root]+best
 
 
-def choose_parent(archive,attempt_counts,exhausted):
+def choose_parent(archive,attempt_counts,exhausted,*,qualification=False):
     """Least-tested eligible archive member first, then measured rank."""
     available=[r for r in archive if r['expression_hash'] not in exhausted]
     if not available:return None
     common=set.intersection(*[set(_gaps(row)) for row in archive])
+    if qualification:return min(available,key=lambda r:(attempt_counts.get(r['expression_hash'],0),_qualification_rank(r)))
     return min(available,key=lambda r:(attempt_counts.get(r['expression_hash'],0),_rank(r,common)))
 
 
@@ -132,6 +217,16 @@ def enabled(run):
     return True
 
 
+def qualification_enabled(run):
+    import json
+    path=run/'run_manifest.json'
+    if not path.is_file():return False
+    flag=json.loads(path.read_text(encoding='utf-8')).get('start_snapshot',{}).get('research_policy',{}).get('repair_qualification_frontier')
+    if flag is None:return False
+    if flag is not True:raise ValueError('invalid sealed Repair qualification frontier')
+    return enabled(run)
+
+
 def projection(state):
     return dict(archive=[row['expression_hash'] for row in state['archive']],
                 admitted=[row['expression_hash'] for row in state['admitted']],
@@ -140,7 +235,7 @@ def projection(state):
                 attempt_counts=dict(sorted(state['counts'].items())))
 
 
-def replay(initial,attempts,verify,compare,*,verify_unscorable=None,verify_deferred=None):
+def replay(initial,attempts,verify,compare,*,verify_unscorable=None,verify_deferred=None,qualification=False):
     """Replay dispatch from only previously available evidence; settle late arms in arrival order.
 
     Serial receipts retain the original order. A verified accepted deferred arm
@@ -166,8 +261,8 @@ def replay(initial,attempts,verify,compare,*,verify_unscorable=None,verify_defer
             any(a[1]>b[1] for a,b in zip(ordered,ordered[1:]))):
         raise ValueError('deferred Repair settlement order changed')
     def state():
-        archive=frontier(initial,admitted,exhausted=exhausted)
-        result=dict(parent=choose_parent(archive,counts,exhausted),archive=archive,
+        archive=frontier(initial,admitted,exhausted=exhausted,qualification=qualification)
+        result=dict(parent=choose_parent(archive,counts,exhausted,qualification=qualification),archive=archive,
                    history=history,counts=counts,exhausted=exhausted,admitted=admitted)
         if delayed:result['dispatch_inputs']=dispatch_inputs
         return result
@@ -188,7 +283,7 @@ def replay(initial,attempts,verify,compare,*,verify_unscorable=None,verify_defer
         if len(children)!=1:raise ValueError('incomplete measurement in frontier')
         child=children[0];trace=compare(parent,child,plan)
         if attempt.get('experiment_trace')!=trace:raise ValueError('Repair frontier comparison differs')
-        accepted=admit(initial,parent,child,trace)
+        accepted=admit(initial,parent,child,trace,qualification=qualification)
         measured=deepcopy(child);rule=plan.get('decision',{}).get('diagnostic_rule_id')
         if rule and trace['outcome'] in ('accepted','rejected'):
             measured['repair_feedback']=dict(diagnostic_rule_id=rule,accepted=accepted)

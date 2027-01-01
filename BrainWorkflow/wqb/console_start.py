@@ -57,10 +57,11 @@ def _configure_live_probe(clean,configuration,modern):
         from wqb.repair_diagnostic_rules import load_diagnostic_catalog
         from wqb.console_api import _safe
         local_rules=_safe(configuration,configuration/'configs/repair_diagnostic_local.json')
-        clean['repair_diagnostic_catalog']=load_diagnostic_catalog(local_rules if local_rules.is_file() else None)
+        clean['repair_diagnostic_catalog']=dict(load_diagnostic_catalog(local_rules if local_rules.is_file() else None),semantic_guard=True)
         clean['deterministic_probe']=True
         clean['scout_root_rotation']=True
         clean['research_policy']['repair_frontier_width']=4
+        clean['research_policy']['repair_qualification_frontier']=True
 
 
 def load_start_config(paths) -> dict:

@@ -184,6 +184,36 @@ def _operator(parent, path, value, operator_rows):
     return result
 
 
+def _inside_predicate(root,path):
+    """True when a subtree is part of an actual economic decision state.
+
+    Replacing rank by zscore inside a comparison changes a numerical
+    threshold's interpretation. The frozen original gate is not a free
+    normalization location. This walks the exact structural path, rather
+    than guessing from expression spelling.
+    """
+    from wqb.scout_hypothesis import DECISION_GATES,PREDICATE_CALLS
+    node=root;i=0
+    while i<len(path):
+        key=path[i]
+        kind=node.get('kind')
+        if kind=='binary' and node.get('operator') in ('<','<=','>','>=','==','!='):return True
+        if kind=='call':
+            name=node.get('operator')
+            if name in PREDICATE_CALLS or name in ('and','or','not'):return True
+            if key in ('args','kwargs') and i+1<len(path):
+                part=path[i+1]
+                if name in DECISION_GATES:
+                    # Only economic state/entry/exit paths are protected;
+                    # a signal arm can still be reweighted or normalized.
+                    positions=(0,2) if name=='trade_when' else (0,)
+                    names=('x','z') if name=='trade_when' else ('condition','input1')
+                    if (key=='args' and part in positions) or (key=='kwargs' and part in names):return True
+                node=node[key][part];i+=2;continue
+        node=node[key];i+=1
+    return False
+
+
 def prepare_search(parent: dict, history: list, allowance: int, policy: dict, *, excluded=()) -> dict:
     """Input: measured incumbent/history/allowance/frozen policy. Output: existing deterministic plan schema; no IO/model/API."""
     from wqb.cli import simulation_identity_hash
@@ -231,6 +261,8 @@ def prepare_search(parent: dict, history: list, allowance: int, policy: dict, *,
                         if direction!='any' and not (value>current if direction=='increase' else value<current): continue
                         node=_parameter(source,rule['path'],value)
                     elif rule['edit']=='operator':
+                        if frozen.get('diagnostic_catalog',{}).get('semantic_guard') is True and _inside_predicate(source,rule['path']):
+                            raise ValueError('economic predicate scale change belongs to Scout')
                         node=_operator(source,rule['path'],value,context['operator_rows'])
                     else:
                         node=source
