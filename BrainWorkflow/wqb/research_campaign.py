@@ -737,7 +737,23 @@ def _verify_original_source(root,reference):
     return verify_campaign_probe_source(root,reference,inputs['scope'],inputs['settings'],inputs['period'],inputs['resources'])
 
 
-def collect_campaign_source_preparation(root,reader,reference,scope,settings,period,*,settings_choices=False):
+def validated_source_decorrelation_review(root,reference,expected_row):
+    """Re-derive bounded theory handoff only from the original verified family."""
+    from wqb.correlation_research import observed_correlation,verified_family_decorrelation
+    from wqb.research_tasks import read_task
+    if reference.get('source_kind')!='repair':return None
+    if not any(f['source']=='full_check' and f['status']=='FAIL'
+               for f in observed_correlation(expected_row).values()):return None
+    task=read_task(root,reference['task_id'])
+    run=_safe(Path(task['runs_root'])/reference['run_id'])
+    family=read_campaign_stage_measurements(run)
+    selected=[item for item in family if item['source_reference']==reference]
+    if len(selected)!=1 or selected[0]['row']!=expected_row:
+        raise ValueError('correlation handoff source differs from verified original family')
+    return verified_family_decorrelation(selected[0],family)
+
+
+def collect_campaign_source_preparation(root,reader,reference,scope,settings,period,*,settings_choices=False,correlation_review_enabled=False):
     """Refresh exact source fields through an owned, bounded scoped catalog reader.
 
     General exploration does not scan hundreds of unrelated fields just to
@@ -771,6 +787,9 @@ def collect_campaign_source_preparation(root,reader,reference,scope,settings,per
               resources=resources,responses=list(reader.cache.values()),current_compiler_receipt=current['current_compiler_receipt'],
               dispatch_authority=False,submission_qualified=False,
               **({'stage_seal':current['stage_seal']} if 'source_kind' in reference else {}))
+    if correlation_review_enabled:
+        review=validated_source_decorrelation_review(root,reference,current['row'])
+        if review is not None:body['correlation_review']=review
     return dict(body,receipt_sha256=_digest(body))
 
 
@@ -865,6 +884,10 @@ def _verified_campaign_preparation(root,prepared,*,narrow=False):
     if (prepared['current_compiler_receipt']!=verified['current_compiler_receipt']
             or prepared.get('dispatch_authority') is not False or prepared.get('submission_qualified') is not False):
         raise ValueError('campaign source authority or compiler evidence changed')
+    if 'correlation_review' in prepared:
+        actual=validated_source_decorrelation_review(root,prepared['source_reference'],verified['row'])
+        if actual is None or actual!=prepared['correlation_review']:
+            raise ValueError('campaign correlation review is not authentic')
     return verified
 
 
@@ -961,6 +984,8 @@ def campaign_parent_proof(run,bundle,*,allow_partial=False):
                      campaign_stage_seal_sha256=_digest(source['stage_seal'])) if stage else {}),
              **(dict(campaign_resume_stage='repair',campaign_prior_seed_sha256=bundle['prior_seed_sha256']) if bundle.get('prior_seed_sha256') else
                 dict(campaign_resume_stage='repair') if stage and ref['source_kind'] in ('repair','reconciled_repair') else {}))
+    if source.get('correlation_review'):
+        row.update(campaign_resume_stage='scout',campaign_correlation_review=deepcopy(source['correlation_review']))
     result=select_probe_anchor(plan,[row],source['period'],run_dir=run)
     if result['status']!='anchor_selected':raise ValueError('campaign measured parent no longer eligible')
     return dict(preparation_sha256=bundle['receipt_sha256'],rows=[row],result=result,

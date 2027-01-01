@@ -84,3 +84,13 @@ def verified_family_decorrelation(selected,entries):
         return None
     except (KeyError,TypeError,ValueError,ZeroDivisionError):
         return None
+
+def is_decorrelation_handoff(row):
+    """An unchanged parent admitted by verified historical campaign evidence."""
+    review=row.get('campaign_correlation_review') or {}
+    if (row.get('campaign_resume_stage')!='scout' or row.get('hard_pass') is True
+            or review.get('intent')!='decorrelation' or review.get('selected_identity')!=row.get('expression_hash')
+            or review.get('dispatch_authority') is not False or review.get('submission_qualified') is not False):
+        return False
+    fact=observed_correlation(row).get(review.get('check'),{})
+    return fact.get('source')=='full_check' and fact.get('status')=='FAIL'

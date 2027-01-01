@@ -298,6 +298,10 @@ def select_seeds(rows: list[dict], policy: dict, *, benchmark_rules: list[Benchm
         if errors:
             rejected.append({'identity': identity, 'reasons': errors})
             continue
+        from wqb.correlation_research import is_decorrelation_handoff
+        if is_decorrelation_handoff(row):
+            rejected.append({'identity':identity,'reasons':['decorrelation_parent_requires_new_economic_evidence']})
+            continue
         metrics = row['metrics']
         reasons = []
         if metrics['sharpe'] <= resolved['sharpe_floor']:

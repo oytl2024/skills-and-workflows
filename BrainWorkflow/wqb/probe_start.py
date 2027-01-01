@@ -245,7 +245,8 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                     reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=min(12,16-spent_requests))
                     try:
                         prepared=collect_campaign_source_preparation(canonical,reader,ref,scope,source['source_settings'],period,
-                            settings_choices='repair_diagnostic_catalog' in config)
+                            settings_choices='repair_diagnostic_catalog' in config,
+                            correlation_review_enabled=config.get('research_policy',{}).get('scout_correlation_feedback') is True)
                         if source['next_stage']=='reverse_confirmation':
                             proposed=campaign_reverse_bundle(canonical,prepared)
                             if proposed['plan']['candidates'][0]['simulation_identity'] in exclusions:

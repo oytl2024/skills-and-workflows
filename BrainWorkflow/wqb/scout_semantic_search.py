@@ -412,6 +412,14 @@ def typed_template_instructions(*,semantic_cards=False,research_intent=None):
         prefix+=('Research intent: construct incremental predictive signal. Correlation context is actual platform evidence: '
                  'Do not infer a missing correlation coefficient or limit. Full check and summary-only provenance differ; '
                  'pending and unknown are not evidence of independence. Use known checks to inform the hypothesis; not to mechanically tune for a check. ')
+    elif research_intent=='decorrelation':
+        prefix+=('Research intent: propose an independently predictive economic extension after measured high actual correlation persisted under bounded Repair. '
+                 'Do not infer a missing correlation coefficient or limit. Distinguish actual PROD and SELF; pending and unknown are not evidence of independence. '
+                 'Use the supplied Repair evidence to reason about plausible common exposure, information measurement, trading time or holdings overlap; do not invent the cause. '
+                 'Do not repeat measured unsuccessful Repair variants or mechanically add ranks, smoothing, multipliers or gates. '
+                 'Specify the economically justified new measurement, source, conditional state or effective holding subset, holding original predictors fixed where applicable. '
+                 'Explain why both incremental prediction and less common PnL are plausible, with a falsifiable control or ablation. '
+                 'Preserve coverage, investment viability, concentration and robustness; an arbitrary decorrelation artifact is not an economic extension. ')
     elif research_intent is not None:
         raise ValueError('unrecognized verified Scout research intent')
     return (prefix+'Propose only one economic extension in the current measured scope. Output strict JSON with action, hypothesis, variables, template. '

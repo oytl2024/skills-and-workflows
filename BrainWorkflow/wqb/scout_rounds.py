@@ -398,7 +398,7 @@ def _base_feedback(history, index, limit, forks, *, include_attempt_checks=True)
 def _current_feedback(history,index,limit,forks,*,include_attempt_checks=True,include_correlation_context=False):
     view=_base_feedback(history,index,limit,forks,include_attempt_checks=include_attempt_checks)
     if not include_correlation_context:return view
-    from wqb.correlation_research import observed_correlation
+    from wqb.correlation_research import observed_correlation,is_decorrelation_handoff
     parent=history['parent']['row']
     lookup={row['expression_hash']:row for row in history['rows']}
     attempts=[]
@@ -408,11 +408,35 @@ def _current_feedback(history,index,limit,forks,*,include_attempt_checks=True,in
         if any(x['status']!='UNKNOWN' for x in facts.values()):
             attempts.append(dict(attempt_index_0based=i,checks=facts))
     context=dict(intent='signal_construction',parent=observed_correlation(parent),attempts=[],omitted_attempt_count=len(attempts))
+    # The original carried row remains in verified history even after a
+    # treatment becomes the incumbent. Keep the intent only while the measured
+    # incumbent still fails that same check; a pass is not a correlation problem.
+    for origin in history['rows']:
+        if not is_decorrelation_handoff(origin):continue
+        review=origin['campaign_correlation_review']
+        if context['parent'][review['check']]['status']!='FAIL':continue
+        measured=review['measured_attempts']
+        evidence=dict(check=review['check'],reason=review['reason'],
+            measurements=len(measured),minimum=min(item['value'] for item in measured),
+            maximum=max(item['value'] for item in measured),limit=measured[0]['limit'],
+            action_families=sorted({item['repair_action'] for item in measured
+                                    if isinstance(item.get('repair_action'),str)}),
+            measured_attempts=[],omitted_attempt_count=len(measured))
+        context.update(intent='decorrelation',repair_evidence=evidence)
+        break
     result=dict(view,correlation_context=context)
     if _feedback_bytes(result)>FEEDBACK_MAX_BYTES:
         result['attempts']=[{k:v for k,v in item.items() if k not in ('expression','expression_prefix')}
                             for item in result['attempts']]
         result['history_expression_text_omitted']=True
+    if 'repair_evidence' in context:
+        for item in reversed(measured[-8:]):
+            projected={k:v for k,v in item.items() if k not in ('alpha_id','identity')}
+            evidence['measured_attempts'].insert(0,projected)
+            evidence['omitted_attempt_count']-=1
+            if _feedback_bytes(result)>FEEDBACK_MAX_BYTES:
+                evidence['measured_attempts'].pop(0)
+                evidence['omitted_attempt_count']+=1
     # Keep the parent facts and the latest relevant attempts. Never silently
     # remove essential measured data to squeeze in optional diagnostics.
     for item in reversed(attempts):
@@ -967,6 +991,8 @@ def _repair_ready(run,row):
     """Pure early handoff to frozen, measured Seed eligibility."""
     from wqb.benchmark_rules import load_run_benchmark_rules
     from wqb.research_diagnostics import repair_ready_for_seed
+    from wqb.correlation_research import is_decorrelation_handoff
+    if is_decorrelation_handoff(row):return False
     try:
         rules=load_run_benchmark_rules(run)
         if row.get('campaign_resume_stage')=='repair':

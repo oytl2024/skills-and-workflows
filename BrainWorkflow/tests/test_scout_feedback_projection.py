@@ -58,6 +58,39 @@ class ScoutFeedbackProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'differs from verified history'):
             _verify_feedback(dict(feedback=tampered,feedback_sha256=_digest(tampered)),source,2,5,forks)
 
+    def test_decorrelation_intent_is_carried_by_verified_parent_review(self):
+        source=history(count=2)
+        parent=source['rows'][0];parent['campaign_resume_stage']='scout'
+        parent['pending']=[];parent['failed'].append(dict(name='PROD_CORRELATION',result='FAIL'))
+        parent['metrics']['platform_full_checks']=[dict(name='PROD_CORRELATION',result='FAIL',value=.98,limit=.7)]
+        parent['campaign_correlation_review']={
+            'intent':'decorrelation','selected_identity':parent['expression_hash'],
+            'parent_identity':'old-root','check':'PROD_CORRELATION',
+            'reason':'verified_repeated_high_correlation_without_material_gap_improvement',
+            'measured_attempts':[dict(identity='prior',alpha_id='FICT',repair_action='decay',
+                 value=.98,limit=.7,status='FAIL',sharpe=2.,fitness=3.,turnover=.15)],
+            'dispatch_authority':False,'submission_qualified':False}
+        forks=[dict(round=1,baseline_identity=parent['expression_hash'],
+            treatment_identity=source['rows'][1]['expression_hash'],outcome='rejected',
+            hypothesis_status='proposed_unverified',hypothesis='Contrast.')]
+        new=_current_feedback(source,2,5,forks,include_correlation_context=True)
+        context=new['correlation_context']
+        self.assertEqual(context['intent'],'decorrelation')
+        self.assertEqual(context['repair_evidence']['measured_attempts'][0]['value'],.98)
+        self.assertNotIn('alpha_id',context['repair_evidence']['measured_attempts'][0])
+        _verify_feedback(dict(feedback=new,feedback_sha256=_digest(new)),source,2,5,forks)
+        child=source['rows'][1]
+        child['pending']=[];child['failed'].append(dict(name='PROD_CORRELATION',result='FAIL'))
+        child['metrics']['platform_full_checks']=[dict(name='PROD_CORRELATION',result='FAIL',value=.95,limit=.7)]
+        source['parent']['row']=child
+        forks[0]['outcome']='accepted'
+        follow=_current_feedback(source,2,5,forks,include_correlation_context=True)
+        self.assertEqual(follow['correlation_context']['intent'],'decorrelation')
+        self.assertEqual(follow['correlation_context']['parent']['PROD_CORRELATION']['value'],.95)
+        child['failed'].pop()
+        child['metrics']['platform_full_checks']=[dict(name='PROD_CORRELATION',result='PASS',value=.6,limit=.7)]
+        self.assertEqual(_current_feedback(source,2,5,forks,include_correlation_context=True)['correlation_context']['intent'],'signal_construction')
+
     def test_full_evidence_remains_intact_and_unknown_optional_metrics_are_not_filled(self):
         source=history()
         original=deepcopy(source)

@@ -20,7 +20,7 @@ PLANNING_USAGE_MAX_BYTES = 64_000
 POINT_KEYS = frozenset({'expression', 'regular', 'settings', 'alpha_id', 'expression_hash', 'parent_alpha_id',
     'parent_expression_hash', 'metrics', 'is', 'checks', 'failed', 'pending', 'hard_pass', 'score', 'signal',
     'status', 'outcome', 'decision', 'comparison', 'reason', 'node_id', 'arm_id', 'timestamp', 'created_at',
-    'error', 'errors', 'benchmark_label', 'classification', 'check_summary','campaign_source_reference','campaign_original_scope','campaign_resume_stage','campaign_prior_seed_sha256','campaign_stage_lineage','campaign_stage_seal_sha256'})
+    'error', 'errors', 'benchmark_label', 'classification', 'check_summary','campaign_source_reference','campaign_original_scope','campaign_resume_stage','campaign_prior_seed_sha256','campaign_stage_lineage','campaign_stage_seal_sha256','campaign_correlation_review'})
 SECRET_KEYS = re.compile(r'password|credential|cookie|authorization|api_key|access_token|secret', re.I)
 
 

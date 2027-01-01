@@ -41,3 +41,41 @@ class CorrelationResearchTests(unittest.TestCase):
                 elif alteration=='identity_duplicate':rows[1]=deepcopy(rows[0])
                 self.assertIsNone(verified_family_decorrelation(rows[2],rows))
 
+
+    def test_campaign_source_decorrelation_reauthenticates_the_original_family(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        from wqb.research_campaign import validated_source_decorrelation_review
+        with TemporaryDirectory() as td:
+            root=Path(td);lane=root/'lane-a';lane.mkdir()
+            family=[entry('one',2,.982),entry('two',4,.987),entry('three',8,.975)]
+            for item in family:
+                item['source_reference'].update(task_id='task',run_id=lane.name,source_kind='repair')
+            selected=family[2];ref=selected['source_reference']
+            with patch('wqb.research_tasks.read_task',return_value={'runs_root':str(root)}), \
+                 patch('wqb.research_campaign.read_campaign_stage_measurements',return_value=family):
+                result=validated_source_decorrelation_review(root,ref,selected['row'])
+                self.assertEqual(result['intent'],'decorrelation')
+                self.assertEqual(len(result['measured_attempts']),3)
+                tampered=deepcopy(selected['row']);tampered['metrics']['sharpe']=100
+                with self.assertRaises(ValueError):
+                    validated_source_decorrelation_review(root,ref,tampered)
+
+    def test_verified_decorrelation_mode_keeps_new_economic_mechanism_distinct(self):
+        from wqb.scout_semantic_search import typed_template_instructions
+        prompt=typed_template_instructions(semantic_cards=True,research_intent='decorrelation')
+        self.assertIn('actual correlation',prompt)
+        self.assertIn('Do not repeat measured unsuccessful Repair variants',prompt)
+        self.assertIn('one economic extension',prompt)
+        self.assertIn('action, hypothesis, variables, template',prompt)
+
+    def test_seed_does_not_repeat_exhausted_unchanged_parent(self):
+        from wqb.seed_policy import select_seeds
+        family=[entry('one',2,.982),entry('two',4,.987),entry('three',8,.975)]
+        selected=family[2]['row']
+        review=verified_family_decorrelation(family[2],family)
+        selected.update(campaign_resume_stage='scout',campaign_correlation_review=review)
+        rejected=select_seeds([selected],{})
+        self.assertEqual(rejected['status'],'no_seed')
+        self.assertIn('decorrelation_parent_requires_new_economic_evidence',rejected['rejected'][0]['reasons'])
