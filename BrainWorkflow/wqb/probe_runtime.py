@@ -131,6 +131,8 @@ def _poll_batch(client, run, candidates, location, period, *, workdir, claim, pl
             continue
         try:
             summary = checker.fetch_check_summary(client, alpha_id, alpha_detail=detail)
+            from wqb.submission_routes import bind_route_fields
+            summary=bind_route_fields(summary,candidate)
         except RequestException as error:
             # Only the shared measurement-window pending contract permits
             # another independently matched child to be measured. Global

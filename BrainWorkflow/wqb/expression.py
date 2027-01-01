@@ -57,12 +57,45 @@ def is_power_pool_complexity_ok(
     field_limit: int,
 ) -> ComplexityResult:
     """Input: expression, known fields, limits. Output: complexity result for Power Pool eligibility."""
-    operators = count_operators(expression)
-    operator_count = len(
-        {name for name in operators if name not in BACKFILL_OPERATORS_EXCLUDED_FROM_POWER_POOL}
-    )
-    fields = count_data_fields(expression, known_fields)
+    # Official Power Pool limits count *occurrences*, not unique names.
+    # Parse the locally supported FASTEXPR subset so infix arithmetic and
+    # repeated calls are counted too; negative numeric literals are not calls.
+    import ast
+    from wqb.brain_expression_syntax import parse_expression
+    operators={}
     reasons: list[str] = []
+    fields=set()
+    def add(name,count=1):
+        operators[name]=operators.get(name,0)+count
+    try:
+        node=parse_expression(expression)
+        calls={id(x.func) for x in ast.walk(node) if isinstance(x,ast.Call)}
+        grouping=GROUPING_FIELDS|{'split','adjfactor'}
+        symbols={ast.Add:'add',ast.Sub:'subtract',ast.Mult:'multiply',ast.Div:'divide',
+                 ast.FloorDiv:'floor_divide',ast.Mod:'mod',ast.Pow:'power',ast.USub:'negate',ast.UAdd:'positive',
+                 ast.Not:'not',ast.And:'and',ast.Or:'or',ast.Eq:'equal',ast.NotEq:'not_equal',
+                 ast.Lt:'less',ast.LtE:'less_equal',ast.Gt:'greater',ast.GtE:'greater_equal',
+                 ast.BitAnd:'bit_and',ast.BitOr:'bit_or',ast.BitXor:'bit_xor',ast.Invert:'invert'}
+        for item in ast.walk(node):
+            if isinstance(item,ast.Call):
+                if not isinstance(item.func,ast.Name):raise ValueError('unverified operator call')
+                add(item.func.id)
+            elif isinstance(item,(ast.BinOp,ast.UnaryOp)):
+                if isinstance(item,ast.UnaryOp) and isinstance(item.op,(ast.USub,ast.UAdd)) and isinstance(item.operand,ast.Constant) and type(item.operand.value) in (int,float):
+                    continue
+                add(symbols[type(item.op)])
+            elif isinstance(item,ast.Compare):
+                for op in item.ops:add(symbols[type(op)])
+            elif isinstance(item,ast.BoolOp):add(symbols[type(item.op)],len(item.values)-1)
+            elif isinstance(item,ast.Name) and id(item) not in calls and item.id not in grouping:
+                fields.add(item.id)
+        unknown=fields-set(known_fields)
+        if unknown:reasons.append('unverified_data_fields')
+    except (ValueError,SyntaxError,KeyError,TypeError,RecursionError):
+        operators=count_operators(expression)
+        fields=count_data_fields(expression,known_fields)
+        reasons.append('expression_complexity_unverified')
+    operator_count=sum(count for name,count in operators.items() if name not in BACKFILL_OPERATORS_EXCLUDED_FROM_POWER_POOL)
     if operator_count > operator_limit:
         reasons.append(f"operator_count {operator_count} exceeds {operator_limit}")
     if len(fields) > field_limit:

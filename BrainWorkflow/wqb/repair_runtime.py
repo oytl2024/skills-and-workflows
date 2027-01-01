@@ -499,6 +499,8 @@ class RepairRuntimeExecutor:
                     summary = cli.fetch_check_summary(client, alpha_id)
                 if summary.alpha_id != alpha_id:
                     raise RepairRecoveryPending('Repair check returned a different Alpha identity')
+                from wqb.submission_routes import bind_route_fields
+                summary=bind_route_fields(summary,variant)
             except RateLimitRecoveryRequired as exc:
                 raise RepairRateLimited(exc.retry_at, exc.source_run_dir) from exc
             except requests.exceptions.RequestException as exc:

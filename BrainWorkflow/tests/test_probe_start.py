@@ -347,7 +347,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -532,6 +532,13 @@ class ProbeStartTests(unittest.TestCase):
                     m.pop('endDate',None)
                 m['checks']=[dict(name=name,result='FAIL' if (name=='LOW_SHARPE' and m['sharpe']<1.25)
                     or (name=='LOW_FITNESS' and m['fitness']<1.) else 'PASS') for name in sorted(BASELINE_REQUIRED_CHECKS)]
+                if power_pool_case and path.split('/')[2]=='a'+anchor['simulation_identity'][:20]:
+                    d=transport.details[path.split('/')[2]]
+                    from wqb.expression import count_operators
+                    d['regular']['operatorCount']=sum(count_operators(anchor['expression']).values())
+                    m['checks'].extend(dict(name=n,result='PASS') for n in
+                        ('LOW_TURNOVER','HIGH_TURNOVER','LOW_SUB_UNIVERSE_SHARPE'))
+                    m['checks'].append(dict(name='POWER_POOL_CORRELATION',result='PENDING'))
                 if repair_case and path.split('/')[2] in ('a'+anchor['simulation_identity'][:20],'a'+repair_id[:20]):
                     checks={c['name']:c for c in m['checks']}
                     for name,metric,limit in (('LOW_SHARPE','sharpe',1.58),('LOW_FITNESS','fitness',1.),('HIGH_TURNOVER','turnover',.7)):
@@ -541,8 +548,13 @@ class ProbeStartTests(unittest.TestCase):
                     m['checks']=list(checks.values())
             response=original(method,url,**kw)
             if (anchor_case or repair_case) and method=='GET' and path.endswith('/check'):
-                response._content=json.dumps({'is':{'checks':[dict(name=name,result='PASS')
-                       for name in ('SELF_CORRELATION','PROD_CORRELATION')]}}).encode()
+                full=[dict(name=name,result='PASS') for name in ('SELF_CORRELATION','PROD_CORRELATION')]
+                if power_pool_case and path.split('/')[2]=='a'+anchor['simulation_identity'][:20]:
+                    full.extend([dict(name='POWER_POOL_CORRELATION',result='PASS'),
+                        dict(name='REGULAR_SUBMISSION',result='PASS',limit=4,value=0),
+                        dict(name='POWER_POOL_DESCRIPTION_LENGTH',result='WARNING',limit=100,value=0),
+                        dict(name='MATCHES_THEMES',result='WARNING')])
+                response._content=json.dumps({'is':{'checks':full}}).encode()
             return response
         transport.session.request.side_effect=request
         transport.session.post.side_effect=lambda url,**kw:request('POST',url,**kw)
@@ -962,6 +974,20 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(view['origin'],'deterministic_probe')
             self.assertEqual(view['forks_completed'],0)
             self.assertEqual(tree['origin'],'deterministic_probe')
+            if power_pool_case:
+                row=next(r for r in view['rows'] if r['expression_hash']==anchor['simulation_identity'])
+                pp=row['metrics']['submission_routes']['power_pool']
+                self.assertEqual(pp['status'],'basic_checks_pass')
+                self.assertEqual(pp['field_count_verified'],1)
+                self.assertFalse(pp['submission_qualified'])
+                self.assertFalse(row['hard_pass'])
+                self.assertIn(('GET','/alphas/a'+anchor['simulation_identity'][:20]+'/check'),transport.calls)
+                (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
+                ended=refresh_task(host.paths,task['task_id'])
+                self.assertEqual(ended['status'],'completed_no_candidate')
+                report=Path(ended['report_path']).read_text(encoding='utf-8')
+                self.assertIn('"submission_routes"',report)
+                self.assertIn('"basic_checks_pass"',report)
             return
         if audit_reject:
             self.assertEqual(result['runtime_status'],'completed',result)
@@ -1169,6 +1195,9 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_application_first_start_uses_model_free_probe_preparation(self):
         self._application_probe_driver()
+
+    def test_normal_start_reports_power_pool_without_qualifying_regular(self):
+        self._application_probe_driver(anchor_case=True,model_stop=True,power_pool_case=True)
 
     def test_application_probe_model_stop_preserves_evidence_and_completes(self):
         self._application_probe_driver(anchor_case=True,model_stop=True)

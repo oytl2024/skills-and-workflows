@@ -40,6 +40,72 @@ class CheckerTests(unittest.TestCase):
         self.assertFalse(summary.hard_pass)
         self.assertEqual(summary.failed[0].name, "LOW_SHARPE")
 
+    def test_power_pool_screen_reads_correlations_even_if_regular_baseline_fails(self):
+        detail={'id':'alpha1','status':'UNSUBMITTED','regular':{'code':'rank(cash)','operatorCount':1},
+                'settings':{'region':'USA','delay':1,'universe':'TOP3000'},
+                'is':{'sharpe':1.12,'fitness':.4,'checks':[
+                    {'name':'LOW_SHARPE','result':'FAIL'},{'name':'LOW_FITNESS','result':'FAIL'},
+                    {'name':'LOW_TURNOVER','result':'PASS'},{'name':'HIGH_TURNOVER','result':'PASS'},
+                    {'name':'LOW_SUB_UNIVERSE_SHARPE','result':'PASS'},
+                    {'name':'POWER_POOL_CORRELATION','result':'PENDING'}]}}
+        response={'is':{'checks':[{'name':'POWER_POOL_CORRELATION','result':'PASS'},
+                  {'name':'POWER_POOL_DESCRIPTION_LENGTH','result':'WARNING'},
+                  {'name':'POWER_POOL_DESCRIPTION_FORMAT','result':'WARNING'},
+                  {'name':'MATCHES_THEMES','result':'WARNING'},
+                  {'name':'REGULAR_SUBMISSION','result':'PASS','limit':4,'value':0}]}}
+        client=Mock();client.get_json.side_effect=[detail,response]
+        summary=fetch_check_summary(client,'alpha1')
+        self.assertEqual(client.get_json.call_count,2)
+        self.assertFalse(summary.hard_pass)
+        route=summary.metrics['submission_routes']['power_pool']
+        self.assertEqual(route['status'],'basic_checks_pass')
+        self.assertFalse(route['submission_qualified'])
+        self.assertIn('description_requirement_unresolved',route['unresolved'])
+        self.assertIn('account_theme_and_quota_unverified',route['unresolved'])
+        self.assertEqual(summary.metrics['submission_routes']['regular']['quota_check'],'PASS')
+        self.assertFalse(summary.metrics['submission_routes']['regular']['submission_qualified'])
+        from wqb.submission_routes import bind_route_fields
+        candidate={'expression':'rank(cash)','binding':{'bound_expression':'rank(cash)','bindings':{
+                'f0':{'field_id':'cash','dataset_id':'fund','field_type':'MATRIX'}}}}
+        bound=bind_route_fields(summary,candidate)
+        self.assertEqual(bound.metrics['submission_routes']['power_pool']['field_count_verified'],1)
+        self.assertNotIn('catalog_field_binding_unverified',bound.metrics['submission_routes']['power_pool']['unresolved'])
+        self.assertEqual(bound.metrics['submission_routes']['atom']['dataset_count_verified'],1)
+        self.assertFalse(bound.metrics['submission_routes']['power_pool']['submission_qualified'])
+        candidate['binding']['bindings']['f0']['field_id']='foreign'
+        self.assertIn('catalog_field_binding_unverified',bind_route_fields(summary,candidate).metrics['submission_routes']['power_pool']['unresolved'])
+        # A detail PP PASS is not renewed by a full response omitting the PP check.
+        from copy import deepcopy
+        stale=deepcopy(detail)
+        next(x for x in stale['is']['checks'] if x['name']=='POWER_POOL_CORRELATION')['result']='PASS'
+        client=Mock();client.get_json.side_effect=[stale,{'is':{'checks':[{'name':'REGULAR_SUBMISSION','result':'PASS'}]}}]
+        result=fetch_check_summary(client,'alpha1')
+        self.assertEqual(result.metrics['submission_routes']['power_pool']['status'],'potential')
+        self.assertIn('power_pool_correlation_unverified',result.metrics['submission_routes']['power_pool']['unresolved'])
+        import requests
+        client=Mock();client.get_json.side_effect=[detail,requests.Timeout('optional PP read failed')]
+        result=fetch_check_summary(client,'alpha1',max_check_retries=0)
+        self.assertFalse(result.hard_pass)
+        self.assertEqual(result.metrics['submission_routes']['power_pool']['status'],'potential')
+        self.assertIn('power_pool_full_check_unavailable',result.metrics['submission_routes']['power_pool']['unresolved'])
+        client=Mock();client.get_json.return_value=detail
+        result=fetch_check_summary(client,'alpha1',submission_route_screen=False)
+        self.assertEqual(client.get_json.call_count,1)
+        self.assertNotIn('submission_routes',result.metrics)
+        for kind in ('subpool','complexity','foreign_id'):
+            from copy import deepcopy
+            bad=deepcopy(detail)
+            if kind=='subpool':
+                next(x for x in bad['is']['checks'] if x['name']=='LOW_SUB_UNIVERSE_SHARPE')['result']='FAIL'
+            elif kind=='complexity':
+                bad['regular']['code']='rank('*9+'cash'+')'*9
+                bad['regular']['operatorCount']=9
+            else:bad['id']='other'
+            client=Mock();client.get_json.return_value=bad
+            result=fetch_check_summary(client,'alpha1')
+            self.assertEqual(client.get_json.call_count,1,kind)
+            self.assertFalse(result.hard_pass)
+
     def test_missing_baseline_evidence_does_not_trigger_correlation(self):
         client = Mock()
         client.get_json.return_value = {"is": {"sharpe": 1.7}}

@@ -36,15 +36,21 @@ class ExpressionTests(unittest.TestCase):
         self.assertEqual(result.operator_count, 2)
         self.assertEqual(result.field_count, 1)
 
-    def test_power_pool_complexity_counts_repeated_operator_once(self):
+    def test_power_pool_complexity_counts_every_repeated_operator(self):
         result = is_power_pool_complexity_ok(
             "rank(rank(rank(news_score)))",
             known_fields={"news_score"},
             operator_limit=1,
             field_limit=3,
         )
-        self.assertTrue(result.ok)
-        self.assertEqual(result.operator_count, 1)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.operator_count, 3)
+        self.assertEqual(result.reasons, ["operator_count 3 exceeds 1"])
+
+    def test_power_pool_complexity_counts_infix_not_only_named_functions(self):
+        result=is_power_pool_complexity_ok("rank(cash) + rank(volume)", {"cash","volume"},2,3)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.operator_count,3)
 
     def test_power_pool_complexity_excludes_backfill_operators(self):
         result = is_power_pool_complexity_ok(

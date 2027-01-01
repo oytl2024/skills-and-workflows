@@ -150,7 +150,7 @@ def read_pending_batch(root,reference,scope,client,*,check_cancelled,read_limit=
                 check_cancelled()
                 candidate=by_identity[identity]
                 try:
-                    summary=checker.fetch_check_summary(proxy,alpha_id,max_check_retries=0,alpha_detail=detail)
+                    summary=checker.fetch_check_summary(proxy,alpha_id,max_check_retries=0,alpha_detail=detail,submission_route_screen=False)
                 except requests.RequestException as error:
                     errors.append(dict(_read_failure(error),expression_hash=identity))
                     if getattr(error,'measurement_window_pending',False) is not True:
@@ -268,7 +268,7 @@ def verify_pending_read(root,receipt,scope):
     by_identity={c['simulation_identity']:c for c in candidates}
     for row in rows:
         identity=row['expression_hash'];alpha,detail=by_match[identity]
-        summary=checker.fetch_check_summary(proxy,alpha,max_check_retries=0,alpha_detail=detail)
+        summary=checker.fetch_check_summary(proxy,alpha,max_check_retries=0,alpha_detail=detail,submission_route_screen=False)
         if not summary.metrics.get('endDate'):
             # Verify the stored raw PNL directly, not the live cache-writing
             # fetcher. Historical replay is pure even within a managed lane.

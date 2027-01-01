@@ -2996,6 +2996,8 @@ def submit_candidate_payloads(
                         {"alpha_id": alpha_id, "progress_url": progress_url, **item},
                     )
                     continue
+                from wqb.submission_routes import bind_route_fields
+                summary=bind_route_fields(summary,item)
                 summaries.append(summary)
                 record = {
                     "alpha_id": alpha_id,
@@ -3084,6 +3086,8 @@ def submit_candidate_payloads(
                 {"alpha_id": alpha_id, "progress_url": progress_url, **item},
             )
             continue
+        from wqb.submission_routes import bind_route_fields
+        summary=bind_route_fields(summary,item)
         summaries.append(summary)
         record = {
             "alpha_id": alpha_id,
@@ -3257,6 +3261,8 @@ def complete_in_flight_simulations(client, recorder: RunRecorder) -> list[str]:
             try:
                 summary = (fetch_check_summary(client, alpha_id, alpha_detail=detail) if detail is not None
                            else fetch_check_summary(client, alpha_id))
+                from wqb.submission_routes import bind_route_fields
+                summary=bind_route_fields(summary,event)
             except requests.exceptions.RequestException as err:
                 record_recoverable_network_error(
                     recorder,
