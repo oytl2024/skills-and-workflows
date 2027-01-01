@@ -246,8 +246,8 @@ def _feedback(history, index, limit):
             pending=sorted(_check_names(parent['pending'], 'PENDING'))),
         previous_outcome=comparison['outcome'] if comparison is not None else 'not_compared',
         previous_reasons=comparison['reasons'] if comparison is not None else [],
-        metric_changes={key: comparison['metric_changes'][key] for key in REQUIRED_METRICS}
-            if comparison is not None else {},
+        metric_changes={key: comparison['metric_changes'][key] for key in REQUIRED_METRICS
+                        if key in comparison['metric_changes']} if comparison is not None else {},
         new_baseline_failures=comparison['new_baseline_failures'] if comparison is not None else [],
         attempts=attempt_rows)
     if _feedback_bytes(result) > FEEDBACK_MAX_BYTES:
@@ -419,14 +419,23 @@ def _diagnostic_evidence(run,directory,claim,package,history):
                 ablation=read_ablation(run,directory,package,claim,history))
 
 
-def _single_record(run, directory, claim, package, node, child, location, history):
+def _single_record(run, directory, claim, package, node, child, location, history, *, workdir=None):
     _verify_usage(directory, package)
     _parent_matches(node, history['parent'])
     require_structural_extension(node)
     if child['expression_hash'] in {r['expression_hash'] for r in history['rows']} or child['alpha_id'] in {r['alpha_id'] for r in history['rows']}:
         raise ValueError('incremental Scout child is not novel')
-    measured = _measured(run, node, 'treatment', child, _ledger(run), location)
-    comparison = _compared(run, node, [history['parent']['row'], child])
+    if child.get('status')=='UNSCORABLE':
+        from wqb.scout_execution import verify_scout_arm_conflict
+        verify_scout_arm_conflict(run,directory if workdir is None else workdir,claim,package,
+            node['expected']['treatment'],'treatment',child,location)
+        measured=dict(row=child,fields=[list(x) for x in _arm_fields(node,'treatment')],location=location)
+        comparison=dict(outcome='inconclusive',baseline=history['parent']['row'],metric_changes={},
+            reasons=['platform_pnl_window_conflict'],new_baseline_failures=[],submission_qualified=False,
+            window_conflict=child['window_conflict'])
+    else:
+        measured = _measured(run, node, 'treatment', child, _ledger(run), location)
+        comparison = _compared(run, node, [history['parent']['row'], child])
     return dict(claim_sha256=_digest(claim), package_sha256=_digest(package),
         previous_sha256=_digest(history), child=measured, comparison=comparison,
         independent_confirmation='untested', observed_uplift='exploratory' if comparison['outcome']=='accepted' else None,
@@ -449,7 +458,7 @@ def _round_record(run,directory,claim,package,child,location,history,*,hypothesi
         record=_read(_safe(workdir,'results.json'))
         if (_read(_safe(workdir,'execution.json'))!=dict(package_sha256=_digest(package))
                 or _read(_safe(workdir,'checked.json'))!=dict(results_sha256=_digest(record))
-                or record!=_single_record(run,directory,claim,package,node,record['child']['row'],record['child']['location'],history)
+                or record!=_single_record(run,directory,claim,package,node,record['child']['row'],record['child']['location'],history,workdir=workdir)
                 or record['child']['row']['alpha_id'] in seen):
             raise ValueError('Scout implementation evidence changed')
         _verify_reconciled_round(run,directory,claim,package,record,workdir=workdir)
@@ -489,7 +498,11 @@ def _history(run, index, *, readonly=False, hypothesis_forks=None):
                 or result != _round_record(run,directory,claim,package,result['child']['row'],result['child']['location'],history,hypothesis_forks=forks)):
             raise ValueError('incremental Scout round evidence changed')
         _verify_reconciled_round(run,directory,claim,package,result)
-        history['rows'].extend(r['child']['row'] for r in result.get('implementations',[result]))
+        for item in result.get('implementations',[result]):
+            row=item['child']['row']
+            if row.get('status')=='UNSCORABLE':
+                history.setdefault('treatment_unscorable',[]).append(row['expression_hash'])
+            else:history['rows'].append(row)
         diagnostic=result.get('ablation')
         if diagnostic:
             if diagnostic['source']=='fresh':
@@ -501,7 +514,8 @@ def _history(run, index, *, readonly=False, hypothesis_forks=None):
                     history.setdefault('ablation_unscorable',[]).append(diagnostic['row']['expression_hash'])
             history['last_ablation']=dict(kind=diagnostic['kind'],source=diagnostic['source'],
                 scorable=diagnostic['scorable'],expression=diagnostic['row']['expression'],
-                metrics={k:diagnostic['row']['metrics'].get(k) for k in ('sharpe','fitness','returns','turnover')})
+                metrics=({} if diagnostic['row'].get('status')=='UNSCORABLE' else
+                     {k:diagnostic['row']['metrics'].get(k) for k in ('sharpe','fitness','returns','turnover')}))
 
         if result['comparison']['outcome']=='accepted':
             history['parent']=result['child']
@@ -648,24 +662,24 @@ def validate_parent_plan(task, tree, resources):
             directory=Path(identity['task_directory'])
             require_feedback_progress(directory.parent.parent,_read(_safe(directory,'claim.json'))['round'],node,history)
         child=node['expected']['treatment']['simulation_identity']
-        if child in {r['expression_hash'] for r in history['rows']}:
+        if child in {r['expression_hash'] for r in history['rows']}|set(history.get('treatment_unscorable',[]))|set(history.get('ablation_unscorable',[])):
             raise ValueError('incremental Scout treatment already measured')
     return history['parent']['row']['expression_hash']
 
 
 def _poll_child(client, run, directory, claim, package, history, node, location, *, resumed=None,workdir=None):
     from wqb import simulator
-    from wqb.scout_execution import fetch_measured_arm
+    from wqb.scout_execution import fetch_scout_arm
     arm=node['expected']['treatment']
     # Use the standard WQ poll pacing/caps and original worker runtime fence.
     progress=simulator.poll_simulation(client,location)
     alpha_id=simulator.extract_alpha_id(progress)
-    child=fetch_measured_arm(client,alpha_id,arm,claim['scope'],run.name)
+    workdir=directory if workdir is None else workdir
+    child=fetch_scout_arm(client,run,workdir,claim,package,arm,'treatment',alpha_id,location)
     if _history(run,claim['round'])!=history:
         raise ValueError('incremental Scout parent changed during execution')
     check_submission_allowed()
-    workdir=directory if workdir is None else workdir
-    result=_single_record(run,directory,claim,package,node,child,location,history)
+    result=_single_record(run,directory,claim,package,node,child,location,history,workdir=workdir)
     _write(_safe(workdir,'results.json'),result)
     if resumed is not None:
         _write(_safe(workdir,'reconciled.json'),dict(resume_sha256=_digest(resumed),
@@ -790,7 +804,7 @@ def _execute_family(run,directory,claim,owner,package,config,history,*,resuming=
         if checked.is_file():
             record=_read(_safe(workdir,'results.json'))
             if (_read(checked)!=dict(results_sha256=_digest(record))
-                or record!=_single_record(run,directory,claim,package,node,record['child']['row'],record['child']['location'],history)):
+                or record!=_single_record(run,directory,claim,package,node,record['child']['row'],record['child']['location'],history,workdir=workdir)):
                 raise ValueError('Scout checked implementation changed')
             _verify_reconciled_round(run,directory,claim,package,record,workdir=workdir)
             continue
@@ -890,6 +904,7 @@ def _finish_rejected_if_known(run,index,history=None):
         owned={key:row for key,row in _ledger(run).items() if row.get('group_id')==group['group_id'] and row.get('run_id')==run.name}
         expected={row['expression_hash'] for row in actual['rows']}
         expected.update(actual.get('ablation_unscorable',[]))
+        expected.update(actual.get('treatment_unscorable',[]))
         rejected=set()
         if actual.get('probe_origin') is not None:
             from wqb.probe_runtime import read_measured_probe

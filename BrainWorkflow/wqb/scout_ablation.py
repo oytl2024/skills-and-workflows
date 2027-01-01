@@ -70,7 +70,11 @@ def _fresh_record(run,directory,package,claim,plan,row,location):
     from wqb.seed_policy import _research_errors
     from wqb.stage_outcomes import validate_checked_rows
     from wqb.probe_plan import unscorable_probe_reason
-    if (not _same_measurement(row,plan['simulation_identity'],claim)
+    if row.get('status')=='UNSCORABLE':
+        from wqb.scout_execution import verify_scout_arm_conflict
+        from wqb.semantic_compilation import _safe
+        verify_scout_arm_conflict(run,_safe(directory,'ablation'),claim,package,plan,'ablation',row,location)
+    elif (not _same_measurement(row,plan['simulation_identity'],claim)
             or row['expression']!=plan['expression'] or location!=_accepted_location(run,plan['simulation_identity'])):
         raise ValueError('ablation measurement differs from its sealed accepted identity')
     unscorable=unscorable_probe_reason(row)
@@ -127,7 +131,7 @@ def execute_ablation(run,directory,claim,owner,package,config,history):
     from wqb import cli,simulator
     from wqb.generator import simulation_payload
     from wqb.scout_rounds import verify_round_owner,_accepted_location,_history
-    from wqb.scout_execution import fetch_measured_arm
+    from wqb.scout_execution import fetch_scout_arm
     from wqb.runtime_control import CONTROL_ENV,DEADLINE_ENV,check_submission_allowed,runtime_limit
     from wqb.research_group import _read,_write,_digest
     from wqb.semantic_compilation import _safe
@@ -182,7 +186,7 @@ def execute_ablation(run,directory,claim,owner,package,config,history):
             def refuse(*_):raise ValueError('ablation accepted read is not POST authority')
             client.before_simulation_reservation=refuse
         progress=simulator.poll_simulation(client,location)
-        row=fetch_measured_arm(client,simulator.extract_alpha_id(progress),plan,claim['scope'],run.name)
+        row=fetch_scout_arm(client,run,work,claim,package,plan,'ablation',simulator.extract_alpha_id(progress),location)
         if _history(run,claim['round'])!=history:raise ValueError('ablation parent changed during measurement')
         check_submission_allowed()
         record=_fresh_record(run,directory,package,claim,plan,row,location)

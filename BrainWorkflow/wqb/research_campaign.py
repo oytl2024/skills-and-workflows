@@ -296,6 +296,7 @@ def read_campaign_stage_measurements(run):
         package=_read(_safe(directory/'package.json'))
         for item in round_record.get('implementations',[round_record]):
             child=item['child'];row=child['row'];identity=row['expression_hash']
+            if row.get('status')=='UNSCORABLE':continue
             node=_node(run,package,claim,directory=directory,identity=identity)
             lineage=dict(_hypothesis_fork(node,item['comparison'],number),
                          role='treatment',round_sha256=expected_sha)

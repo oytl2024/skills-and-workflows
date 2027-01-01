@@ -358,6 +358,8 @@ def _adaptive_round_refs(run, finish, refs):
                 if count>2048:
                     raise ValueError('adaptive_round_evidence_bound')
                 path=_path(directory,(parent/name).relative_to(directory).as_posix())
+                if name.startswith('window-conflict-') and name.endswith('.json') and path.is_file():
+                    _read(directory,path.relative_to(directory).as_posix(),refs)
                 if name=='planning_token_usage.json' and path.is_file():
                     _read(directory,path.relative_to(directory).as_posix(),refs)
                     if returned_rejection:

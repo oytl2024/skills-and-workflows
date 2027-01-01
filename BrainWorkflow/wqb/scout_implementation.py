@@ -57,8 +57,13 @@ def select_comparison(comparisons):
     allow a larger IS score to override a paired rejection. Stable ties use
     presealed order. Comparison measures exploratory, not independent uplift.
     """
-    if not comparisons or any(c.get('outcome') not in ('accepted','rejected') for c in comparisons):
-        raise ValueError('implementation selection needs complete comparable results')
+    if not comparisons or any(c.get('outcome') not in ('accepted','rejected') and
+            not (c.get('outcome')=='inconclusive' and c.get('reasons')==['platform_pnl_window_conflict']
+                 and c.get('submission_qualified') is False and c.get('metric_changes')=={}
+                 and c.get('window_conflict',{}).get('comparable') is False) for c in comparisons):
+        raise ValueError('implementation selection needs complete comparable or proved unscorable results')
+    comparable=[i for i,c in enumerate(comparisons) if c['outcome']!='inconclusive']
+    if not comparable:return 0  # retain parent; select only an audit receipt, not a measured winner
     def finite(value,default):
         return value if type(value) in (float,int) and math.isfinite(value) else default
     def rank(index):
@@ -67,7 +72,7 @@ def select_comparison(comparisons):
                 finite(m.get('fitness'),-math.inf),finite(m.get('sharpe'),-math.inf),
                 finite(m.get('returns'),-math.inf),-finite(m.get('turnover'),math.inf),
                 -finite(m.get('drawdown'),math.inf),-index)
-    return max(range(len(comparisons)),key=rank)
+    return max(comparable,key=rank)
 
 
 def current_nodes(tree,width=MAX_IMPLEMENTATIONS):

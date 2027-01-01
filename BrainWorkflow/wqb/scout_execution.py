@@ -49,3 +49,39 @@ def fetch_measured_arm(client, alpha_id, arm, scope, lane_id):
         expression=arm['expression'], expression_hash=arm['simulation_identity'], settings=arm['settings'],
         hard_pass=summary.hard_pass, metrics=summary.metrics, failed=[c.name for c in summary.failed],
         pending=[c.name for c in summary.pending], warnings=[c.name for c in summary.warnings]), lane_id)
+
+
+def _conflict_claim(claim,package,arm,role):
+    return dict(claim_sha256=_digest(claim),package_sha256=_digest(package),role=role,
+                candidates=[arm['simulation_identity']])
+
+
+def fetch_scout_arm(client,run,workdir,claim,package,arm,role,alpha_id,location):
+    """A completed contradictory PNL window becomes an authenticated non-comparison."""
+    import requests
+    from wqb.scout_rounds import _accepted_location
+    from wqb.probe_runtime import _window_conflict_record
+    from wqb.runtime_control import check_submission_allowed
+    try:
+        return fetch_measured_arm(client,alpha_id,arm,claim['scope'],run.name)
+    except requests.RequestException as error:
+        payload=getattr(error,'window_conflict_payload',None)
+        if (getattr(error,'measurement_reason',None)!='verified PNL date conflict'
+                or getattr(error,'alpha_id',None)!=alpha_id or not isinstance(payload,dict)):
+            raise
+        if location!=_accepted_location(run,arm['simulation_identity']):
+            raise ValueError('Scout conflict is not its accepted original arm')
+        check_submission_allowed()
+        return _window_conflict_record(workdir,_conflict_claim(claim,package,arm,role),location,
+            {**arm,'scope':claim['scope']},claim['period'],alpha_id,payload['alpha_detail'],payload['pnl_recordset'],write=True)
+
+
+def verify_scout_arm_conflict(run,workdir,claim,package,arm,role,row,location):
+    from wqb.scout_rounds import _accepted_location
+    from wqb.probe_runtime import _verify_conflict_child
+    from wqb.probe_plan import unscorable_probe_reason
+    if (unscorable_probe_reason(row)!='platform_pnl_window_conflict'
+            or location!=_accepted_location(run,arm['simulation_identity'])):
+        raise ValueError('Scout window conflict proof missing')
+    _verify_conflict_child(workdir,_conflict_claim(claim,package,arm,role),location,
+        {**arm,'scope':claim['scope']},claim['period'],row)
