@@ -29,8 +29,10 @@ AUDIT_PROMPT=(
     'A sign-preserving state multiplier changes magnitude in the specified state, not direction. These facts establish '
     'neither field timing nor the hypothesis itself. A plausible unproven mechanism is a hypothesis to test, not proof. '
     'A merely cosmetically multiplied/ranked signal or threshold edit is not a new economic hypothesis. '
-    'Choose pass only for a defensible falsifiable hypothesis; revise for a specific correctable gap; '
-    'reject for an unsupported mechanism. Predictive evidence is not causal proof. Specify whether '
+    'Read the effective graph trace in compiler_semantics for the actual ordered operands and reachable states; do not infer missing sign semantics. '
+    'Choose pass for a defensible falsifiable exploratory contrast, even if the predicted effect is not yet established. '
+    'Empirical uncertainty is a reason to test, not by itself to revise; explain caveats. Revise for a concrete correctable gap that makes the contrast untestable or inconsistent with the graph; '
+    'reject an unsupported mechanism or established invalid data use. Predictive evidence is not causal proof. Specify whether '
     'the original measured control is a sufficient ablation or a separate new-variable-only or '
     'interaction-removed measurement is needed and why. Aim for at most 400 characters per rationale, but retain essential findings. Return concise JSON only.\n'
 )
@@ -73,7 +75,7 @@ def revision_diagnostic(reply):
 def digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
-def build_audit_context(proposed,scope,parent,field_rows,*,include_compiler_semantics=True):
+def build_audit_context(proposed,scope,parent,field_rows,*,include_compiler_semantics=True,include_effective_graph=True):
     if not isinstance(proposed,dict) or proposed.get('action')!='fork' or not isinstance(proposed.get('graph'),dict):
         raise ValueError('economic audit needs a returned fork')
     render_economic_hypothesis(proposed['hypothesis'])
@@ -98,10 +100,10 @@ def build_audit_context(proposed,scope,parent,field_rows,*,include_compiler_sema
         raise ValueError('economic audit context exceeds bound')
     if include_compiler_semantics:
         from wqb.scout_relation_ir import audit_relation_context
-        context['compiler_semantics']=audit_relation_context(graph)
+        context['compiler_semantics']=audit_relation_context(graph,include_effective_graph=include_effective_graph)
     return context
 
-def build_task_audit_context(task,proposed,*,include_compiler_semantics=True):
+def build_task_audit_context(task,proposed,*,include_compiler_semantics=True,include_effective_graph=True):
     from wqb.live_research_resources import selected_resources,verify_resources
     from wqb.retrieval_research_planning import LIVE_RESPONSES_PATH
     from wqb.research_tasks import _safe
@@ -115,7 +117,7 @@ def build_task_audit_context(task,proposed,*,include_compiler_semantics=True):
     resources=selected_resources(saved['responses'],list(pairs),identity['scope'],{},operators=set())
     verify_resources(resources,identity['scope'])
     return build_audit_context(proposed,identity['scope'],parent,resources['field_rows'],
-                               include_compiler_semantics=include_compiler_semantics)
+                               include_compiler_semantics=include_compiler_semantics,include_effective_graph=include_effective_graph)
 
 
 def prepare_codex_economic_audit(executable,run,checkpoint,task,proposed,ordinal,model):

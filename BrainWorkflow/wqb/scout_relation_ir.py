@@ -59,7 +59,43 @@ def relation_reference():
     return '; '.join(f"{k}({','.join(labels[x] for x in args)})->{labels[out]}" for k,(args,out) in RELATION_SIGNATURES.items())
 
 
-def audit_relation_context(graph):
+def _effective_graph_trace(graph):
+    """Bounded expansion of the actual referenced graph, not economic evidence.
+
+    Keep operands in declared order, including exact sign predicates. Do not
+    equate field polarity with future returns or infer missing operator semantics.
+    """
+    from wqb.scout_relation_graph import normalize_graph_references,MAX_NODES,MAX_EXPANSION
+    try:
+        canonical,_=normalize_graph_references(graph,incremental=graph.get('base') is None)
+        nodes=canonical['nodes'];used=set();visits=0
+        if not 1<=len(nodes)<=MAX_NODES:return dict(status='unavailable')
+        def expand(index,stack=()):
+            nonlocal visits
+            visits+=1
+            if type(index) is not int or not 0<=index<len(nodes) or index in stack or visits>MAX_EXPANSION:
+                raise ValueError('trace structural bound')
+            used.add(index);node=nodes[index];kind=node['kind'];stack=(*stack,index)
+            if kind in ('relation','predicate'):
+                return [node['op'],*(expand(x,stack) for x in node['args'])]
+            if kind=='operator':return ['open',node['name'],[expand(x,stack) for x in node['args']],{k['name']:expand(k['ref'],stack) for k in node['kwargs']}]
+            if kind=='parent':return ['parent']
+            if kind=='parent_part':return ['parent_part',node['path']]
+            if kind=='role':return ['role',node['index']]
+            if kind=='feature':return ['feature',node['index'],node['recipe']]
+            if kind=='literal':return ['literal',node['value']]
+            if kind=='grid':return ['grid',node['values']]
+            if kind=='parameter':return ['parameter',node['category'],node['choice']]
+            raise ValueError('unknown trace node')
+        base=None if canonical['base'] is None else expand(canonical['base'])
+        treatment=expand(canonical['treatment'])
+        trace=dict(base=base,treatment=treatment,unused_nodes=sorted(set(range(len(nodes)))-used))
+        if len(json.dumps(trace,ensure_ascii=False,separators=(',',':')).encode())>4000:return dict(status='bounded_omitted')
+        return trace
+    except (ValueError,KeyError,TypeError,RecursionError):return dict(status='unavailable')
+
+
+def audit_relation_context(graph,*,include_effective_graph=True):
     """Bounded compiler facts for the independent hypothesis reviewer.
 
     Explain only used semantic primitives. These are proposed implementation
@@ -95,8 +131,10 @@ def audit_relation_context(graph):
         category,choice=node.get('category'),node.get('choice')
         if isinstance(category,str) and isinstance(choice,str) and choice in PARAMETER_CHOICES.get(category,{}):
             parameters.setdefault(category,{})[choice]=list(PARAMETER_CHOICES[category][choice])
-    return dict(predicates=predicates,parameters=parameters,
+    facts=dict(predicates=predicates,parameters=parameters,
                 relations={name:formula for name,formula in descriptions.items() if name in used})
+    if include_effective_graph:facts['effective_graph']=_effective_graph_trace(graph)
+    return facts
 
 
 class _SkipCandidate(ValueError):

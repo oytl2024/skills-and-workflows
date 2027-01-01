@@ -57,6 +57,19 @@ class EconomicAuditTests(unittest.TestCase):
         self.assertIn('New observed field',str(context))
 
 
+    def test_audit_effective_trace_exposes_direction_without_guessing_data_sign(self):
+        from wqb.scout_relation_ir import audit_relation_context
+        graph=dict(roles=[dict(meaning='news',proxies=[dict(dataset='d',field='n')],projection='level')],
+            base=None,treatment=7,nodes=[dict(kind='parent'),dict(kind='role',index=0),
+                dict(kind='predicate',op='is_positive',args=[1]),dict(kind='predicate',op='is_negative',args=[0]),
+                dict(kind='predicate',op='all',args=[2,3]),dict(kind='predicate',op='is_positive',args=[0]),
+                dict(kind='parameter',category='scale',choice='moderate'),dict(kind='relation',op='state_attenuate',args=[0,4,6])])
+        trace=audit_relation_context(graph)['effective_graph']
+        self.assertEqual(trace['unused_nodes'],[5])
+        self.assertEqual(trace['treatment'],['state_attenuate',['parent'],['all',['is_positive',['role',0]],['is_negative',['parent']]],['parameter','scale','moderate']])
+        self.assertNotIn('is_positive parent',str(trace))
+        self.assertNotIn('effective_graph',audit_relation_context(graph,include_effective_graph=False))
+
     def test_audit_receives_actual_compiler_semantics_only_for_used_relations(self):
         from wqb.scout_relation_ir import RELATIVE_PREDICATES, PARAMETER_CHOICES
         proposed=dict(action='fork',hypothesis=fictional_scout_hypothesis('Compare firms in different news states'),
@@ -133,6 +146,41 @@ class AuditDispatchTests(unittest.TestCase):
                     self.assertTrue(final['summary'].startswith('planning_incomplete'))
                     self.assertFalse((root/'economic_audit_pass.json').exists())
 
+
+    def test_invalid_local_draft_never_spends_an_economic_audit_call(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from wqb.codex_ai_worker import _run_planning_feedback
+        from wqb.scout_economic_audit import digest
+        parent=fictional_scout_hypothesis('test')
+        drafts=[dict(action='fork',hypothesis=parent,graph={'invalid':True}),dict(action='fork',hypothesis=parent,graph={'valid':True})]
+        events=[]
+        with TemporaryDirectory() as temp:
+            root=Path(temp);output=root/'codex_last_message.json'
+            def preflight(answer):
+                events.append('local')
+                if answer['graph'].get('invalid'):raise ValueError('invalid graph edge')
+            def prepare(answer,ordinal):
+                context=dict(draft_sha256=digest(answer),context={'hypothesis':answer['hypothesis']})
+                infile=root/f'audit-input-{ordinal}.json';outfile=root/f'audit-result-{ordinal}.json'
+                infile.write_text(json.dumps(context),encoding='utf-8')
+                return dict(command=['audit','--output-last-message',str(outfile)],input_path=infile,output_path=outfile,context=context)
+            def dispatch(argv,remaining,cancelled,_):
+                if argv[0]=='audit':
+                    events.append('audit');Path(argv[-1]).write_text(json.dumps(dict(verdict='pass',reason='plausible exploratory mechanism',fixed_variables_assessment='fixed',falsifier_assessment='testable',ablation='parent_only',ablation_reason='control')),encoding='utf-8')
+                else:
+                    events.append('draft');output.write_text(json.dumps(drafts.pop(0)),encoding='utf-8')
+                return SimpleNamespace(returncode=0,stdout=json.dumps(dict(type='turn.completed',usage=dict(input_tokens=10,cached_input_tokens=0,output_tokens=2))))
+            def validate(answer):events.append('final');return dict(valid=True,answer=dict(summary='sealed'))
+            with patch('wqb.ai_checkpoints._run_cancellable',side_effect=dispatch):
+                final=_run_planning_feedback(['draft','prompt'],output,validate,lambda:None,max_drafts=2,economic_auditor=prepare,preflight_audited=preflight)
+            self.assertEqual(final['summary'],'sealed')
+            self.assertEqual(events,['draft','local','draft','local','audit','final'])
+            receipt=json.loads((root/'planning_token_usage.json').read_text(encoding='utf-8'))
+            self.assertEqual([r['phase'] for r in receipt['attempts']],['draft','draft','economic_audit'])
+            self.assertFalse((root/'audit-input-2.json').exists())
+            self.assertTrue((root/'economic_audit_pass.json').exists())
 
     def test_revision_uses_the_concrete_audit_assessments_not_only_summary(self):
         import json

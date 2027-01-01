@@ -107,7 +107,7 @@ def _planning_usage(stdout: str) -> dict[str, int] | None:
 
 
 def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, *,
-                           max_drafts: int = MAX_PLANNING_DRAFTS, usage_binding: dict | None = None, retry_gate=None, economic_auditor=None,validate_audited=None) -> dict:
+                           max_drafts: int = MAX_PLANNING_DRAFTS, usage_binding: dict | None = None, retry_gate=None, economic_auditor=None,validate_audited=None,preflight_audited=None) -> dict:
     """Hold the attempt-local usage writer while dispatching bounded drafts."""
     from wqb.lockfile import json_lock_transition_guard
     from wqb.research_tasks import _safe
@@ -115,11 +115,11 @@ def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, 
     _safe(Path(str(guard) + '.guard'))
     with json_lock_transition_guard(guard, 0, 0, 'model usage receipt busy'):
         return _run_planning_feedback_locked(argv, output, validate, check_cancelled,
-                                             max_drafts=max_drafts, usage_binding=usage_binding, retry_gate=retry_gate,economic_auditor=economic_auditor,validate_audited=validate_audited)
+                                             max_drafts=max_drafts, usage_binding=usage_binding, retry_gate=retry_gate,economic_auditor=economic_auditor,validate_audited=validate_audited,preflight_audited=preflight_audited)
 
 
 def _run_planning_feedback_locked(argv: list, output: Path, validate, check_cancelled, *,
-                                   max_drafts: int, usage_binding: dict | None, retry_gate=None,economic_auditor=None,validate_audited=None) -> dict:
+                                   max_drafts: int, usage_binding: dict | None, retry_gate=None,economic_auditor=None,validate_audited=None,preflight_audited=None) -> dict:
     """Input: owned CLI args/output Path/validation and Stop callbacks. Output: valid or explicitly incomplete plan.
 
     Only returned drafts can be corrected. All rounds share the original 600-second
@@ -202,6 +202,7 @@ def _run_planning_feedback_locked(argv: list, output: Path, validate, check_canc
                 from wqb.scout_economic_audit import digest,validate_audit,revision_diagnostic
                 ordinal=len(attempts)+1
                 try:
+                    if preflight_audited is not None:preflight_audited(answer)
                     invocation=economic_auditor(answer,ordinal)
                 except (ValueError,TypeError,KeyError,OSError) as error:
                     invocation=None
@@ -795,6 +796,16 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             lanes=retrieval_config.get('parallel_workflows',retrieval_config.get('research_policy',{}).get('parallel_workflows',1))
             cost=inspect_budget(Path(owner['runs_root']),token_limit(retrieval_config,lanes),lanes)
             return cost['reason'] is None
+        def preflight_audit(draft):
+            # Dry-run the existing typed graph and owned resource/compiler
+            # checks before paying for independent economic review. This does
+            # not consume an additional broker query or create dispatch authority.
+            check_task()
+            from wqb.retrieval_research_planning import normalize_task_scout_wire
+            normalized=normalize_task_scout_wire(retrieval_task,draft)
+            _check_schema(retrieval_task['brief']['output_schema'],normalized)
+            check_plan_content(normalized,incremental_stop=(retrieval_config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout')
+
         def prepare_audit(draft,ordinal):
             check_task()
             if not audit_admitted():return None
@@ -805,7 +816,8 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
         answer = _run_planning_feedback(argv, model_output, validate_plan, check_task,
                                         max_drafts=2 if initial_scout or audit_required else EXPERIMENT_TREE_DRAFTS,
                                         usage_binding=usage_binding,retry_gate=retry,
-                                        economic_auditor=prepare_audit if audit_required else None,validate_audited=validate_plan if audit_required else None)
+                                        economic_auditor=prepare_audit if audit_required else None,validate_audited=validate_plan if audit_required else None,
+                                        preflight_audited=preflight_audit if audit_required else None)
         result = None
     elif explanation:
         from wqb.ai_checkpoints import _run_cancellable

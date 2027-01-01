@@ -167,7 +167,8 @@ def verified_interrupted_audit_rejection(directory, claim_sha):
                     or 'audit_result_sha256' in row or 'verdict' in row
                     or context!=dict(draft_sha256=digest(raw_draft),task_input_sha256=task['input_sha256'],
                                     context=build_task_audit_context(task,raw_draft,
-                                         include_compiler_semantics='compiler_semantics' in context.get('context',{})))):
+                                         include_compiler_semantics='compiler_semantics' in context.get('context',{}),
+                                         include_effective_graph='effective_graph' in context.get('context',{}).get('compiler_semantics',{})))):
                 raise ValueError('interrupted audit is not a locally blocked non-pass decision')
         elif digest(reply)!=row.get('audit_result_sha256') or reply['verdict']!=row.get('verdict'):
             raise ValueError('preceding audit receipt changed')

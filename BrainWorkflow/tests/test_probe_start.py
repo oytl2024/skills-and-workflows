@@ -347,7 +347,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False,technical_preflight_case=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -628,7 +628,7 @@ class ProbeStartTests(unittest.TestCase):
                     ablation='new_variable_only' if ablation_case else 'parent_only',ablation_reason='Separate new factor contribution' if ablation_case else 'Measured original level is the control')))
                 return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
                     usage=dict(input_tokens=30,cached_input_tokens=0,output_tokens=10))),'')
-            round_number=len(model_calls)+1
+            round_number=1 if technical_preflight_case else len(model_calls)+1
             directory=lane/'scout_rounds'/f'round-{round_number}'
             claim=json.loads((directory/'claim.json').read_text())
             self.assertEqual(claim['parent']['row']['expression'],anchor['expression'] if round_number==1 else child_expression)
@@ -655,6 +655,8 @@ class ProbeStartTests(unittest.TestCase):
             if round_number==1:self.assertEqual(brief['resource_feedback']['pairs'],0)
             wire=scout_wire_answer(brief['output_schema'],answer,incremental=True)
             wire.pop('repair_recipe',None)
+            if technical_preflight_case and len(model_calls)==1:
+                wire['graph']['nodes'].append(dict(kind='literal',value=7))
             if model_stop:
                 wire=dict(action='stop',hypothesis='No defensible additional economic hypothesis.',graph=None)
             if stop_during_model:
@@ -686,6 +688,16 @@ class ProbeStartTests(unittest.TestCase):
                 peer_cfg=json.loads((Path(peer_worker['evidence_dir'])/'config.json').read_text())['config']
                 peer_result=driver.run_group_lane(paths,Path(group['group_dir']),peer,config=peer_cfg)
                 self.assertEqual(peer_result['runtime_status'],'completed',peer_result)
+        if technical_preflight_case:
+            self.assertEqual(len(model_calls),2)
+            self.assertEqual(audit_calls,['audit-result-3.json'])
+            self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates}|{child_id})
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(candidates)+1)
+            tree,view=verify_adaptive_import(lane)
+            self.assertEqual(view['forks_completed'],1)
+            self.assertEqual(view['incumbent']['expression_hash'],child_id)
+            self.assertEqual(result['runtime_status'],'waiting_for_user',result)
+            return
         if scout_window_conflict or ablation_window_conflict:
             self.assertEqual(len(model_calls),1)
             self.assertEqual(len(audit_calls),1)
@@ -1291,6 +1303,9 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual(result['status'],'blocked')
         self.assertIn('probe-first',result['reason'])
         model.assert_not_called()
+
+    def test_normal_scout_corrects_technical_graph_before_paying_for_audit(self):
+        self._application_probe_driver(anchor_case=True,technical_preflight_case=True)
 
     def test_scout_pnl_conflict_is_inconclusive_without_promoting_treatment(self):
         self._application_probe_driver(anchor_case=True,scout_window_conflict=True)
