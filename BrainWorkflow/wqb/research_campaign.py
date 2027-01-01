@@ -751,6 +751,18 @@ def validated_source_decorrelation_review(root,reference,expected_row):
     selected=[item for item in family if item['source_reference']==reference]
     if len(selected)!=1 or selected[0]['row']!=expected_row:
         raise ValueError('correlation handoff source differs from verified original family')
+    # The highest-quality historical Repair row can itself be the parent of
+    # a later bounded Repair family. Do not lose that direct evidence just
+    # because the selected row also has an older parent in its lineage.
+    identity=expected_row['expression_hash']
+    direct=[item for item in family if item.get('kind')=='repair'
+            and item.get('lineage',{}).get('parent_identity')==identity
+            and item['row'].get('parent_expression_hash')==identity
+            and item['row'].get('measurement_scope')==expected_row.get('measurement_scope')
+            and item['row'].get('test_period')==expected_row.get('test_period')]
+    if direct:
+        review=verified_family_decorrelation(direct[0],family,parent_row=expected_row)
+        return {**review,'selected_identity':identity} if review is not None else None
     parent_identity=selected[0]['lineage']['parent_identity']
     parent_rows=[item['row'] for item in family if item['row']['expression_hash']==parent_identity]
     if not parent_rows:

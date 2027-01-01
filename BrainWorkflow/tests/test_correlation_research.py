@@ -92,3 +92,26 @@ class CorrelationResearchTests(unittest.TestCase):
         rejected=select_seeds([selected],{})
         self.assertEqual(rejected['status'],'no_seed')
         self.assertIn('decorrelation_parent_requires_new_economic_evidence',rejected['rejected'][0]['reasons'])
+    def test_selected_measured_parent_with_exhausted_direct_children_routes_without_repeating_repair(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        from wqb.research_campaign import validated_source_decorrelation_review
+        original=entry('best-parent',2,.9908,parent='older-root')
+        identity=original['row']['expression_hash']
+        family=[original,entry('child-one',4,.988,parent=identity),entry('child-two',8,.9971,parent=identity)]
+        with TemporaryDirectory() as td:
+            root=Path(td);lane=root/'lane-a';lane.mkdir()
+            for item in family:
+                item['source_reference'].update(task_id='task',run_id=lane.name,source_kind='repair')
+            with patch('wqb.research_tasks.read_task',return_value={'runs_root':str(root)}), \
+                 patch('wqb.research_campaign.read_campaign_stage_measurements',return_value=family), \
+                 patch('wqb.probe_runtime.read_measured_probe',return_value={'rows':[]}):
+                review=validated_source_decorrelation_review(root,original['source_reference'],original['row'])
+                self.assertIsNotNone(review)
+                self.assertEqual(review['selected_identity'],identity)
+                self.assertEqual(review['parent_identity'],identity)
+                self.assertEqual(review['original_parent_observation']['value'],.9908)
+                self.assertEqual({x['alpha_id'] for x in review['measured_attempts']},{'child-one','child-two'})
+                family[2]['row']['metrics']['platform_full_checks'][0]['value']=.72
+                self.assertIsNone(validated_source_decorrelation_review(root,original['source_reference'],original['row']))
