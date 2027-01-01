@@ -219,7 +219,7 @@ def _seeds(selection: dict) -> list[dict]:
     return result
 
 
-def _repair_nodes(repair: dict) -> list[dict]:
+def _repair_nodes(repair: dict, *, run: Path | None = None) -> list[dict]:
     """Input: persisted Repair receipt dict. Output: stable variant rows with measured children/trace, no parent-as-child IDs."""
     attempts = []
     occurrences = {}
@@ -252,7 +252,15 @@ def _repair_nodes(repair: dict) -> list[dict]:
                 row.update(state='conflict', reason='Repair child identity conflicts with planned variant')
             if row.get('score') is None and row.get('signal_score') is None:
                 row['score'] = attempt.get('score')
-            attempts.append(_node(row))
+            projected = _node(row)
+            if run is not None and attempt.get('phase') == 'unscorable' and not conflict:
+                from wqb.repair_unknown import pending_window_qualification
+                watch = pending_window_qualification(run, attempt)
+                if watch is not None and watch['expression_hash'] == _identity(variant):
+                    projected.update(alpha_id=watch['alpha_id'], metrics=watch['metrics'],
+                        qualification_watch=watch['status'], qualification_pending=watch['pending'],
+                        reason='Platform baseline checks passed; await full submission check. Measurement window not comparable.')
+            attempts.append(projected)
     return attempts
 
 
@@ -353,7 +361,7 @@ def _lane(run: Path, state=None, progress=None) -> dict:
                 raise ValueError('invalid persisted seed parent')
             seeds = _seeds({'selected': [dict(seed['parent'], reason=seed.get('reason'))]})
     repair = _read(run, 'stages/repair/repair_execution.json', optional=True) or {}
-    attempts = _repair_nodes(repair)
+    attempts = _repair_nodes(repair, run=run)
     return {'lane_id': run.name, 'name': state.get('objective') or run.name,
             'status': _text(state.get('status')), 'stage': _text(state.get('current_stage')),
             'nodes': nodes, 'seeds': seeds, 'repair': attempts}

@@ -276,6 +276,50 @@ def window_conflict_source(root,attempt):
     except (OSError,ValueError,KeyError,TypeError,OverflowError,RecursionError):return None
 
 
+def pending_window_qualification(root, attempt):
+    """Nominate an exact accepted but noncomparable alpha for independent read-only checks.
+
+    No checked experiment, approval, or submission authority is created. The raw
+    snapshot is historical; a separate fresh full server check is still required.
+    """
+    from wqb.candidate_evidence import _checks, SUBMISSION_CHECKS
+    from wqb.measurement_window import _hash
+    if attempt.get('phase') != 'unscorable':
+        return None
+    conflict = window_conflict_source(Path(root), attempt)
+    if conflict is None:
+        return None
+    subrun, proof = conflict
+    try:
+        detail = json.loads((subrun / WINDOW_CONFLICT_FILE).read_text(encoding='utf-8'))['alpha_detail']
+        aid = proof['alpha_id']
+        if (_hash(detail) != proof['alpha_sha256'] or detail.get('id') != aid
+                or detail.get('status') != 'UNSUBMITTED' or detail.get('type') != 'REGULAR'):
+            return None
+        checks = _checks(detail)
+        if checks is None:
+            return None
+        baseline = {c['name']: c['result'].upper() for c in checks if c['name'] not in SUBMISSION_CHECKS}
+        required = {'LOW_SHARPE', 'LOW_FITNESS', 'LOW_TURNOVER', 'HIGH_TURNOVER',
+                    'CONCENTRATED_WEIGHT', 'LOW_SUB_UNIVERSE_SHARPE'}
+        if (any(baseline.get(name) != 'PASS' for name in required)
+                or any(status not in {'PASS', 'WARNING'} for status in baseline.values())):
+            return None
+        submission = {c['name']: c['result'].upper() for c in checks if c['name'] in SUBMISSION_CHECKS}
+        if any(submission.get(name) not in {None, 'PASS', 'WARNING', 'PENDING'}
+               for name in ('SELF_CORRELATION', 'PROD_CORRELATION', 'REGULAR_SUBMISSION')):
+            return None
+        pending = {name for name, result in submission.items() if result == 'PENDING'}
+        pending.update(name for name in ('SELF_CORRELATION', 'PROD_CORRELATION', 'REGULAR_SUBMISSION')
+                       if submission.get(name) != 'PASS')
+        return dict(alpha_id=aid, expression_hash=proof['original_submission']['expression_hash'],
+                    expression=proof['reported_expression'], settings=proof['reported_settings'],
+                    metrics=proof['reported_metrics'], baseline_checks=baseline, pending=sorted(pending),
+                    status='awaiting_full_check', comparable=False, submission_qualified=False,
+                    original_receipt_sha256=proof['receipt_sha256'])
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return None
+
 def window_conflict_trace(parent,proof):
     return dict(schema_version=1,baseline=parent,outcome='inconclusive',metric_changes={},
                 submission_qualified=False,reason='Server PNL and reported IS window conflict; not a comparable experiment',

@@ -172,7 +172,7 @@ class RepairImportRecoveryTests(unittest.TestCase):
     def test_window_conflict_preserves_exact_accepted_attempt_without_post_or_qualification(self):
         from wqb.repair_unknown import record_window_conflict, window_conflict_source
         from tests.test_measurement_window import pnl
-        for tamper in ('none','raw','claim'):
+        for tamper in ('none','raw','claim','baseline_failed','baseline_missing','duplicate'):
             with self.subTest(tamper=tamper), tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp); receipt,child=fixture(root)
                 source=root/'all_alphas.jsonl'
@@ -207,8 +207,13 @@ class RepairImportRecoveryTests(unittest.TestCase):
                 shared=root/'ledger';shared.mkdir()
                 claim=dict(group_id='group',run_id=root.name,submission_status='sent',status_code=201,progress_url=url)
                 ledger=shared/'simulation_reservations.json';ledger.write_text(json.dumps({identity:claim}))
-                detail={'id':'known','regular':{'code':variant['expression']},'settings':variant['settings'],
-                        'is':{'startDate':'2020-01-01','sharpe':1.5,'fitness':1.0,'turnover':.1,'returns':.05}}
+                checks=[dict(name=name,result='PASS') for name in ('LOW_SHARPE','LOW_FITNESS','LOW_TURNOVER','HIGH_TURNOVER','CONCENTRATED_WEIGHT','LOW_SUB_UNIVERSE_SHARPE')]
+                checks+= [dict(name=name,result='PENDING') for name in ('SELF_CORRELATION','PROD_CORRELATION','REGULAR_SUBMISSION')]
+                if tamper=='baseline_failed': checks[0]['result']='FAIL'
+                if tamper=='baseline_missing': checks.pop(0)
+                if tamper=='duplicate': checks.append(dict(checks[0]))
+                detail={'id':'known','status':'UNSUBMITTED','type':'REGULAR','regular':{'code':variant['expression']},'settings':variant['settings'],
+                        'is':{'startDate':'2020-01-01','sharpe':1.5,'fitness':1.0,'turnover':.1,'returns':.05,'checks':checks}}
                 series=pnl();series['records']=[['2019-01-02',1],['2020-01-02',2]]
                 executor=Mock(supports_plan_preparation=True,supports_durable_recovery=True)
                 old=source.read_bytes();journal=(sub/'simulation_events.jsonl').read_bytes()
@@ -225,12 +230,26 @@ class RepairImportRecoveryTests(unittest.TestCase):
                     result=advance_post_schedule_stage(root,'repair',repair_executor=executor,repair_max_simulations=2)
                     executor.assert_not_called()
                     saved=json.loads((root/'stages/repair/repair_execution.json').read_text())
-                    if tamper=='none':
+                    if tamper not in ('raw','claim'):
                         self.assertEqual(saved['attempts'][1]['phase'],'unscorable')
                         self.assertEqual(saved['attempts'][1]['children'],[])
                         self.assertEqual(saved['budget_reserved'],2)
                         self.assertEqual(saved['status'],'completed',result)
                         self.assertIsNotNone(window_conflict_source(root,saved['attempts'][1]))
+                        from wqb.repair_unknown import pending_window_qualification
+                        watch=pending_window_qualification(root,saved['attempts'][1])
+                        if tamper=='none':
+                            self.assertEqual(watch['alpha_id'],'known')
+                            self.assertEqual(watch['status'],'awaiting_full_check')
+                            self.assertFalse(watch['comparable'])
+                            self.assertFalse(watch['submission_qualified'])
+                            self.assertEqual(set(watch['pending']),{'SELF_CORRELATION','PROD_CORRELATION','REGULAR_SUBMISSION'})
+                            from wqb.console_api import _repair_nodes
+                            projected=_repair_nodes(saved,run=root)[-1]
+                            self.assertEqual(projected['alpha_id'],'known')
+                            self.assertEqual(projected['state'],'unscorable')
+                            self.assertEqual(projected['qualification_watch'],'awaiting_full_check')
+                        else:self.assertIsNone(watch)
                     else:self.assertEqual(saved['attempts'][1]['phase'],'blocked')
                     self.assertEqual(source.read_bytes(),old)
                     self.assertEqual((sub/'simulation_events.jsonl').read_bytes(),journal)

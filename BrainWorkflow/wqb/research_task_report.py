@@ -395,7 +395,7 @@ def render_report(task: dict) -> str:
     """Input: terminal task dict. Output: Markdown trajectory/errors with explicit missing or unknown observations."""
     root = _safe(Path(task['runs_root']))
     points, errors, trees, repairs, finals, routing, usage_paths = [], [], [], [], [], [], []
-    lanes, tool_usage, window_conflicts, probe_conflicts = [], [], [], []
+    lanes, tool_usage, window_conflicts, probe_conflicts, qualification_watch = [], [], [], [], []
     checkpoint_inputs, model_usage_paths, http_paths = [], [], []
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or path.is_junction():
@@ -488,6 +488,9 @@ def render_report(task: dict) -> str:
                             conflict=window_conflict_source(path.parent.parent.parent,attempt)
                             if conflict is not None:
                                 window_conflicts.append(conflict[1])
+                                from wqb.repair_unknown import pending_window_qualification
+                                watch=pending_window_qualification(path.parent.parent.parent,attempt)
+                                if watch is not None: qualification_watch.append(watch)
                             else:
                                 errors.append(dict(code='unverified_repair_window_conflict',path=str(path.relative_to(root))))
                         repairs.append(dict(path=str(path.relative_to(root)),
@@ -595,6 +598,11 @@ def render_report(task: dict) -> str:
         _json_block(_submission_route_opportunities(points)),
         '## Optimization Trajectory',
         'Every point below is a recorded observation, not proof of economic causality. Missing metrics or Alpha IDs remain unknown.']
+    if qualification_watch:
+        lines.extend(['## Independent Platform Qualification Watch',
+            'Baseline-passed completed Alphas whose measurement windows are not comparable. '
+            'A fresh complete platform check is still required; no comparison credit or approval authority.',
+            _json_block(qualification_watch)])
     if not points:
         lines.append('No measured experiment was recorded; this is not evidence of no signal.')
     for index, point in enumerate(points, 1):
