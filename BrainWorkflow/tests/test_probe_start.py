@@ -78,6 +78,24 @@ class ProbeStartTests(unittest.TestCase):
         data=json.loads(p.read_text());data['plan']['candidates'][0]['expression']='close';p.write_text(json.dumps(data))
         with self.assertRaises(ValueError):initialize_group_runtime(self.paths,group)
 
+    def test_normal_group_manifest_seals_completed_start_reconciliation_reference(self):
+        from wqb.probe_start import prepare_probe_group
+        from wqb.research_group_driver import initialize_group_runtime
+        from wqb.console_start import _write_request
+        bundle=self.bundle()
+        capture=dict(reference=dict(owner_task_id=self.task['task_id'],receipt_sha256='a'*64),result={})
+        _write_request(self.paths.run_root,{'preplanned_config':self.config})
+        with patch('wqb.campaign_pending_read.read_start_capture',return_value=capture):
+            result=prepare_probe_group(self.paths,[bundle],self.option,self.authority,self.config)
+            group=result['group'];run=self.paths.run_root/group['lanes'][0]['run_id']
+            manifest=json.loads((run/'run_manifest.json').read_text())
+            self.assertEqual(manifest['start_snapshot']['campaign_reconciliation'],capture['reference'])
+            initialize_group_runtime(self.paths,group)
+        from wqb.research_group import _digest
+        marker=json.loads((run/'runtime/group_initialization.json').read_text())
+        self.assertEqual(marker['start_manifest_sha256'],_digest(manifest))
+        self.assertEqual(group['lanes'][0]['plan_digest'],bundle['receipt_sha256'])
+
     def test_probe_does_not_exhaust_task_before_theory(self):
         from wqb.probe_start import prepare_probe_group
         # Even if the actual catalog yields fewer candidates, a promised plan
@@ -114,6 +132,71 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(client.get_json.call_count,calls)
             self.assertEqual(model.call_count,0)
             self.assertEqual(client.post_json.call_count,0)
+
+    def test_normal_start_captures_one_accepted_pending_batch_without_replaying_post(self):
+        from wqb.preplanned_start import prepare_preplanned_start
+        from wqb.console_start import _write_request
+        from tests.test_preplanned_research_acceptance import OfflineResearchTransport
+        from wqb.checker import BASELINE_REQUIRED_CHECKS
+        from wqb.campaign_pending_read import read_start_capture
+        self.config.update(retrieval_owner=dict(runs_root=str(self.paths.run_root),request_id='fictional-capture'),
+                           independent_tasks_version=1,pause_after_seal=True,live_mcp_version=1,ai_executor='codex',
+                           expression_tool_version=1,research_policy=dict(preplanned_tree_version=1,
+                           retrieval_design_version=1,expression_tool_version=1,execution_package_version=1))
+        _write_request(self.paths.run_root,dict(request_id='fictional-capture',preplanned_config=self.config))
+        old=self.bundle()
+        candidates=old['plan']['candidates']
+        identities=[c['simulation_identity'] for c in candidates]
+        ids=['a'+i[:20] for i in identities]
+        ref=dict(task_id='old',run_id='old-lane',preparation_sha256='sealed',expression_hash=identities[0])
+        source=dict(source_reference=ref,original_scope=self.scope,phase='base',
+            claim=dict(preparation_sha256='sealed',offset=0,candidates=identities),
+            plan=old['plan'],candidates=candidates,known_rows=[],pending_identities=identities,period=PERIOD,
+            original_location='https://api.worldquantbrain.com/simulations/old',read_only=True,dispatch_authority=False)
+        transport=OfflineResearchTransport({})
+        transport.progress['/simulations/old']=dict(status='COMPLETE',alpha=ids)
+        for alpha,c in zip(ids,candidates):
+            transport.details[alpha]=dict(id=alpha,regular=dict(code=c['expression']),settings=c['settings'],
+                **{'is':dict(startDate=PERIOD['start'],endDate=PERIOD['end'],sharpe=.9,fitness=.3,returns=.04,turnover=.2,
+                   checks=[dict(name=name,result='FAIL' if name=='LOW_SHARPE' else 'PASS') for name in BASELINE_REQUIRED_CHECKS])})
+        client=transport.client
+        def metadata(path):
+            if path.startswith('/operators'):return [operator('rank','rank(x)'),operator('ts_delta','ts_delta(x,d)')]
+            if path.startswith('/data-sets'):return dict(count=1,results=[dict(id='f1',category='fundamental')])
+            return dict(count=2,results=[dict(resource('f1_a'),dataset=dict(id='f1')),
+                                        dict(resource('f1_b'),dataset=dict(id='f1'))])
+        client.get_json=Mock(side_effect=metadata)
+        model=Mock(side_effect=AssertionError('model may not be called before probe'))
+        with (patch('wqb.client.WQBClient',return_value=client),
+              patch('wqb.research_campaign.project_probe_campaign',return_value=dict(reconciliation_attempts=[])),
+              patch('wqb.research_campaign.campaign_probe_backlog',return_value=dict(source_candidates=[],read_only_pending=[ref])),
+              patch('wqb.research_campaign.verify_campaign_pending_batch',return_value=source)):
+            result=prepare_preplanned_start(self.paths,self.option,self.authority,self.config,model_runner=model,
+                retrieval_model_runner=model,check_cancelled=lambda:None)
+            self.assertEqual(result['status'],'completed',result)
+            capture=read_start_capture(self.paths.run_root,self.scope)
+            self.assertEqual(capture['result']['status'],'complete')
+            self.assertEqual(len(capture['result']['rows']),len(candidates))
+            from wqb.campaign_pending_read import read_reconciled_entries
+            from wqb.research_campaign import _rebind_stage_entry
+            from wqb.research_tasks import canonical_runs_root
+            entries=read_reconciled_entries(canonical_runs_root(self.paths.run_root),capture,self.scope)
+            rebound=_rebind_stage_entry(entries[0],self.scope,source['candidates'][0]['settings'],PERIOD,old['inputs']['resources'])
+            self.assertEqual(rebound['row'],capture['result']['rows'][0])
+            self.assertEqual(rebound['source_candidate']['simulation_identity'],identities[0])
+            self.assertFalse(rebound['dispatch_authority'])
+            group=result['group'];lane=self.paths.run_root/group['lanes'][0]['run_id']
+            manifest=json.loads((lane/'run_manifest.json').read_text())
+            self.assertEqual(manifest['start_snapshot']['campaign_reconciliation'],capture['reference'])
+            calls=list(transport.calls)
+            again=prepare_preplanned_start(self.paths,self.option,self.authority,self.config,model_runner=model,
+                retrieval_model_runner=model,check_cancelled=lambda:None)
+            self.assertEqual(again['group']['group_id'],group['group_id'])
+            self.assertEqual(transport.calls,calls)
+            self.assertTrue(all(method=='GET' for method,path in calls))
+            self.assertEqual(len(calls),len(candidates)+1)
+            self.assertFalse(transport.posted)
+            model.assert_not_called()
 
     def test_real_group_reservation_requires_exact_probe_seal_and_original_start(self):
         from wqb.probe_start import prepare_probe_group

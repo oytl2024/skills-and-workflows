@@ -136,6 +136,145 @@ class ResearchCampaignTests(unittest.TestCase):
             self.assertEqual(read_task(root,task['task_id'])['status'],'stalled')
 
 
+    def test_pending_batch_reconstructs_full_frozen_slots_including_checked_siblings(self):
+        from wqb.research_campaign import verify_campaign_pending_batch
+        from tests.test_probe_plan import fixture,PERIOD
+        from tests.test_expression_tools import SCOPE
+        from wqb.probe_plan import prepare_probe_plan
+        from wqb.simulation_request_policy import CONSERVATIVE_BATCH_CEILING as width
+        from wqb.probe_plan import _digest
+        fields,ops,resources,settings=fixture()
+        plan=prepare_probe_plan(fields,ops,resources,SCOPE,settings,period=PERIOD,limit=width+1,cursor=0)
+        candidates=plan['candidates'][:width]
+        self.assertEqual(len(candidates),width)
+        identities=[c['simulation_identity'] for c in candidates]
+        checked=dict(alpha_id='checked-prefix',expression_hash=identities[0],status='CHECKED')
+        with TemporaryDirectory() as temp:
+            root=Path(temp)/'runs';root.mkdir()
+            task=create_task(root,'pending-batch',dict(scope=SCOPE))
+            task=update_task(root,task['task_id'],status='stalled')
+            run=Path(task['runs_root'])/'lane-1';run.mkdir()
+            bundle=dict(receipt_sha256='sealed',plan=plan,inputs=dict(scope=SCOPE,settings=settings,period=PERIOD))
+            ref=dict(task_id=task['task_id'],run_id=run.name,preparation_sha256='sealed',expression_hash=identities[1])
+            batch=dict(offset=0,status='accepted_unresolved',identities=identities[1:])
+            proof=dict(preparation_sha256='sealed',rows=[checked],incomplete_batches=[batch])
+            claim=dict(preparation_sha256='sealed',offset=0,candidates=identities)
+            workdir=run/'probe_runtime/batch-0';workdir.mkdir(parents=True)
+            import json
+            path=workdir/'execution.json';path.write_text(json.dumps(claim))
+            original=path.read_bytes()
+            location='https://api.worldquantbrain.com/simulations/old'
+            with (patch('wqb.probe_runtime._authority',return_value=bundle),
+                  patch('wqb.probe_runtime.read_measured_probe',return_value=proof),
+                  patch('wqb.scout_rounds._accepted_location',return_value=location) as accepted):
+                record=verify_campaign_pending_batch(root,ref,SCOPE)
+                self.assertEqual(record['candidates'],candidates)
+                self.assertEqual(record['known_rows'],[checked])
+                self.assertEqual(record['pending_identities'],identities[1:])
+                self.assertEqual(record['original_location'],location)
+                self.assertEqual(record['claim'],claim)
+                self.assertEqual(record['plan'],plan)
+                self.assertEqual(record['period'],PERIOD)
+                self.assertFalse(record['dispatch_authority'])
+                self.assertTrue(record['read_only'])
+                self.assertEqual(set(call.args[1] for call in accepted.call_args_list),set(identities))
+                path.write_text(json.dumps(dict(claim,candidates=list(reversed(identities)))))
+                with self.assertRaises(ValueError):
+                    verify_campaign_pending_batch(root,ref,SCOPE)
+                path.write_bytes(original)
+                accepted.side_effect=lambda run,identity: location if identity!=identities[-1] else location+'-foreign'
+                with self.assertRaises(ValueError):
+                    verify_campaign_pending_batch(root,ref,SCOPE)
+                accepted.side_effect=None
+                batch['identities']=identities[1:-1]
+                with self.assertRaises(ValueError):
+                    verify_campaign_pending_batch(root,ref,SCOPE)
+            self.assertEqual(path.read_bytes(),original)
+            self.assertEqual(read_task(root,task['task_id'])['status'],'stalled')
+
+
+    def test_reverse_pending_batch_uses_its_own_original_claim(self):
+        from wqb.research_campaign import verify_campaign_pending_batch
+        from tests.test_probe_plan import fixture,PERIOD
+        from tests.test_expression_tools import SCOPE
+        from wqb.probe_plan import prepare_probe_plan
+        import json
+        fields,ops,resources,settings=fixture()
+        base=prepare_probe_plan(fields,ops,resources,SCOPE,settings,period=PERIOD,limit=1,cursor=0)
+        reverse=prepare_probe_plan(fields,ops,resources,SCOPE,settings,period=PERIOD,limit=2,cursor=1,
+            excluded=[base['candidates'][0]['simulation_identity']])
+        ids=[c['simulation_identity'] for c in reverse['candidates']]
+        with TemporaryDirectory() as temp:
+            root=Path(temp)/'runs';root.mkdir()
+            task=update_task(root,create_task(root,'reverse-pending',dict(scope=SCOPE))['task_id'],status='stalled')
+            run=Path(task['runs_root'])/'lane-1';run.mkdir()
+            bundle=dict(receipt_sha256='base-seal',plan=base,inputs=dict(scope=SCOPE,settings=settings,period=PERIOD))
+            ref=dict(task_id=task['task_id'],run_id=run.name,preparation_sha256='base-seal',expression_hash=ids[0])
+            proof=dict(preparation_sha256='base-seal',rows=[],reverse_plan=reverse,
+                incomplete_batches=[dict(offset=0,phase='reverse',status='accepted_unresolved',identities=ids)])
+            workdir=run/'probe_runtime/reverse/batch-0';workdir.mkdir(parents=True)
+            (workdir.parent/'plan.json').write_text(json.dumps(dict(plan=reverse,receipt_sha256='reverse-seal')))
+            claim=dict(preparation_sha256='reverse-seal',offset=0,candidates=ids)
+            (workdir/'execution.json').write_text(json.dumps(claim))
+            with (patch('wqb.probe_runtime._authority',return_value=bundle),
+                  patch('wqb.probe_runtime.read_measured_probe',return_value=proof),
+                  patch('wqb.scout_rounds._accepted_location',return_value='https://api.worldquantbrain.com/simulations/old')):
+                read=verify_campaign_pending_batch(root,ref,SCOPE)
+                self.assertEqual(read['phase'],'reverse')
+                self.assertEqual(read['claim'],claim)
+                self.assertEqual(read['candidates'],reverse['candidates'])
+                (workdir/'execution.json').write_text(json.dumps(dict(claim,preparation_sha256='base-seal')))
+                with self.assertRaises(ValueError):
+                    verify_campaign_pending_batch(root,ref,SCOPE)
+
+    def test_sealed_capture_projects_recovered_identity_without_double_counting(self):
+        from wqb.research_campaign import project_probe_campaign
+        from tests.test_probe_plan import PERIOD
+        from tests.test_expression_tools import SCOPE
+        import json
+        with TemporaryDirectory() as temp:
+            root=Path(temp)/'runs';root.mkdir()
+            items={};tasks=[]
+            settings=dict(region='USA',delay=1,universe='TOP3000')
+            for i in range(2):
+                t=create_task(root,f'capture-projection-{i}',dict(scope=SCOPE))
+                owner=Path(t['runs_root']);groupdir=owner/'research_groups'/f'group-{i}'
+                lane=owner/f'lane-{i}';prep=lane/'runtime/probe_preparation.json'
+                prep.parent.mkdir(parents=True);prep.write_text('{}')
+                (lane/'run_manifest.json').write_text('{}')
+                t=update_task(root,t['task_id'],status='completed_no_candidate',group_dir=str(groupdir))
+                tasks.append(t);items[lane]=dict(task=t,group=dict(group_dir=str(groupdir),lanes=[dict(run_id=lane.name)]))
+            original,captured=tasks
+            old=Path(original['runs_root'])/'lane-0';new=Path(captured['runs_root'])/'lane-1'
+            ref=dict(task_id=original['task_id'],run_id=old.name,preparation_sha256='seal-0',expression_hash='recovered')
+            row=dict(alpha_id='A',expression_hash='recovered',scope=SCOPE,settings=settings,
+                     measurement_period=PERIOD,test_period=PERIOD,status='CHECKED',
+                     metrics=dict(sharpe=1.2,fitness=.6,returns=.05,turnover=.2))
+            capture=dict(reference=dict(owner_task_id=captured['task_id'],receipt_sha256='a'*64),
+                     result=dict(source_reference=ref,source_claim=dict(offset=0),source_phase='base',
+                                rows=[row],pending_identities=['pending'],status='partial',errors=[]))
+            entry=dict(row=row,source_reference=dict(ref,source_kind='reconciled_probe',capture_task_id=captured['task_id']),
+                original_scope=SCOPE,kind='reconciled_probe')
+            def authority(lane,readonly=False):
+                return dict(receipt_sha256='seal-0' if lane==old else 'seal-1',
+                    inputs=dict(scope=SCOPE,settings=settings,period=PERIOD))
+            def proof(lane,allow_partial):
+                return dict(preparation_sha256='seal-0' if lane==old else 'seal-1',
+                    rows=[],evidence=[],result=dict(status='awaiting_evidence'),
+                    incomplete_batches=[dict(offset=0,status='accepted_unresolved',identities=['recovered','pending'])] if lane==old else [])
+            with (patch('wqb.research_group.read_group',side_effect=lambda p:next(x['group'] for x in items.values()
+                    if x['group']['group_dir']==str(p))),
+                  patch('wqb.probe_runtime._authority',side_effect=authority),
+                  patch('wqb.probe_runtime.read_measured_probe',side_effect=proof),
+                  patch('wqb.campaign_pending_read.read_sealed_capture',side_effect=lambda p:capture if p==new else None),
+                  patch('wqb.campaign_pending_read.read_reconciled_entries',return_value=[entry])):
+                projection=project_probe_campaign(root,SCOPE,settings,PERIOD)
+            self.assertEqual(len(projection['observations']),1)
+            self.assertEqual(projection['observations'][0]['source_reference'],entry['source_reference'])
+            self.assertEqual([x['identities'] for x in projection['pending']],[['pending']])
+            self.assertEqual(len(projection['reconciliation_attempts']),1)
+            self.assertFalse(projection['dispatch_authority'])
+
     def test_backlog_keeps_pending_and_negative_candidates_without_claiming_readiness(self):
         from wqb.research_campaign import campaign_probe_backlog
         from types import SimpleNamespace

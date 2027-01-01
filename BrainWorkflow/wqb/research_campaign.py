@@ -94,7 +94,8 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
     root=canonical_runs_root(root)
     result=dict(region=scope['region'],delay=scope['delay'],dispatch_authority=False,
                 attempts=[],observations=[],pending=[],unscorable=[],technical_rejections=[],quarantined=[],carried_sources=[],
-                stage_observations=[],stage_hints=[],stage_quarantined=[])
+                stage_observations=[],stage_hints=[],stage_quarantined=[],reconciliation_attempts=[])
+    recovered_keys=set();capture_owners=set()
     for task in list_tasks(root):
         selection=task.get('selection',{})
         if not _same_campaign(scope,selection.get('scope')):continue
@@ -120,6 +121,36 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
                 if run.parent!=owner:raise ValueError('campaign lane outside owner')
                 if not _safe(run/'runtime/probe_preparation.json').is_file():continue
                 original=_authority(run,readonly=True)
+                if task['status'] in TERMINAL and task_id not in capture_owners and (run/'run_manifest.json').is_file():
+                    try:
+                        from wqb.campaign_pending_read import read_sealed_capture,read_reconciled_entries
+                        from wqb.probe_plan import unscorable_probe_reason
+                        capture=read_sealed_capture(run)
+                        if capture is not None:
+                            receipt=capture['result']
+                            entries=read_reconciled_entries(root,capture,scope)
+                            for entry in entries:
+                                row=entry['row'];source=entry['source_reference']
+                                key=(source['task_id'],source['run_id'],row['expression_hash'])
+                                if key in recovered_keys:continue
+                                recovered_keys.add(key)
+                                same_scope={k:v for k,v in entry['original_scope'].items() if k!='as_of'}=={
+                                    k:v for k,v in scope.items() if k!='as_of'}
+                                observation=dict(task_id=source['task_id'],run_id=source['run_id'],
+                                    preparation_sha256=source['preparation_sha256'],row=row,
+                                    source_reference=source,known_nominal=False,
+                                    comparable=same_scope and row['settings']==settings and row['test_period']==period,
+                                    requires_resource_revalidation=True)
+                                (result['unscorable'] if unscorable_probe_reason(row) is not None
+                                    else result['observations']).append(observation)
+                            result['reconciliation_attempts'].append(dict(capture_reference=capture['reference'],
+                                source_reference=receipt['source_reference'],source_claim=receipt['source_claim'],
+                                source_phase=receipt['source_phase'],status=receipt['status'],
+                                recovered_identities=[r['expression_hash'] for r in receipt['rows']],
+                                pending_identities=receipt['pending_identities']))
+                            capture_owners.add(task_id)
+                    except (OSError,ValueError,KeyError,TypeError,RuntimeError,AttributeError,RecursionError) as error:
+                        result['stage_quarantined'].append(dict(ref,error_type=type(error).__name__))
                 proof=read_measured_probe(run,allow_partial=True)
                 inputs=original['inputs']
                 if (include_stage_hints and task['status'] in TERMINAL
@@ -181,6 +212,13 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
                     for identity in proof.get('technical_rejections',[]))
             except (OSError,ValueError,KeyError,TypeError,RuntimeError,AttributeError,RecursionError) as error:
                 result['quarantined'].append(dict(ref,error_type=type(error).__name__))
+    # A recovered measurement belongs to the original charged identity.
+    # Its old unresolved batch is still immutable, but the campaign projection
+    # must not request the now-proven sibling again as unmeasured.
+    result['pending']=[dict(item,identities=[identity for identity in item['identities']
+        if (item['task_id'],item['run_id'],identity) not in recovered_keys])
+        if item['status']=='accepted_unresolved' else item for item in result['pending']]
+    result['pending']=[item for item in result['pending'] if item['identities']]
     return result
 
 
@@ -393,6 +431,9 @@ def _stage_source_artifacts(run,entry):
 
 
 def _read_stage_source(root,reference,*,stage_seal=None):
+    if isinstance(reference,dict) and reference.get('source_kind')=='reconciled_probe':
+        from wqb.campaign_pending_read import read_reconciled_source
+        return read_reconciled_source(root,reference,stage_seal=stage_seal)
     from wqb.research_tasks import read_task,TERMINAL
     from wqb.probe_runtime import _authority
     if (not isinstance(reference,dict) or set(reference)!={'task_id','run_id','preparation_sha256','expression_hash','alpha_id','row_sha256','source_kind'}
@@ -508,12 +549,8 @@ def verify_campaign_probe_source(root,reference,scope,settings,period,resources,
                 original_location=location,submission_qualified=False)
 
 
-def verify_campaign_pending_source(root,reference,scope):
-    """Resolve only a positively accepted, unresolved historical simulation.
-
-    The returned original candidate and location are for a bounded read-only
-    reconciliation, never a simulation POST or mutation of the old task.
-    """
+def _pending_source_context(root,reference,scope):
+    """Authenticate the original terminal owner and accepted unresolved identity."""
     from wqb.research_tasks import read_task,TERMINAL
     from wqb.probe_runtime import _authority,read_measured_probe
     from wqb.scout_rounds import _accepted_location
@@ -539,7 +576,65 @@ def verify_campaign_pending_source(root,reference,scope):
                 if c['simulation_identity']==identity]
     if len(candidates)!=1:raise ValueError('pending candidate identity missing or ambiguous')
     location=_accepted_location(run,identity)
-    return dict(source_reference=reference,candidate=candidates[0],original_location=location,
+    return run,bundle,proof,batches[0],candidates[0],location
+
+
+def verify_campaign_pending_source(root,reference,scope):
+    """Resolve only a positively accepted, unresolved historical simulation.
+
+    The returned original candidate and location are for a bounded read-only
+    reconciliation, never a simulation POST or mutation of the old task.
+    """
+    _,_,_,_,candidate,location=_pending_source_context(root,reference,scope)
+    return dict(source_reference=reference,candidate=candidate,original_location=location,
+                read_only=True,dispatch_authority=False)
+
+
+def verify_campaign_pending_batch(root,reference,scope):
+    """Reconstruct every original batch slot; already checked siblings are not lost.
+
+    A batch-level poll must match the complete frozen candidate set, not the
+    subset that still lacks checks. This returns read authority only, never
+    a new simulation plan or a current measured anchor.
+    """
+    from wqb.research_group import _read
+    from wqb.scout_rounds import _accepted_location
+    from wqb.simulation_request_policy import CONSERVATIVE_BATCH_CEILING
+    run,bundle,proof,batch,_,location=_pending_source_context(root,reference,scope)
+    phase=batch.get('phase','base')
+    if phase=='base':
+        source=bundle;workroot=_safe(run/'probe_runtime')
+    elif phase=='reverse':
+        workroot=_safe(run/'probe_runtime/reverse')
+        saved=_read(_safe(workroot/'plan.json'),max_bytes=16_000_000)
+        if saved['plan']!=proof.get('reverse_plan'):
+            raise ValueError('pending reverse plan changed after verification')
+        source=dict(plan=saved['plan'],receipt_sha256=saved['receipt_sha256'])
+    else:
+        raise ValueError('unknown pending probe phase')
+    plan=source['plan'];offset=batch['offset'];width=CONSERVATIVE_BATCH_CEILING
+    if (type(offset) is not int or not 0<=offset<len(plan['candidates']) or offset%width):
+        raise ValueError('pending batch offset is not an original frozen batch')
+    candidates=plan['candidates'][offset:offset+width]
+    identities=[c['simulation_identity'] for c in candidates]
+    claim=dict(preparation_sha256=source['receipt_sha256'],offset=offset,candidates=identities)
+    workdir=_safe(workroot/f'batch-{offset}')
+    if (_read(_safe(workdir/'execution.json'))!=claim
+            or _safe(workdir/'checked.json').exists() or _safe(workdir/'technical_rejection.json').exists()):
+        raise ValueError('pending original execution binding changed')
+    if len(set(identities))!=len(identities) or {_accepted_location(run,i) for i in identities}!={location}:
+        raise ValueError('pending original batch does not own one exact accepted location')
+    known=[row for row in proof['rows']+proof.get('unscorable',[]) if row['expression_hash'] in identities]
+    known_ids=[r['expression_hash'] for r in known]
+    pending=[i for i in identities if i not in known_ids]
+    if (len(set(known_ids))!=len(known_ids) or len({r['alpha_id'] for r in known})!=len(known)
+            or any(r.get('status')!='CHECKED' for r in known)
+            or pending!=batch['identities'] or reference['expression_hash'] not in pending
+            or plan['measurement_period']!=bundle['inputs']['period']):
+        raise ValueError('pending original batch membership or measurement period changed')
+    return dict(source_reference=reference,original_scope=bundle['inputs']['scope'],
+                phase=phase,claim=claim,plan=plan,candidates=candidates,known_rows=known,
+                pending_identities=pending,period=plan['measurement_period'],original_location=location,
                 read_only=True,dispatch_authority=False)
 
 

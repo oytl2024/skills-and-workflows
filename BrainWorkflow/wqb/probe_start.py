@@ -68,6 +68,12 @@ def _manifest(paths,run,bundle,selected_option,config,scope,period,policy,now):
         probe_preparation_sha256=bundle['receipt_sha256'],
         benchmark_rulebook=dict(path='script/default-benchmark-rules-v1',
             sha256=benchmark_rulebook_digest(rules), rules=[benchmark_rule_to_dict(r) for r in rules]))
+    from wqb.campaign_pending_read import read_start_capture
+    capture=read_start_capture(paths.run_root,scope)
+    if capture is not None:
+        # Independent group initialization binds this historical read receipt
+        # without changing the current lane's probe plan or simulation budget.
+        snapshot['campaign_reconciliation']=capture['reference']
     return dict(run_id=run.name, knowledge_root=str(Path(paths.knowledge_root).resolve()),
         selected_option_id=selected_option['option_id'], selected_scope=scope,
         objective=selected_option.get('title',selected_option['option_id']),
@@ -199,7 +205,21 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
         cursor=int(_digest(owner)[:8],16)
         from wqb.research_campaign import (project_probe_campaign,campaign_probe_backlog,
             collect_campaign_source_preparation,campaign_source_bundle)
-        backlog=campaign_probe_backlog(canonical,project_probe_campaign(canonical,scope,build_settings(config),period,include_stage_hints=True))
+        campaign=project_probe_campaign(canonical,scope,build_settings(config),period,include_stage_hints=True)
+        backlog=campaign_probe_backlog(canonical,campaign)
+        from wqb.campaign_pending_read import (read_start_capture,select_pending_reference,
+            capture_pending_read,respect_capture_cooldown)
+        capture=read_start_capture(root,scope)
+        reconciliation_client=None
+        if capture is None:
+            ref=select_pending_reference(canonical,backlog['read_only_pending'],
+                campaign.get('reconciliation_attempts',[]),scope,build_settings(config),period)
+            if ref is not None:
+                reconciliation_client=WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory)
+                capture_pending_read(root,scope,ref,reconciliation_client,check_cancelled=check_cancelled)
+                capture=read_start_capture(root,scope)
+        if capture is not None:
+            respect_capture_cooldown(capture,check_cancelled)
         available=[x for x in backlog['source_candidates'] if x['next_stage'] in ('repair_candidate','scout_candidate')]
         selected=set();attempted_refs=set()
         bundles=[]
@@ -209,7 +229,8 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
             if receipt.exists():
                 bundle=verify_probe_preparation(_read(receipt,max_bytes=16_000_000),root=canonical)
             else:
-                client=WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory)
+                client=(reconciliation_client if index==0 and reconciliation_client is not None else
+                        WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory))
                 bundle=None
                 attempted=0;spent_requests=0
                 for source in available:
