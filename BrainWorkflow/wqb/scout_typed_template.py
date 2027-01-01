@@ -142,7 +142,7 @@ def _bucket_boundary_valid(name,values):
     except (InvalidOperation,ValueError):return False
 
 
-def lower_typed_template(proposed,parent,catalog,cards,*,max_proxies=MAX_PROXIES):
+def lower_typed_template(proposed,parent,catalog,cards,*,max_proxies=MAX_PROXIES,semantic_cards=False):
     """Validate nested syntax, resolve semantic slots, emit one concrete graph.
 
     Exact field selection happens here, after the model. Semantics of a class
@@ -161,7 +161,7 @@ def lower_typed_template(proposed,parent,catalog,cards,*,max_proxies=MAX_PROXIES
     slot_specs={};roles=[];matches={};indexes={};nodes=[];fingerprints={};used=set();param_specs={};op_bindings=[];operator_axes={};families=operator_families(cards)
     for slot in slots:
         if not isinstance(slot,dict) or set(slot)!=SLOT_KEYS or not ID.fullmatch(slot['id']) or slot['id'] in slot_specs or len(slot['meaning'].encode())>MAX_SLOT_TEXT:raise ValueError('invalid/duplicate semantic variable slot')
-        s={k:v for k,v in slot.items() if k!='id'};choices=match_fields(catalog,s,limit=max_proxies)
+        s={k:v for k,v in slot.items() if k!='id'};choices=match_fields(catalog,s,limit=max_proxies,semantic_cards=semantic_cards)
         if not choices:raise ValueError('no source-observed semantic field matches '+slot['id'])
         slot_specs[slot['id']]=slot;matches[slot['id']]=choices;indexes[slot['id']]=len(roles)
         roles.append(dict(meaning=slot['meaning'],projection='raw',proxies=[dict(dataset=f['dataset_id'],field=f['field_id']) for f in choices]))

@@ -676,6 +676,10 @@ class ProbeStartTests(unittest.TestCase):
                 if typed_template_case:
                     task_context=json.loads(output_path.with_name(output_path.name.replace('audit-result-','audit-input-')).read_bytes())['context']
                     self.assertIn('parent_only',task_context['available_ablation_options'])
+                    self.assertIn('semantic_card_evidence',task_context)
+                    if typed_family_case or ablation_case:
+                        self.assertTrue(task_context['semantic_card_evidence'])
+                        self.assertTrue(all(not v['equivalence_proved'] and v['primary_definition'] for cards in task_context['semantic_card_evidence'].values() for v in cards))
                     if typed_family_case:
                         self.assertEqual(len(task_context['compiled_candidates']),2,dict(claim=json.loads((lane/'scout_rounds'/'round-1'/'claim.json').read_bytes())['limits'], bindings=task_context.get('operator_bindings'),candidates=task_context['compiled_candidates']))
                         self.assertIn('rank(',str(task_context['compiled_candidates']));self.assertIn('zscore(',str(task_context['compiled_candidates']))
@@ -722,6 +726,7 @@ class ProbeStartTests(unittest.TestCase):
                 self.assertEqual(set(schema['required']),{'action','hypothesis','variables','template'})
                 self.assertNotIn('f1_a',argv[-1]);self.assertNotIn('f1_b',argv[-1]);self.assertIn('temporal_change',argv[-1]);self.assertIn('skill',argv[-1])
                 self.assertIn('abstract_signature',argv[-1]);self.assertIn('parent_part',argv[-1]);self.assertNotIn('parent_variable',argv[-1])
+                self.assertIn('semantic_card_count',argv[-1]);self.assertIn('primary economic measurement',argv[-1])
                 hypothesis=dict(omission='a complementary observable condition or change of measurement',mechanism='changes convey new information',fixed_variables='original predictor fixed',state_a='the relevant measurement increases',state_b='the relevant measurement decreases',expected_return_a_vs_b='conditional',alternative='noise',falsifier='no incremental measured performance')
                 if ablation_case or typed_family_case:
                     source_is_news=source=='f1_b'

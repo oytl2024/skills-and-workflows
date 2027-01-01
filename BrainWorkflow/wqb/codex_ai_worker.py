@@ -659,8 +659,8 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
     if compact_fields is not None:
         from wqb.compact_tree import instructions_for
         if typed_wire:
-            from wqb.scout_semantic_search import typed_template_instructions
-            prompt=typed_template_instructions()+compact_data
+            from wqb.scout_semantic_search import typed_template_instructions,cards_model_task
+            prompt=typed_template_instructions(semantic_cards=cards_model_task(retrieval_task))+compact_data
         else:prompt = instructions_for(retrieval_task) + compact_data
     if len(prompt.encode('utf-8')) > MAX_RENDERED_INPUT_BYTES:
         raise ValueError("oversized rendered checkpoint prompt; compile concise input")

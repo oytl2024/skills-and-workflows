@@ -108,6 +108,28 @@ class SemanticSearchTests(unittest.TestCase):
         self.assertEqual(prior['expression'],'negation(temporal_change(slot("historical_v0"),5))')
         self.assertEqual(prior['reference'],'historical_only');self.assertNotIn('unknown_field',str(prior))
 
+    def test_new_cards_policy_binds_only_primary_measure_and_replays_legacy(self):
+        from wqb.scout_semantic_search import typed_model_task
+        self.task['identity']['design_contract']=dict(model_wire='semantic_template_cards')
+        direct=field('liq_field','Relative trading liquidity of a security compared to its peers or market.',dataset='a')
+        proxy=field('volume_field','Trailing 5-day option trading volume, used for liquidity assessment.',dataset='b')
+        self.b.responses.append(response('get_datafields',dict(count=2,results=[direct,proxy])))
+        self.assertTrue(typed_model_task(self.task))
+        data=typed_planning_context(self.task,self.b.query,self.b.records)
+        self.assertGreaterEqual(data['semantic_field_index']['categories']['market.liquidity']['semantic_card_count'],2)
+        self.assertNotIn('liq_field',json.dumps(data))
+        slot=dict(id='liq',category='market.liquidity',meaning='Relative trading liquidity of a security compared to peers.',required_terms=['liquidity'],excluded_terms=[],field_type='MATRIX')
+        draft=dict(action='fork',hypothesis=H,variables=[slot],template='product_interaction(parent, slot("liq"))')
+        proof=resolve_template_draft(self.task,draft,self.b.records(),query=self.b.query,read_records=self.b.records,max_queries=1)
+        self.assertEqual(proof['graph']['roles'][0]['proxies'],[dict(dataset='a',field='liq_field')])
+        self.assertIn('semantic_card',proof['slot_matches']['liq'][0])
+        self.assertEqual(resolve_template_draft(self.task,draft,self.b.records(),proof=proof),proof)
+        old=deepcopy(self.task);old['identity']['design_contract']['model_wire']='semantic_template'
+        legacy=resolve_template_draft(old,draft,self.b.records())
+        self.assertEqual(len(legacy['graph']['roles'][0]['proxies']),2)
+        self.assertNotIn('semantic_card',legacy['slot_matches']['liq'][0])
+        self.assertEqual(resolve_template_draft(old,draft,self.b.records(),proof=legacy),legacy)
+
     def test_bound_draft_resolution_replays_from_observed_resources_no_new_queries(self):
         typed_planning_context(self.task,self.b.query,self.b.records)
         draft=dict(action='fork',hypothesis=H,variables=[self.slot],template='product_interaction(parent, slot("news"))')

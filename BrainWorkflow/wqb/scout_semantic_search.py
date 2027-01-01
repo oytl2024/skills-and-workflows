@@ -44,7 +44,7 @@ def _slot(slot):
     return {k:v for k,v in slot.items() if k!='id'}
 
 
-def search_semantic_slots(scope,variables,query,read_records,*,max_queries=MAX_SCOPE_SEARCH_QUERIES,index_catalog=None):
+def search_semantic_slots(scope,variables,query,read_records,*,max_queries=MAX_SCOPE_SEARCH_QUERIES,index_catalog=None,semantic_cards=False):
     """Script-only bounded semantic searches, then match exact descriptions.
 
     Query terms are the selected semantic requirements, not field names.
@@ -55,11 +55,11 @@ def search_semantic_slots(scope,variables,query,read_records,*,max_queries=MAX_S
     if not isinstance(variables,list) or len(variables)>4:raise ValueError('bounded semantic variables required')
     specs=[_slot(v) for v in variables];catalog,_,_=_observed(read_records(),scope)
     # Validate every semantic slot even before making an external lookup.
-    for s in specs:match_fields(catalog,s,limit=4)
+    for s in specs:match_fields(catalog,s,limit=4,semantic_cards=semantic_cards)
     # Round robin so the first variable cannot consume the whole query allowance.
     terms=[sorted(set(s['required_terms']),key=lambda v:(-len(v.strip()),v.casefold()))[:2] for s in specs]
     if index_catalog is not None and index_catalog['scope']!=scope:raise ValueError('semantic search index scope differs')
-    indexed=[match_fields(index_catalog,s,limit=4) if index_catalog is not None else [] for s in specs]
+    indexed=[match_fields(index_catalog,s,limit=4,semantic_cards=semantic_cards) if index_catalog is not None else [] for s in specs]
     attempted=set();spent=0
     for i in range(2):
         for j,s in enumerate(specs):
@@ -73,7 +73,7 @@ def search_semantic_slots(scope,variables,query,read_records,*,max_queries=MAX_S
             if choice is not None:
                 k=('exact',choice['dataset_id'],choice['field_id']);args=dict(dataset_id=k[1],search=k[2],limit=6,offset=0)
             else:
-                if i>=len(terms[j]) or (i and len(match_fields(catalog,s,limit=4))>=2):continue
+                if i>=len(terms[j]) or (i and len(match_fields(catalog,s,limit=4,semantic_cards=semantic_cards))>=2):continue
                 term=terms[j][i].strip();k=('semantic',term.casefold());args=dict(search=term,limit=12,offset=0)
             if k in attempted:continue
             attempted.add(k);spent+=1
@@ -82,7 +82,7 @@ def search_semantic_slots(scope,variables,query,read_records,*,max_queries=MAX_S
             query('get_datafields',args)
             catalog,_,_=_observed(read_records(),scope)
     for s in specs:
-        if not match_fields(catalog,s,limit=4):raise ValueError('no scoped field description satisfies semantic variable: '+s['meaning'][:120])
+        if not match_fields(catalog,s,limit=4,semantic_cards=semantic_cards):raise ValueError('no scoped field description satisfies semantic variable: '+s['meaning'][:120])
     return catalog
 
 
@@ -336,7 +336,7 @@ def typed_planning_context(task,query,read_records):
     kinds={(f['dataset_id'],f['field_id']):f['field_type'] for f in cat['fields']}
     if any(kinds.get((d,f))!=t for d,f,t in fields):raise ValueError('parent exact field metadata missing or type changed')
     # One scoped dataset family page offers taxonomy labels, never field IDs.
-    page=query('get_datasets',dict(limit=24));index=semantic_field_index(_merged_index(cat,available_scope_index(task)))
+    page=query('get_datasets',dict(limit=24));index=semantic_field_index(_merged_index(cat,available_scope_index(task)),semantic_cards=cards_model_task(task))
     for item in page.get('items',[]):
         category=item.get('category',{});sub=item.get('subcategory',{})
         a=category.get('id') if isinstance(category,dict) else None;b=sub.get('id') if isinstance(sub,dict) else None
@@ -351,16 +351,41 @@ def typed_planning_context(task,query,read_records):
     data=dict(scope=scope,measurement_period=brief['measurement_period'],scout_fork_limit=brief['scout_fork_limit'],
               feedback=feedback,operators=_operator_index(cards),operator_columns=['name','platform_signature','abstract_signature','binding_status','description'],operator_families=operator_families(cards),semantic_field_index=index,skill=_strip_field_ids(guidance['text'],identities),
               remaining_model_lookups=0,script_binding='Script searches selected semantic slots after your template. Do not choose concrete dataset or field IDs.')
-    if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
-        for card in data['operators']:
-            if not ('Implicit:' in card[-1] or 'XOR' in card[-1]):card[-1]=card[-1][:35]
-    if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
-        for row in feedback.get('attempts',[]):row.pop('abstract_expression',None)
-    if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
-        for card in data['operators']:
-            if not ('Implicit:' in card[-1] or 'XOR' in card[-1]):card[-1]=''
-        for entry in data['semantic_field_index']['categories'].values():
-            entry.pop('meaning',None);entry.pop('definition_terms',None)
+    if cards_model_task(task):
+        # Preserve every category and every operator contract. A concise
+        # row schema removes repeated property names before shedding examples.
+        size=lambda:len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())
+        if size()>MAX_CONTEXT_BYTES:
+            for card in data['operators']:
+                if not ('Implicit:' in card[-1] or 'XOR' in card[-1]):card[-1]=''
+            index['category_columns']=['observed_count','storage_types','semantic_card_count','semantic_card_examples']
+            index['semantic_card_example_columns']=['primary_definition','forms','objects','horizon','storage_type','count']
+            index['categories']={name:[entry['observed_count'],entry.get('storage_types',{}),entry.get('semantic_card_count',0),
+                [[e['primary_definition'][:75],e['forms'],e['objects'],e['horizon'],e['storage_type'],e['count']] for e in entry.get('semantic_card_examples',[])[:1]]]
+                for name,entry in index['categories'].items()}
+            index.pop('scope',None)  # already identical in the task header
+        if size()>MAX_CONTEXT_BYTES:
+            for name,entry in index['categories'].items():
+                if name.startswith('source.'):entry[3]=[]
+        if size()>MAX_CONTEXT_BYTES:
+            for row in feedback.get('attempts',[]):row.pop('abstract_expression',None)
+        if size()>MAX_CONTEXT_BYTES:
+            # Keep category/count/storage shape, and remove the least
+            # observed representative examples first. Search is still open.
+            for name,entry in sorted(index['categories'].items(),key=lambda kv:(kv[1][0],kv[0])):
+                entry[3]=[]
+                if size()<=MAX_CONTEXT_BYTES:break
+    else:
+        if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
+            for card in data['operators']:
+                if not ('Implicit:' in card[-1] or 'XOR' in card[-1]):card[-1]=card[-1][:35]
+        if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
+            for row in feedback.get('attempts',[]):row.pop('abstract_expression',None)
+        if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
+            for card in data['operators']:
+                if not ('Implicit:' in card[-1] or 'XOR' in card[-1]):card[-1]=''
+            for entry in data['semantic_field_index']['categories'].values():
+                entry.pop('meaning',None);entry.pop('definition_terms',None)
     if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:raise ValueError('typed Scout essential context exceeds bound')
     return data
 
@@ -372,17 +397,18 @@ def resolve_template_draft(task,proposed,records,*,query=None,read_records=None,
         n=len(proof['resource_response_sha256s']);records=records[:n]
     elif proposed.get('action')=='fork' and query is not None:
         if read_records is None:raise ValueError('semantic resolver requires task-owned raw response reader')
-        search_semantic_slots(scope,proposed['variables'],query,read_records,max_queries=max_queries,index_catalog=available_scope_index(task));records=read_records()
+        search_semantic_slots(scope,proposed['variables'],query,read_records,max_queries=max_queries,index_catalog=available_scope_index(task),semantic_cards=cards_model_task(task));records=read_records()
     cat,cards,digests=_observed(records,scope)
     parent_ast=expression_ast(parent['expression'],dict(field_rows=[dict(dataset_id=d,field_id=f,field_type=t) for d,f,t in parent['fields']]))
-    value=lower_typed_template(proposed,parent_ast,cat,cards)
+    value=lower_typed_template(proposed,parent_ast,cat,cards,semantic_cards=cards_model_task(task))
     value['resource_response_sha256s']=digests;value['draft']=deepcopy(proposed);value['resolution_sha256']=expression_digest(value)
     if proof is not None and value!=proof:raise ValueError('semantic template resolution evidence changed')
     return value
 
 
-def typed_template_instructions():
-    return ('Propose only one economic extension in the current measured scope. Output strict JSON with action, hypothesis, variables, template. '
+def typed_template_instructions(*,semantic_cards=False):
+    prefix=('Each semantic card example is a primary economic measurement, not a field ID or a closed vocabulary. Propose freely, including an unlisted concept. Define required_terms describing the primary measurement (not incidental usage); specify object/form/horizon/direction in meaning where economically necessary. The script retrieves current definitions, rejects clearly different measurements, and selects a coherent candidate family. Direction, units and timing are not assumed. ' if semantic_cards else '')
+    return (prefix+'Propose only one economic extension in the current measured scope. Output strict JSON with action, hypothesis, variables, template. '
             'Variables are semantic slots: id (local alias), category from semantic_field_index or unclassified, meaning, required_terms and excluded_terms from field definitions, field_type MATRIX/VECTOR/GROUP. '
             'Do not choose concrete field IDs, dataset IDs or arbitrary proxies. The script searches and binds them from actual scoped definitions. If a new variable is not needed, variables=[]; use parent or parent_part("0.1") to refer to exact original components. '
             'The parent expression, historical structure, and your proposed template use the SAME recursive function dialect. Copy function names and typed argument shapes from each operator abstract_signature (type labels are placeholders, not literal syntax). parent_part("path") reuses exact original components; slot("alias") references a declared semantic variable; historical_only slots are explanatory and not prebound. parent is immutable measured signal; identity(x) returns x unchanged. Functional families let the script try compatible concrete operators. '
@@ -392,8 +418,11 @@ def typed_template_instructions():
             'Use the supplied mandatory Skill experience and actual measured feedback. Explain fixed original predictors, A/B states and direction, competing explanation and falsifier. Unknown timing/units remain unknown, not invented. Stop requires a plain reason, variables=[] and template=null. Task facts (data):\n')
 
 
+def cards_model_task(task):
+    return task['identity'].get('design_contract',{}).get('model_wire')=='semantic_template_cards'
+
 def typed_model_task(task):
-    return task['identity'].get('design_contract',{}).get('model_wire')=='semantic_template'
+    return task['identity'].get('design_contract',{}).get('model_wire') in ('semantic_template','semantic_template_cards')
 
 
 def owned_records(task):

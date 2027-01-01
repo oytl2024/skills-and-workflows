@@ -557,7 +557,7 @@ def _operator_names(value) -> set:
 def _model_wire_for_config(config):
     """New ordinary incremental Scout uses semantic-only nested templates."""
     if config.get('deterministic_probe') is True and (config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout':
-        return 'semantic_template'
+        return 'semantic_template_cards'
     return None
 
 

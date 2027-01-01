@@ -334,7 +334,7 @@ def field_catalog(rows,scope,*,coverage=None):
     return dict(scope=deepcopy(scope),coverage=c,fields=fields)
 
 
-def semantic_field_index(catalog):
+def semantic_field_index(catalog,*,semantic_cards=False):
     """Model-facing semantic index, with every taxonomy family and no field ID."""
     counts=Counter(k for f in catalog['fields'] for k in f['categories'])
     categories={k:dict(observed_count=counts[k],meaning=k.replace('.',' / ').replace('_',' ')) for k in sorted(set(_TAXONOMY)|set(counts)|{'unclassified','metadata.identifier','group.other'})}
@@ -344,6 +344,9 @@ def semantic_field_index(catalog):
     for key,counts_by_type in types.items():categories[key]['storage_types']=dict(sorted(counts_by_type.items()))
     for name,terms in _TAXONOMY.items():
         categories[name]['definition_terms']=list(terms)[:5]
+    if semantic_cards:
+        from wqb.field_semantic_cards import add_semantic_card_index
+        add_semantic_card_index(categories,catalog['fields'])
     return dict(scope=deepcopy(catalog['scope']),coverage=deepcopy(catalog['coverage']),categories=categories,
                 open_semantic_search=True)
 
@@ -360,7 +363,7 @@ def _lexical_semantic_form(value):
     return text
 
 
-def match_fields(catalog,slot,*,limit):
+def match_fields(catalog,slot,*,limit,semantic_cards=False):
     """Deterministically rank by actual description evidence, never field spelling."""
     keys={'category','meaning','required_terms','excluded_terms','field_type'}
     if not isinstance(slot,dict) or set(slot)!=keys or type(limit) is not int or not 1<=limit<=50:raise ValueError('invalid semantic field slot')
@@ -383,4 +386,8 @@ def match_fields(catalog,slot,*,limit):
         result=dict(deepcopy(f),match_evidence=dict(category=slot['category'],required_terms=required,
             definition_match_only=True,timing_verified=False,units_verified=False,semantic_equivalence_proved=False))
         results.append(((-score,-f.get('coverage',0),-f.get('dateCoverage',0),f['dataset_id'],f['field_id']),result))
-    return [v for _,v in sorted(results,key=lambda x:x[0])[:limit]]
+    ordered=[v for _,v in sorted(results,key=lambda x:x[0])]
+    if semantic_cards:
+        from wqb.field_semantic_cards import coherent_field_matches
+        return coherent_field_matches(ordered,slot,limit=limit)
+    return ordered[:limit]

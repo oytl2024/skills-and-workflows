@@ -103,6 +103,24 @@ def build_audit_context(proposed,scope,parent,field_rows,*,include_compiler_sema
         context['compiler_semantics']=audit_relation_context(graph,include_effective_graph=include_effective_graph)
     return context
 
+def _semantic_card_evidence(proof):
+    # Compact, exact derivation from the sealed script-selected field family.
+    # Full descriptions remain in the independent field evidence.
+    out={}
+    for alias,rows in proof.get('slot_matches',{}).items():
+        if not rows or 'semantic_card' not in rows[0]:continue
+        out[alias]=[dict(field=row['field_id'],dataset=row['dataset_id'],
+            primary_definition=row['semantic_card']['primary_definition'][:350],
+            measurement_forms=row['semantic_card']['measurement_forms'],
+            measurement_objects=row['semantic_card']['measurement_objects'],
+            horizon_evidence=row['semantic_card']['horizon_evidence'],
+            unit_evidence=row['semantic_card']['unit_evidence'],
+            reference_evidence=row['semantic_card']['reference_evidence'],
+            direction_evidence=row['semantic_card']['direction_evidence'],
+            family_key=row['match_evidence']['coherent_family_key'],equivalence_proved=False) for row in rows]
+    return out
+
+
 def build_task_audit_context(task,proposed,*,include_compiler_semantics=True,include_effective_graph=True):
     from wqb.live_research_resources import selected_resources,verify_resources
     from wqb.retrieval_research_planning import LIVE_RESPONSES_PATH
@@ -128,6 +146,8 @@ def build_task_audit_context(task,proposed,*,include_compiler_semantics=True,inc
         context['semantic_slots']=raw_proposed['variables']
         context['semantic_resolution_sha256']=typed_proof['resolution_sha256']
         context['operator_bindings']=typed_proof['operator_bindings']
+        from wqb.scout_semantic_search import cards_model_task
+        if cards_model_task(task):context['semantic_card_evidence']=_semantic_card_evidence(typed_proof)
         if task['status']=='running':
             from wqb.retrieval_research_planning import normalize_task_scout_wire,_resolve_answer
             from wqb.scout_ablation import plan_ablation
@@ -215,7 +235,7 @@ def verify_passed_audit(directory,task):
         or not isinstance(counts,dict) or any(type(counts.get(k)) is not int or counts[k]<0 for k in PLANNING_TOKEN_FIELDS)
         or counts['cached_input_tokens']>counts['input_tokens']):
         raise ValueError('economic audit does not bind the final validated draft and measured model receipt')
-    from wqb.scout_semantic_search import typed_model_task,verify_task_template_resolution
+    from wqb.scout_semantic_search import typed_model_task,verify_task_template_resolution,cards_model_task
     if typed_model_task(task):
         resolved=verify_task_template_resolution(task,raw)
         audit=context['context']
@@ -223,6 +243,8 @@ def verify_passed_audit(directory,task):
                 or audit.get('semantic_template')!=raw['template'] or audit.get('semantic_slots')!=raw['variables']
                 or audit.get('operator_bindings')!=resolved['operator_bindings']):
             raise ValueError('typed Scout audit resolution proof differs')
+        if cards_model_task(task) and audit.get('semantic_card_evidence')!=_semantic_card_evidence(resolved):
+            raise ValueError('semantic card audit evidence differs from resolved field family')
         from wqb.expression_tools import expression_digest
         audited=[c['treatment_sha256'] for c in audit.get('compiled_candidates',[])]
         actual=[expression_digest(d['treatment']) for d in answer['designs']]
