@@ -67,40 +67,54 @@ def _ast_type(node,fields,cards):
     return cards.get(node['operator'],{}).get('output','UNKNOWN')
 
 
-def abstract_parent(parent,catalog,cards):
-    """Return a private exact AST and a model-view functional abstraction.
+ABSTRACT_BINARY_NAMES={**{v:k for k,v in COMPARISON_SIGNS.items()},'+':'additive','-':'difference','*':'product_interaction','/':'ratio'}
+ABSTRACT_UNARY_NAMES={'-':'negation','+':'identity'}
 
-    Variable aliases are local and do not expose concrete platform IDs. The
-    parent/subtree references always resolve against the untouched original AST.
+
+def abstract_call(name,args,cards):
+    """Render observed and proposed expressions in the same function dialect."""
+    card=cards.get(name)
+    if card:return card['semantic_class']+'('+','.join(args)+')'
+    return 'operator('+','.join([json.dumps(name),*args])+')'
+
+
+def abstract_parent(parent,catalog,cards,*,historical=False):
+    """Same recursive template syntax for a measured AST and model proposal.
+
+    Parent leaves are immutable and reusable by the exact same parent_part
+    selector that the compiler accepts. A non-current historical expression
+    uses declared semantic slots only as an illustration, never binding IDs.
     """
-    fields={(r['dataset_id'],r['field_id']):r for r in catalog['fields']};names={};variables=[]
-    def visit(n):
+    fields={(r['dataset_id'],r['field_id']):r for r in catalog['fields']};names={};variables=[];by_label={}
+    def visit(n,path=()):
         k=n['kind']
         if k=='field':
             pair=(n['dataset_id'],n['field_id'])
             if pair not in names:
                 row=fields.get(pair)
                 if row is None:raise ValueError('parent abstraction requires observed original field meaning')
-                label='p'+str(len(names));names[pair]=label
-                # Do not serialize actual field ID or dataset, including an
-                # accidental exact identifier appearing in the description.
+                label=('historical_v' if historical else 'p')+str(len(names));names[pair]=label
                 desc=row['description']
                 for v in pair:
                     if len(v)>2:desc=re.sub(re.escape(v),'[field]',desc,flags=re.I)
-                variables.append(dict(alias=label,categories=row['categories'],field_type=row['field_type'],
-                                      meaning=desc[:300],measurement_hints=row.get('measurement_hints',{})))
-            return 'parent_variable('+json.dumps(names[pair])+')'
+                record=dict(alias=label,categories=row['categories'],field_type=row['field_type'],
+                            meaning=desc[:300],measurement_hints=row.get('measurement_hints',{}),references=[])
+                by_label[label]=record;variables.append(record)
+            label=names[pair]
+            selector='slot('+json.dumps(label)+')' if historical else 'parent_part('+json.dumps('.'.join(map(str,path)))+')'
+            record=by_label[label]
+            if selector not in record['references']:record['references'].append(selector)
+            record.setdefault('reference',selector)
+            return selector
         if k=='literal':return json.dumps(n['value'],ensure_ascii=False)
-        if k=='unary':return ('negation' if n['operator']=='-' else 'identity')+'('+visit(n['input'])+')'
-        if k=='binary':
-            op={**{v:k for k,v in COMPARISON_SIGNS.items()},'+':'additive','-':'difference','*':'product_interaction','/':'ratio'}[n['operator']]
-            return op+'('+visit(n['left'])+','+visit(n['right'])+')'
-        c=cards.get(n['operator']);name=c['semantic_class'] if c else 'operator('+json.dumps(n['operator'])+','
-        args=[visit(a) for a in n['args']]+[key+'='+visit(v) for key,v in sorted(n['kwargs'].items())]
-        return (name+'(' if c else name)+','.join(args)+')'
+        if k=='unary':return ABSTRACT_UNARY_NAMES[n['operator']]+'('+visit(n['input'],path+(0,))+')'
+        if k=='binary':return ABSTRACT_BINARY_NAMES[n['operator']]+'('+visit(n['left'],path+(0,))+','+visit(n['right'],path+(1,))+')'
+        args=[visit(v,path+(i,)) for i,v in enumerate(n['args'])]
+        args.extend(key+'='+visit(value,path+(len(n['args'])+i,)) for i,(key,value) in enumerate(sorted(n['kwargs'].items())))
+        return abstract_call(n['operator'],args,cards)
     expression=visit(parent)
     return dict(bound_ast=deepcopy(parent),bound_ast_sha256=expression_digest(parent),
-                model_view=dict(expression=expression,variables=variables,reference='parent'))
+                model_view=dict(expression=expression,variables=variables,reference='historical_only' if historical else 'parent'))
 
 
 def _accept(type_name,actual,values):
@@ -172,11 +186,16 @@ def lower_typed_template(proposed,parent,catalog,cards,*,max_proxies=MAX_PROXIES
     def visit(n,depth=0):
         if depth>20:raise ValueError('template depth limit')
         if isinstance(n,ast.Name) and n.id=='parent':return node(dict(kind='parent'),'MATRIX')
+        if isinstance(n,ast.Name) and n.id in ('true','false'):
+            value=n.id=='true';return node(dict(kind='literal',value=value),'BOOLEAN',[value])
         if isinstance(n,ast.Constant):return node(dict(kind='literal',value=n.value),_scalar(n.value),[n.value])
         if isinstance(n,ast.UnaryOp) and isinstance(n.op,(ast.UAdd,ast.USub)) and isinstance(n.operand,ast.Constant) and type(n.operand.value) in (int,float):
             v=n.operand.value*(-1 if isinstance(n.op,ast.USub) else 1);return node(dict(kind='literal',value=v),_scalar(v),[v])
         if not isinstance(n,ast.Call) or not isinstance(n.func,ast.Name) or any(k.arg is None for k in n.keywords) or len({k.arg for k in n.keywords})!=len(n.keywords):raise ValueError('only typed named recursive calls, parent and literals are permitted')
         name=n.func.id;args=n.args
+        if name=='identity':
+            if len(args)!=1 or n.keywords:raise ValueError('identity takes one unchanged component')
+            return visit(args[0],depth+1)
         if name=='slot':
             if len(args)!=1 or n.keywords:raise ValueError('slot takes one semantic variable name')
             key=string_arg(args[0])

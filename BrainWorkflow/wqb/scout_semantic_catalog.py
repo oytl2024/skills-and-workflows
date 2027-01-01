@@ -54,11 +54,33 @@ _OPERATOR_FAMILIES={
 }
 
 
+def abstract_signature(name,parameters,output,*,variadic=False):
+    """The display grammar is the same function name used by the compiler.
+
+    Type labels are placeholders for actual nested expressions/literals, not
+    separate model syntax. All required/optional/default information comes
+    from the exact same checked contract used by the binding layer.
+    """
+    pieces=[];inserted_variadic=False
+    for p in parameters:
+        if variadic and not p['required'] and not inserted_variadic:
+            pieces.append('...:'+parameters[0]['type']);inserted_variadic=True
+        value=p['name']+':'+p['type']
+        if 'default' in p:value+='='+json.dumps(p['default'],ensure_ascii=False,separators=(',',':'))
+        elif not p['required']:value+='?'
+        pieces.append(value)
+    if variadic and not inserted_variadic:pieces.append('...:'+parameters[0]['type'])
+    return name+'('+','.join(pieces)+') -> '+output
+
+
 def operator_families(cards):
     out={}
     for name,(members,meaning) in _OPERATOR_FAMILIES.items():
         valid=[n for n in members if n in cards and cards[n]['binding_eligible'] and cards[n]['research_stage']=='general']
-        if valid:out[name]=dict(operators=valid,meaning=meaning)
+        if valid:
+            first=cards[valid[0]];required=[p for p in first['parameters'] if p['required']]
+            out[name]=dict(operators=valid,meaning=meaning,
+                           abstract_signature=abstract_signature(name,required,first['output']))
     return out
 
 
@@ -206,6 +228,7 @@ def operator_cards(rows):
                   variadic=variadic,binding_eligible=eligible,research_stage='repair' if name in ('hump','ts_target_tvr_decay') else 'general',
                   contract_status='local_typed_contract' if eligible else 'unresolved_or_unreviewed',
                   source_sha256=expression_digest(raw))
+        card['abstract_signature']=abstract_signature(card['semantic_class'],card['parameters'],output,variadic=variadic) if eligible else card['semantic_class']+'(<unresolved>) -> '+output
         if name=='bucket' and eligible:card['exclusive_named_arguments']=['range','buckets']
         if name=='inst_pnl' and eligible:
             card['implicit_datasets']=['pv1']
@@ -220,8 +243,7 @@ def render_operator_skill(cards):
     lines=['# Scoped operator structure','Current observed REGULAR signatures; local construction contracts are not empirical claims.',
            'Unresolved operators are visible but require verified binding evidence.']
     for name,c in sorted(cards.items(),key=lambda x:(str(x[1]['platform_category']),x[0])):
-        params=', '.join(p['name']+':'+p['type']+('='+str(p['default']) if 'default' in p else '') for p in c['parameters'])
-        lines.append(f"- {name}: `{c['signature']}` | {c['platform_category']} / {c['semantic_class']} | ({params}) -> {c['output']} | {c['contract_status']}")
+        lines.append(f"- {name}: `{c['signature']}` | {c['platform_category']} | abstract: `{c['abstract_signature']}` | {c['contract_status']}")
         if c.get('exclusive_named_arguments'):lines.append('  Exactly one named boundary argument: '+', '.join(c['exclusive_named_arguments'])+'; ranked MATRIX input.')
         if c.get('implicit_datasets'):lines.append('  Implicit datasets: '+', '.join(c['implicit_datasets'])+'. '+c['caution'])
         if c['description']:lines.append('  Meaning (platform description): '+' '.join(c['description'].split())[:350])

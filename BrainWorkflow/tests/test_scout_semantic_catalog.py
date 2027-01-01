@@ -26,6 +26,8 @@ class SemanticCatalogTests(unittest.TestCase):
         self.assertNotEqual(cards['ts_delta']['semantic_class'],cards['ts_mean']['semantic_class'])
         self.assertNotEqual(cards['ts_mean']['semantic_class'],cards['ts_zscore']['semantic_class'])
         self.assertEqual(cards['ts_delta']['parameters'][1]['type'],'positive_integer_window')
+        self.assertEqual(cards['ts_delta']['abstract_signature'],'temporal_change(x:MATRIX_OR_NUMBER,d:positive_integer_window) -> MATRIX')
+        self.assertIn('cross_section_clip(x:MATRIX_OR_NUMBER,std:numeric_parameter=4)',cards['winsorize']['abstract_signature'])
         self.assertEqual(cards['group_rank']['parameters'][1]['type'],'GROUP')
         self.assertEqual(cards['vec_avg']['parameters'][0]['type'],'VECTOR')
         self.assertEqual(cards['vec_avg']['output'],'MATRIX')

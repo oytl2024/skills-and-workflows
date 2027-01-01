@@ -13,7 +13,7 @@ import json
 import re
 from wqb.expression_tools import expression_ast,expression_digest
 from wqb.scout_semantic_catalog import operator_cards,field_catalog,semantic_field_index,match_fields,operator_families
-from wqb.scout_typed_template import abstract_parent,lower_typed_template,SLOT_KEYS
+from wqb.scout_typed_template import abstract_parent,abstract_call,ABSTRACT_BINARY_NAMES,ABSTRACT_UNARY_NAMES,lower_typed_template,SLOT_KEYS
 
 MAX_SCOPE_SEARCH_QUERIES=8
 MAX_CONTEXT_BYTES=28500
@@ -89,9 +89,8 @@ def search_semantic_slots(scope,variables,query,read_records,*,max_queries=MAX_S
 def _operator_index(cards):
     out=[]
     for n,c in cards.items():
-        params=','.join(p['name']+':'+p['type']+('='+str(p['default']) if 'default' in p else '') for p in c['parameters'])
-        out.append([n,c['semantic_class'],c['signature'],params+' -> '+c['output'],
-                    'bindable' if c['binding_eligible'] else 'unresolved',c.get('research_stage','general'),
+        out.append([n,c['signature'],c['abstract_signature'],
+                    ('repair_only' if c.get('research_stage')=='repair' else 'bindable') if c['binding_eligible'] else 'unresolved',
                     (' '.join(c['description'].split())[:100]+(' Implicit: '+','.join(c['implicit_datasets']) if c.get('implicit_datasets') else '')
                      +(' Named range XOR buckets; ranked input' if c.get('exclusive_named_arguments') else ''))])
     return out
@@ -100,25 +99,29 @@ def _operator_index(cards):
 def _abstract_attempt(expr,catalog,cards):
     """Use observed facts when available; unknown leaves are anonymous, never invented."""
     try:
-        resources=dict(field_rows=catalog['fields']);return abstract_parent(expression_ast(expr,resources),catalog,cards)['model_view']
+        resources=dict(field_rows=catalog['fields']);return abstract_parent(expression_ast(expr,resources),catalog,cards,historical=True)['model_view']
     except (ValueError,KeyError,TypeError,SyntaxError):
         from wqb.brain_expression_syntax import parse_expression
         try:root=parse_expression(expr)
         except (ValueError,SyntaxError,RecursionError):return dict(expression='unavailable',variables=[])
         aliases={}
+        binary={ast.Add:'+',ast.Sub:'-',ast.Mult:'*',ast.Div:'/',ast.Gt:'>',ast.GtE:'>=',ast.Lt:'<',ast.LtE:'<=',ast.Eq:'==',ast.NotEq:'!='}
         def visit(n,depth=0):
             if depth>24:return '?'
             if isinstance(n,ast.Name):
-                if n.id not in aliases:aliases[n.id]='v'+str(len(aliases))
-                return aliases[n.id]
+                if n.id not in aliases:aliases[n.id]='historical_v'+str(len(aliases))
+                return 'slot('+json.dumps(aliases[n.id])+')'
             if isinstance(n,ast.Constant):return json.dumps(n.value,ensure_ascii=False)
             if isinstance(n,ast.Call) and isinstance(n.func,ast.Name):
-                c=cards.get(n.func.id);name=c['semantic_class'] if c else 'unclassified_operator'
-                return name+'('+','.join([visit(v,depth+1) for v in n.args]+[str(k.arg)+'='+visit(k.value,depth+1) for k in n.keywords])+')'
-            if isinstance(n,(ast.UnaryOp,ast.BinOp,ast.Compare)):
-                return type(n.op if hasattr(n,'op') else n.ops[0]).__name__+'('+','.join(visit(v,depth+1) for v in ast.iter_child_nodes(n) if isinstance(v,ast.expr))+')'
+                return abstract_call(n.func.id,[visit(v,depth+1) for v in n.args]+[str(k.arg)+'='+visit(k.value,depth+1) for k in sorted(n.keywords,key=lambda k:str(k.arg))],cards)
+            if isinstance(n,ast.UnaryOp) and isinstance(n.op,(ast.UAdd,ast.USub)):
+                return ABSTRACT_UNARY_NAMES['-' if isinstance(n.op,ast.USub) else '+']+'('+visit(n.operand,depth+1)+')'
+            if isinstance(n,ast.BinOp) and type(n.op) in binary:
+                return ABSTRACT_BINARY_NAMES[binary[type(n.op)]]+'('+visit(n.left,depth+1)+','+visit(n.right,depth+1)+')'
+            if isinstance(n,ast.Compare) and len(n.ops)==1 and type(n.ops[0]) in binary:
+                return ABSTRACT_BINARY_NAMES[binary[type(n.ops[0])]]+'('+visit(n.left,depth+1)+','+visit(n.comparators[0],depth+1)+')'
             return '?'
-        return dict(expression=visit(root),variables=[dict(alias=v,category='unclassified') for v in aliases.values()])
+        return dict(expression=visit(root),variables=[dict(alias=v,category='unclassified',reference='slot('+json.dumps(v)+')') for v in aliases.values()],reference='historical_only')
 
 
 def _strip_field_ids(value,identities):
@@ -346,7 +349,7 @@ def typed_planning_context(task,query,read_records):
     for original,shown in zip(review.get('attempts',[]),feedback.get('attempts',[])):
         if isinstance(original.get('expression'),str):shown['abstract_expression']=_abstract_attempt(original['expression'],cat,cards)
     data=dict(scope=scope,measurement_period=brief['measurement_period'],scout_fork_limit=brief['scout_fork_limit'],
-              feedback=feedback,operators=_operator_index(cards),operator_columns=['name','semantic_class','platform_signature','parameter_types_and_output','binding_status','research_stage','description'],operator_families=operator_families(cards),semantic_field_index=index,skill=_strip_field_ids(guidance['text'],identities),
+              feedback=feedback,operators=_operator_index(cards),operator_columns=['name','platform_signature','abstract_signature','binding_status','description'],operator_families=operator_families(cards),semantic_field_index=index,skill=_strip_field_ids(guidance['text'],identities),
               remaining_model_lookups=0,script_binding='Script searches selected semantic slots after your template. Do not choose concrete dataset or field IDs.')
     if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
         for card in data['operators']:
@@ -382,7 +385,7 @@ def typed_template_instructions():
     return ('Propose only one economic extension in the current measured scope. Output strict JSON with action, hypothesis, variables, template. '
             'Variables are semantic slots: id (local alias), category from semantic_field_index or unclassified, meaning, required_terms and excluded_terms from field definitions, field_type MATRIX/VECTOR/GROUP. '
             'Do not choose concrete field IDs, dataset IDs or arbitrary proxies. The script searches and binds them from actual scoped definitions. If a new variable is not needed, variables=[]; use parent or parent_part("0.1") to refer to exact original components. '
-            'Template is a nested expression string using a functional operator family (script tries compatible implementations), semantic_class or exact operator name; slot("alias") references a semantic variable, parent is immutable measured signal. '
+            'The parent expression, historical structure, and your proposed template use the SAME recursive function dialect. Copy function names and typed argument shapes from each operator abstract_signature (type labels are placeholders, not literal syntax). parent_part("path") reuses exact original components; slot("alias") references a declared semantic variable; historical_only slots are explanatory and not prebound. parent is immutable measured signal; identity(x) returns x unchanged. Functional families let the script try compatible concrete operators. '
             'For example temporal_change(vector_mean(slot("event_values")),parameter("w","window","days")); conditional_selection(greater(slot("news"),0),product_interaction(parent,1.25),parent). '
             'Parameters: parameter("alias","window","days"|"weeks"|"months") or parameter("alias","scale","small"|"moderate") and threshold low/high; same alias means same parameter. Use explicit numeric constants only if meaningful. '
             'No numbered graph, no exact fields, no raw data, no further tools, no shell/network/simulation/submission. Operators with unresolved local contracts or Repair only are not auto-bound for Scout. Structural change must add economic information, conditional logic, meaningful new measurement or interaction, not cosmetic tuning. '

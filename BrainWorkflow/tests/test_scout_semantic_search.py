@@ -56,6 +56,10 @@ class SemanticSearchTests(unittest.TestCase):
         self.assertIn('fixed-variable',data['skill']);self.assertTrue(any(n=='skill' for n,_ in self.b.calls))
         self.assertNotIn('prior_signal',json.dumps(data));self.assertNotIn('new_signal',json.dumps(data))
         self.assertIn('temporal_change',data['feedback']['parent']['expression'])
+        self.assertEqual(data['feedback']['parent']['expression'],'temporal_change(parent_part("0"),5)')
+        self.assertIn('abstract_signature',data['operator_columns'])
+        abstract_col=data['operator_columns'].index('abstract_signature');row=next(r for r in data['operators'] if r[0]=='ts_delta')
+        self.assertEqual(row[abstract_col],'temporal_change(x:MATRIX_OR_NUMBER,d:positive_integer_window) -> MATRIX')
         self.assertIn('news.sentiment',data['semantic_field_index']['categories'])
         self.assertEqual(data['remaining_model_lookups'],0)
     def test_historical_semantic_index_is_scoped_hint_only_and_rebinds(self):
@@ -95,6 +99,14 @@ class SemanticSearchTests(unittest.TestCase):
             self.b=Broker()
             view=typed_planning_context(self.task,self.b.query,self.b.records)
             self.assertEqual(view['semantic_field_index']['categories']['news.sentiment']['observed_count'],0)
+
+    def test_historical_attempt_uses_same_abstract_operator_names_not_python_ast_names(self):
+        from wqb.scout_semantic_search import _abstract_attempt
+        from wqb.scout_semantic_catalog import operator_cards,field_catalog
+        cards=operator_cards([op('ts_delta','ts_delta(x,d)'),op('reverse','reverse(x)','Arithmetic')])
+        prior=_abstract_attempt('-ts_delta(unknown_field,5)',field_catalog([],SCOPE),cards)
+        self.assertEqual(prior['expression'],'negation(temporal_change(slot("historical_v0"),5))')
+        self.assertEqual(prior['reference'],'historical_only');self.assertNotIn('unknown_field',str(prior))
 
     def test_bound_draft_resolution_replays_from_observed_resources_no_new_queries(self):
         typed_planning_context(self.task,self.b.query,self.b.records)

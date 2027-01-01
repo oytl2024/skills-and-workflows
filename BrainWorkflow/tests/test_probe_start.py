@@ -721,6 +721,7 @@ class ProbeStartTests(unittest.TestCase):
                 schema=json.loads(Path(argv[argv.index('--output-schema')+1]).read_text())
                 self.assertEqual(set(schema['required']),{'action','hypothesis','variables','template'})
                 self.assertNotIn('f1_a',argv[-1]);self.assertNotIn('f1_b',argv[-1]);self.assertIn('temporal_change',argv[-1]);self.assertIn('skill',argv[-1])
+                self.assertIn('abstract_signature',argv[-1]);self.assertIn('parent_part',argv[-1]);self.assertNotIn('parent_variable',argv[-1])
                 hypothesis=dict(omission='a complementary observable condition or change of measurement',mechanism='changes convey new information',fixed_variables='original predictor fixed',state_a='the relevant measurement increases',state_b='the relevant measurement decreases',expected_return_a_vs_b='conditional',alternative='noise',falsifier='no incremental measured performance')
                 if ablation_case or typed_family_case:
                     source_is_news=source=='f1_b'

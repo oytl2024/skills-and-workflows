@@ -51,10 +51,34 @@ class TypedTemplateTests(unittest.TestCase):
         result=abstract_parent(PARENT,self.catalog,self.cards)
         self.assertEqual(result['bound_ast'],PARENT);self.assertIn('temporal_change',str(result['model_view']));self.assertNotIn('prior_signal',str(result['model_view']))
         self.assertIn('market.price',result['model_view']['variables'][0]['categories'])
-        self.assertEqual(result['model_view']['expression'],'temporal_change(parent_variable("p0"),5)')
+        self.assertEqual(result['model_view']['expression'],'temporal_change(parent_part("0"),5)')
+        self.assertEqual(result['model_view']['variables'][0]['reference'],'parent_part("0")')
+        # The displayed measured expression is the same recursive language
+        # as the proposed template, including reusable original components.
+        replay=self.wire('product_interaction('+result['model_view']['expression']+',slot("news"))')
+        proof=lower_typed_template(replay,PARENT,self.catalog,self.cards)
+        pairs=generate_graph_pairs(proof['graph'],PARENT,lambda f:f,incremental=True,role_projection=lambda f,m:(f,'scalar'))
+        self.assertTrue(all(b['args'][0]==PARENT for _,b in pairs))
         # A new measurement can refer to an original immutable component.
         bound=lower_typed_template(self.wire('product_interaction(parent, temporal_mean(parent_part("0"), parameter("w","window","weeks")))',[]),PARENT,self.catalog,self.cards)
         self.assertTrue(any(n['kind']=='parent_part' for n in bound['graph']['nodes']))
+    def test_parent_nested_operator_and_boolean_literals_share_proposal_grammar(self):
+        from tests.test_expression_tools import call,literal
+        vector=dict(kind='field',dataset_id='d',field_id='news_v')
+        parent=dict(kind='unary',operator='-',input=call('ts_delta',call('winsorize',call('vec_avg',vector)),literal(5)))
+        cards={**self.cards,**operator_cards([op('winsorize','winsorize(x, std=4)','Cross Sectional'),
+            op('normalize','normalize(x,useStd=false,limit=0.0)','Cross Sectional')])}
+        view=abstract_parent(parent,self.catalog,cards)['model_view']
+        self.assertEqual(view['expression'],'negation(temporal_change(cross_section_clip(vector_mean(parent_part("0.0.0.0"))),5))')
+        self.assertEqual(view['variables'][0]['reference'],'parent_part("0.0.0.0")')
+        # The nested parent form references exact source components and uses
+        # the same function names as proposals. Boolean defaults are legal.
+        base=call('normalize',PARENT);base['kwargs']={'useStd':literal(False)}
+        view=abstract_parent(base,self.catalog,cards)['model_view']
+        self.assertIn('useStd=false',view['expression'])
+        proof=lower_typed_template(self.wire('product_interaction('+view['expression']+',slot("news"))'),base,self.catalog,cards)
+        self.assertTrue(any(n.get('kind')=='literal' and n.get('value') is False for n in proof['graph']['nodes']))
+
     def test_typed_family_searches_distinct_semantic_proxy_bindings_and_rejects_foreign_ast(self):
         from wqb.compact_tree import normalize_scout_wire
         from wqb.retrieval_research_planning import design_schema
