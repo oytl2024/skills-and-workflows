@@ -347,7 +347,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False,technical_preflight_case=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False,technical_preflight_case=False,repair_deferred_case=False,repair_deferred_reverse_arrival=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -485,6 +485,8 @@ class ProbeStartTests(unittest.TestCase):
         original=transport.request
         unknown_posts=[]
         pending_repair_windows=[]
+        pending_repair_progress=[]
+        pending_second_progress=[]
         def request(method,url,**kw):
             path=urlsplit(url).path
             import requests
@@ -499,12 +501,22 @@ class ProbeStartTests(unittest.TestCase):
             if unknown_child and method=='POST' and path=='/simulations' and set(transport.posted)=={c['simulation_identity'] for c in candidates}:
                 unknown_posts.append(kw['json'])
                 raise requests.Timeout('fictional lost child POST response')
-            if repair_window_conflict and method=='POST' and path=='/simulations':
+            if (repair_window_conflict or repair_deferred_case) and method=='POST' and path=='/simulations':
                 from wqb.cli import simulation_identity_hash
                 payloads=kw['json'] if isinstance(kw['json'],list) else [kw['json']]
                 for payload in payloads:
                     identity=simulation_identity_hash(payload['regular'],payload['settings'])
                     if identity not in metrics:metrics[identity]=dict(sharpe=.2,fitness=.1,returns=.01,turnover=.3,after_cost=.1)
+            if repair_deferred_case and method=='GET' and path in transport.progress:
+                if transport.progress[path].get('alpha')=='a'+repair_id[:20] and len(transport.posted)==len(candidates)+1:
+                    pending_repair_progress.append(path)
+                    response=requests.Response();response.status_code=200;response.headers['Retry-After']='5';response._content=b'{"progress":0.1}'
+                    transport.calls.append((method,path));return response
+                if (repair_deferred_reverse_arrival and transport.progress[path].get('alpha')=='a'+transport.posted[-1][:20]
+                        and len(transport.posted)==len(candidates)+2 and not pending_second_progress):
+                    pending_second_progress.append(path)
+                    response=requests.Response();response.status_code=200;response.headers['Retry-After']='5';response._content=b'{"progress":0.2}'
+                    transport.calls.append((method,path));return response
             if (scout_window_conflict or ablation_window_conflict) and method=='GET':
                 conflict_id=child_id if scout_window_conflict else diagnostic_id
                 if path=='/alphas/a'+conflict_id[:20]+'/recordsets/pnl':
@@ -674,7 +686,8 @@ class ProbeStartTests(unittest.TestCase):
               patch.object(codex_ai_worker,'scoped_research_mcp',side_effect=partial(
                   codex_ai_worker.scoped_research_mcp,runner=fixture_cli_inventory)),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
-              patch('wqb.repair_runtime.REPAIR_PROGRESS_RETRY_SECONDS',0 if repair_window_wait else 60)):
+              patch('wqb.repair_runtime.REPAIR_PROGRESS_RETRY_SECONDS',0 if repair_window_wait or repair_deferred_case else 60),
+              patch('wqb.repair_unknown.DEFERRED_PROGRESS_MIN_WAIT_SECONDS',0 if repair_deferred_case else 1800)):
             if historical_reverse_case:
                 # Model a legacy terminal campaign with the negative parent checked
                 # before automatic reversal existed. No inverse was dispatched.
@@ -688,6 +701,65 @@ class ProbeStartTests(unittest.TestCase):
                 peer_cfg=json.loads((Path(peer_worker['evidence_dir'])/'config.json').read_text())['config']
                 peer_result=driver.run_group_lane(paths,Path(group['group_dir']),peer,config=peer_cfg)
                 self.assertEqual(peer_result['runtime_status'],'completed',peer_result)
+        if repair_deferred_case:
+            self.assertGreaterEqual(len(pending_repair_progress),2)
+            self.assertEqual(len(model_calls),0)
+            self.assertEqual(result['runtime_status'],'waiting_for_user',result)
+            repair=json.loads((lane/'stages/repair/repair_execution.json').read_bytes())
+            self.assertEqual(repair['status'],'completed',repair.get('blocker'))
+            first=repair['attempts'][0]; second=repair['attempts'][1]
+            self.assertEqual(first['plan']['variants'][0]['expression_hash'],repair_id)
+            self.assertEqual(first['phase'],'checked');self.assertEqual(second['phase'],'checked')
+            self.assertEqual(first['frontier_settlement'],{'after_dispatches':2,'order':1 if repair_deferred_reverse_arrival else 2})
+            self.assertEqual(second['frontier_settlement'],{'after_dispatches':2,'order':2 if repair_deferred_reverse_arrival else 1})
+            from wqb.repair_unknown import deferred_progress_proof
+            with patch('wqb.repair_unknown.DEFERRED_PROGRESS_MIN_WAIT_SECONDS',0):
+                self.assertEqual(first['deferred_progress'],deferred_progress_proof(lane,first))
+                ended=refresh_task(host.paths,task['task_id'])
+                self.assertEqual(ended['status'],'awaiting_submission',ended)
+                from wqb.execution_retirement import _seed_and_repair,_checked
+                from wqb.tree_runtime import _canonical_rows
+                from wqb.research_campaign import read_campaign_stage_measurements
+                import hashlib
+                tree,view=verify_adaptive_import(lane,require_publication=False)
+                pkg=dict(snapshot=json.loads((lane/'run_manifest.json').read_text())['start_snapshot'])
+                projection=dict(tree,adaptive_scout=dict(checked_prefix_sha256=hashlib.sha256(_canonical_rows(view['rows']).encode()).hexdigest()))
+                refs={};checked=_checked(lane,refs)
+                _,proved=_seed_and_repair(lane,pkg,projection,view['rows'],refs,checked)
+                self.assertEqual(proved['attempts'],repair['attempts'])
+                self.assertEqual(len(read_campaign_stage_measurements(lane)),2)
+                path=lane/'stages/repair/repair_execution.json';original=path.read_bytes()
+                try:
+                    modified=deepcopy(repair);modified['attempts'][0]['frontier_settlement']['after_dispatches']=1
+                    path.write_text(json.dumps(modified),encoding='utf-8')
+                    with self.assertRaises(ValueError):
+                        _seed_and_repair(lane,pkg,projection,view['rows'],dict(refs),checked)
+                finally:path.write_bytes(original)
+                if not repair_deferred_reverse_arrival:
+                    # Rebuild the intermediate observed publication without
+                    # treating the deferred original as a measured result.
+                    rows_path=lane/'all_alphas.jsonl';saved_rows=rows_path.read_bytes()
+                    try:
+                        partial_bytes=b''.join(line for line in saved_rows.splitlines(keepends=True)
+                            if json.loads(line).get('expression_hash')!=repair_id)
+                        rows_path.write_bytes(partial_bytes)
+                        partial=deepcopy(repair);pending=partial['attempts'][0]
+                        pending.update(phase='waiting',status='started',children=[])
+                        pending.pop('frontier_settlement');pending.pop('experiment_trace')
+                        partial.update(status='paused',recovery_eligible=True,blocker='fixture original progress pending',last_sha256=hashlib.sha256(partial_bytes).hexdigest())
+                        partial.pop('output_sha256',None)
+                        path.write_text(json.dumps(partial),encoding='utf-8')
+                        partial_refs={};partial_checked=_checked(lane,partial_refs)
+                        with self.assertRaises(ValueError):
+                            _seed_and_repair(lane,pkg,projection,view['rows'],dict(partial_refs),partial_checked)
+                        _,prefix=_seed_and_repair(lane,pkg,projection,view['rows'],partial_refs,partial_checked,confirmed_prefix_only=True)
+                        self.assertEqual(prefix['unresolved_remaining'],1)
+                        self.assertEqual(prefix['attempts'],[partial['attempts'][1]])
+                    finally:
+                        path.write_bytes(original);rows_path.write_bytes(saved_rows)
+            self.assertEqual(len(transport.posted),len(set(transport.posted)))
+            self.assertEqual(read_daily_budget(lane)['task_used'],len(transport.posted))
+            return
         if technical_preflight_case:
             self.assertEqual(len(model_calls),2)
             self.assertEqual(audit_calls,['audit-result-3.json'])
@@ -1303,6 +1375,12 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual(result['status'],'blocked')
         self.assertIn('probe-first',result['reason'])
         model.assert_not_called()
+
+    def test_normal_repair_defers_long_original_progress_and_settles_without_repost(self):
+        self._application_probe_driver(repair_case=True,repair_deferred_case=True)
+
+    def test_normal_repair_reconciles_original_first_while_independent_arm_is_pending(self):
+        self._application_probe_driver(repair_case=True,repair_deferred_case=True,repair_deferred_reverse_arrival=True)
 
     def test_normal_scout_corrects_technical_graph_before_paying_for_audit(self):
         self._application_probe_driver(anchor_case=True,technical_preflight_case=True)

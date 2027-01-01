@@ -35,6 +35,43 @@ def fixture(root):
 
 
 class RepairUnknownTests(unittest.TestCase):
+    def test_deferred_progress_requires_exact_accepted_journal_prefix_and_real_wait_span(self):
+        from wqb.repair_unknown import deferred_progress_proof
+        from datetime import datetime,timezone,timedelta
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);fixture(root)
+            old=root/'stages/repair/parents/p-parent-hash'
+            variant=json.loads((old/'repair_plan.json').read_text())['variants'][0]
+            attempt=json.loads((root/'stages/repair/repair_execution.json').read_text())['attempts'][0]
+            digest='a'*64
+            subrun=old/'iterations'/digest[:15];subrun.mkdir(parents=True)
+            plan=dict(planner_kind='deterministic',evidence_digest=digest,variants=[variant])
+            attempt.update(legacy=False,phase='waiting',plan=plan,actions=[{'repair_plan':plan}],source_run_dir=str(subrun),children=[])
+            (subrun/'repair_plan.json').write_bytes((old/'repair_plan.json').read_bytes())
+            (subrun/'planned_candidates.jsonl').write_text(json.dumps(variant)+'\n')
+            event=json.loads((old/'simulation_events.jsonl').read_text())
+            start=datetime(2026,12,31,tzinfo=timezone.utc)
+            events=[dict(event='SUBMIT_INTENT',**variant),event]+[
+                dict(event='PROGRESS_WAIT',phase='poll',http_status=200,error_type='SimulationPollTimeout',
+                    expression_hash=variant['expression_hash'],next_poll_at=(start+timedelta(seconds=i*60)).isoformat()) for i in range(32)]
+            journal=subrun/'simulation_events.jsonl'
+            def save(rows):journal.write_text(''.join(json.dumps(e)+'\n' for e in rows))
+            save(events)
+            ledger=root/'simulation_reservations.json'; claim=dict(group_id='g',run_id=root.name,submission_status='sent',status_code=201,progress_url=event['progress_url'])
+            ledger.write_text(json.dumps({variant['expression_hash']:claim}))
+            from wqb.repair_runtime import _iteration_key
+            with patch('wqb.repair_runtime._iteration_key',return_value=digest[:15]), patch('wqb.research_group.group_for_run',return_value={'group_id':'g'}),patch('wqb.research_group._shared_directory',return_value=root):
+                proof=deferred_progress_proof(root,attempt)
+                self.assertIsNotNone(proof)
+                attempt['deferred_progress']=proof
+                save(events+[dict(event='SIMULATION_COMPLETED',alpha_id='done',**variant)])
+                self.assertEqual(deferred_progress_proof(root,attempt),proof)
+                save([*events[:2],dict(events[2],next_poll_at=(start+timedelta(seconds=1)).isoformat()),*events[3:]])
+                self.assertIsNone(deferred_progress_proof(root,attempt))
+                attempt.pop('deferred_progress');save(events[:5]);self.assertIsNone(deferred_progress_proof(root,attempt))
+                save(events);ledger.write_text(json.dumps({variant['expression_hash']:dict(claim,progress_url='/simulations/wrong')}))
+                self.assertIsNone(deferred_progress_proof(root,attempt))
+
     def test_foreign_completion_lineage_cannot_recover_original_attempt(self):
         from wqb.repair_unknown import local_completion_source
         with tempfile.TemporaryDirectory() as directory:

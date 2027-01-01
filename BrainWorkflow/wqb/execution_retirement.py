@@ -666,10 +666,36 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
     stopped, qualified, sources = set(), set(), set()
     reserved = 0
     verified_attempts=[]
-    for index, attempt in enumerate(repair.get('attempts', [])):
+    all_attempts=repair.get('attempts',[])
+    asynchronous=any('deferred_progress' in a for a in all_attempts)
+    async_states={}
+    if asynchronous:
+        if not use_frontier or len(parents)!=1:raise ValueError('deferred Repair requires its original single-root frontier')
+        for key,root_parent in parents.items():
+            siblings=[a for a in all_attempts if tuple(_root_parent_key(a))==key]
+            async_states[key]=_frontier_state(run,root_parent,siblings)
+        # Newly appended children must occur in the same order as results
+        # became visible. Reused aliases were already published before dispatch.
+        state=next(iter(async_states.values()))
+        new_ids={a['children'][0]['expression_hash'] for a in all_attempts
+                 if a.get('phase')=='checked' and a.get('children') and not a.get('reused_existing_simulation')}
+        visible=[r['expression_hash'] for r in state['history'] if r['expression_hash'] in new_ids]
+        actual=[r['expression_hash'] for r in checked if r['expression_hash'] in new_ids]
+        if visible!=actual:raise ValueError('deferred Repair result publication order changed')
+    for index, attempt in enumerate(all_attempts):
         phase = attempt.get('phase', attempt.get('status'))
         if phase not in {'checked', 'completed', 'stopped', 'cached','unscorable'}:
-            if confirmed_prefix_only:break
+            if confirmed_prefix_only:
+                if asynchronous:
+                    key=tuple(_root_parent_key(attempt));prior[key].append(attempt)
+                    if 'deferred_progress' in attempt:
+                        from wqb.repair_unknown import deferred_progress_proof,_attempt_source
+                        if deferred_progress_proof(run,attempt) is None:raise ValueError('deferred pending proof changed')
+                        pending_source=_attempt_source(run,attempt)
+                        for name in ('repair_plan.json','planned_candidates.jsonl','simulation_events.jsonl'):
+                            _read(pending_source,name,refs,lines=name.endswith('.jsonl'))
+                    continue
+                break
             raise ValueError('repair_attempt_not_terminal: ' + str(phase))
         plan = attempt.get('plan', {})
         digest = plan.get('evidence_digest', '')
@@ -685,10 +711,12 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
         key = tuple(_root_parent_key(attempt))
         parent = incumbents.get(key)
         if use_frontier and key in parents:
-            frontier_state=_frontier_state(run,parents[key],prior[key])
-            parent=frontier_state['parent']
-            histories[key]=frontier_state['history']
-        if (parent is None or key in stopped or key in qualified
+            if asynchronous:
+                dispatch=async_states[key]['dispatch_inputs'][len(prior[key])];parent=dispatch['parent'];histories[key]=dispatch['history']
+            else:
+                frontier_state=_frontier_state(run,parents[key],prior[key]);parent=frontier_state['parent'];histories[key]=frontier_state['history']
+        if (parent is None or (not asynchronous and (key in stopped or key in qualified))
+                or (asynchronous and any(r.get('hard_pass') for r in histories[key]))
                 or attempt.get('parent_alpha_id') != parent['alpha_id']
                 or attempt.get('parent_expression_hash') != parent['expression_hash']
                 or evidence['parent'] != parent or evidence['history'] != histories[key]):
@@ -709,11 +737,12 @@ def _seed_and_repair(run: Path, package: dict, projection: dict, originals: list
             if (attempt.get('children') or attempt.get('max_simulations') != 0
                     or (not use_frontier and list(key) not in repair.get('stopped_parents', []))
                     or attempt.get('source_run_dir')
-                    or attempt.get('experiment_trace') != _exhaustion_trace(parent, plan, prior[key])):
+                    or attempt.get('experiment_trace') != _exhaustion_trace(parent, plan,
+                        [dict(a,children=[]) if a.get('frontier_settlement',{}).get('after_dispatches',0)>len(prior[key]) else a for a in prior[key]] if asynchronous else prior[key])):
                 raise ValueError('repair_finite_stop_evidence_changed')
             if use_frontier:
-                state=_frontier_state(run,parents[key],prior[key]+[attempt])
-                if state['parent'] is None:
+                state=async_states[key] if asynchronous else _frontier_state(run,parents[key],prior[key]+[attempt])
+                if state['parent'] is None and not (asynchronous and confirmed_prefix_only):
                     if list(key) not in repair.get('stopped_parents',[]):raise ValueError('Repair frontier stop unbound')
                     stopped.add(key)
             else:stopped.add(key)
@@ -882,6 +911,44 @@ def _adaptive_window_ref(run,row,metrics,refs):
         raise ValueError('adaptive_measurement_window_raw_proof_changed')
     return refs[str(run/relative)],raw
 
+def _raw_candidate_metrics_match(run,row,cache,verified,observed,*,adaptive=False):
+    """Check every raw metric exactly, separately rederive non-authorizing route metadata.
+
+    A derived screening receipt cannot alter raw platform eligibility or become
+    a reason that a genuinely qualified candidate is impossible to retire.
+    """
+    from wqb.measurement_window import EVIDENCE_KEY,_same_json
+    from wqb.candidate_evidence import _checks,_theme_occurrences
+    omit={'candidate_evidence','submission_routes','theme_check_observations'}
+    if adaptive:omit.add(EVIDENCE_KEY)
+    if verified is None or not _same_json(verified[1],{k:v for k,v in observed.items() if k not in omit}):return False
+    detail=cache['alpha_detail'];full=cache['check_response']
+    if 'theme_check_observations' in observed and not _same_json(observed['theme_check_observations'],
+            dict(detail=_theme_occurrences(detail),check_response=_theme_occurrences(full))):return False
+    if 'submission_routes' not in observed:return True
+    from wqb.submission_routes import screen_routes,bind_route_fields
+    from wqb.checker import classify_check_response
+    audit=observed.get('candidate_evidence') or {};fresh=audit.get('evidence_source')!='cached'
+    full_names={item['name'] for item in _checks(full) or []} if fresh else set()
+    routes=screen_routes(row['alpha_id'],detail,_checks(verified[0]) or [],full_check='POWER_POOL_CORRELATION' in full_names,
+                         regular_hard_pass=True,atom_full_names=full_names)
+    if routes is None:return False
+    summary=classify_check_response(row['alpha_id'],verified[0],{'submission_routes':routes})
+    target=observed['submission_routes']
+    if _same_json(target,routes):return True  # check-only refresh may not have a catalog binding
+    if _same_json(target,bind_route_fields(summary,row).metrics['submission_routes']):return True
+    if adaptive and (run/'runtime/probe_preparation.json').is_file():
+        # Descriptive Probe rows do not duplicate the binding; it belongs to
+        # the independently verified original preparation/accepted child.
+        try:
+            from wqb.probe_runtime import _authority,read_proven_probe_source
+            source=read_proven_probe_source(run,_authority(run,readonly=True),row['expression_hash'])
+            if source['row']['alpha_id']!=row['alpha_id']:return False
+            return _same_json(target,bind_route_fields(summary,source['candidate']).metrics['submission_routes'])
+        except (OSError,ValueError,TypeError,KeyError):return False
+    return False
+
+
 def _adaptive_candidate_measurement(run, row, cache, verified, refs):
     """Bind the actual candidate cache and window receipt, not a fabricated IS end date."""
     from wqb.measurement_window import EVIDENCE_KEY, _same_json
@@ -891,7 +958,7 @@ def _adaptive_candidate_measurement(run, row, cache, verified, refs):
               if recovery is not None else row['metrics'])
     # Recovery may refresh only checks/audit. Use the exact fresh observation
     # retained in that independently verified receipt when comparing raw cache.
-    if not _same_json(verified[1],{key:value for key,value in observed.items() if key not in ('candidate_evidence',EVIDENCE_KEY)}):
+    if not _raw_candidate_metrics_match(run,row,cache,verified,observed,adaptive=True):
         raise ValueError('adaptive_candidate_observed_raw_metrics_changed')
     _same_measurement(run,row,observed)
     audit=row['metrics'].get('candidate_evidence')
@@ -982,7 +1049,7 @@ def _candidate_records(run: Path, package: dict, state: dict, checked: list, rec
             metrics_ok=verified is not None
         else:
             identity_ok=cache.get('identity')==identity and _identity(row['alpha_id'],cache.get('alpha_detail'))==identity
-            metrics_ok=verified is not None and verified[1]=={key:value for key,value in row['metrics'].items() if key!='candidate_evidence'}
+            metrics_ok=_raw_candidate_metrics_match(run,row,cache,verified,row['metrics'])
         if (cache.get('schema_version') != 1 or cache.get('alpha_id') != row['alpha_id']
                 or type(cache.get('invalidated')) is not bool
                 or cache.get('integrity_sha256') != hashlib.sha256(_canonical(unsigned).encode()).hexdigest()

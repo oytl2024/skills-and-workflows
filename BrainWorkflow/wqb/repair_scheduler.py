@@ -88,8 +88,50 @@ def _frontier_state(root,initial,attempts):
     def verify_unscorable(attempt,parent):
         conflict=window_conflict_source(root,attempt)
         return conflict is not None and attempt.get('experiment_trace')==window_conflict_trace(parent,conflict[1])
+    from wqb.repair_unknown import deferred_progress_proof
     return replay(initial,attempts,verify,lambda parent,child,plan:_compare_attempt(parent,child,plan,root),
-                  verify_unscorable=verify_unscorable)
+                  verify_unscorable=verify_unscorable,
+                  verify_deferred=lambda attempt,parent:deferred_progress_proof(root,attempt) is not None
+                      and (attempt.get('phase')!='result_unknown' or quarantine_source(root,attempt) is not None))
+
+
+def _frontier_settlement(receipt,attempt):
+    if 'deferred_progress' not in attempt and attempt.get('async_dispatch') is not True:return
+    if 'frontier_settlement' in attempt:raise ValueError('deferred Repair arm already settled')
+    siblings=[a for a in receipt['attempts'] if _root_parent_key(a)==_root_parent_key(attempt)]
+    attempt['frontier_settlement']=dict(after_dispatches=len(siblings),
+        order=1+sum('frontier_settlement' in a for a in siblings))
+
+
+def _new_async_budget(root,reserved,maximum):
+    from wqb.runtime_control import _read,DAILY_RECONCILE_ENV
+    import os
+    if reserved>=maximum or os.environ.get(DAILY_RECONCILE_ENV)=='1':return False
+    path=root/'runtime_control.json'
+    if path.is_file() and _read(path).get('simulation_budget_mode')=='daily':
+        from wqb.daily_simulation_budget import read_daily_budget
+        daily=read_daily_budget(root)
+        return daily.get('remaining',0)>0 and daily.get('task_lane_remaining',daily.get('task_remaining',maximum-reserved))>0
+    return True
+
+
+def _maybe_defer_single_arm(root,attempts,parent_count,reserved,maximum):
+    """At most one deferred accepted arm in a single-lane/root stage.
+
+    Other roots already have cooperative scheduling; do not increase their
+    existing account concurrency. The extra slot is bounded by existing caps.
+    """
+    from wqb.repair_unknown import deferred_progress_proof
+    from wqb.research_group import group_for_run
+    if parent_count!=1 or not _new_async_budget(root,reserved,maximum):return False
+    unresolved=[a for a in attempts if a.get('phase') not in {'checked','unscorable'}]
+    if len(unresolved)!=1 or 'deferred_progress' in unresolved[0] or unresolved[0].get('phase')!='waiting':return False
+    group=group_for_run(root)
+    if not group or len(group.get('lanes',[]))!=1:return False
+    proof=deferred_progress_proof(root,unresolved[0])
+    if proof is None:return False
+    unresolved[0]['deferred_progress']=proof
+    return True
 
 
 def _accepted_parent(root: Path, initial: dict, attempts: list) -> dict:
@@ -325,11 +367,14 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         check_submission_allowed()
         key = [parent['alpha_id'], parent['expression_hash']]
         initial_parent=parent
-        if key in receipt['stopped_parents']:
-            continue
         attempts = [a for a in receipt['attempts'] if _root_parent_key(a) == key]
-        if any(a.get('phase') == 'result_unknown' for a in attempts):
-            continue
+        just_deferred=use_frontier and _maybe_defer_single_arm(root,attempts,len(parents),reserved,maximum)
+        if just_deferred:_write(path,receipt)
+        deferred_mode=use_frontier and any('deferred_progress' in a for a in attempts)
+        pending=[a for a in attempts if a.get('phase') not in {'checked','unscorable','result_unknown','platform_rejected'}]
+        if key in receipt['stopped_parents'] and not (deferred_mode and pending):continue
+        unknown=any(a.get('phase') == 'result_unknown' for a in attempts)
+        if unknown and not (deferred_mode and pending):continue
         history = [child for a in attempts for child in a.get('children', [])]
         if use_frontier:
             try:
@@ -337,8 +382,8 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                 receipt.setdefault('frontiers',{})[key[1]]=projection(frontier_state)
                 history=frontier_state['history']
                 parent=frontier_state['parent']
-                if parent is None:
-                    receipt['stopped_parents'].append(key)
+                if parent is None and not (deferred_mode and pending):
+                    if key not in receipt['stopped_parents']:receipt['stopped_parents'].append(key)
                     _write(path,receipt)
                     continue
             except (ValueError,OSError,TypeError,KeyError) as exc:
@@ -349,9 +394,26 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
             except (ValueError,OSError,TypeError,KeyError) as exc:
                 blockers.append('Repair diagnostic evidence invalid: '+str(exc))
                 continue
-        if any(row.get('hard_pass') is True for row in history):
-            continue
-        attempt = next((a for a in attempts if a['phase'] not in {'checked','unscorable'}), None)
+        qualified=any(row.get('hard_pass') is True for row in history)
+        if qualified and not (deferred_mode and pending):continue
+        attempt=next(iter(pending),None)
+        if deferred_mode and pending:
+            active=[a for a in pending if 'deferred_progress' not in a]
+            deferred=[a for a in pending if 'deferred_progress' in a]
+            can_prepare=(not active and len(deferred)==1 and parent is not None and not qualified and not unknown
+                         and key not in receipt['stopped_parents'] and _new_async_budget(root,reserved,maximum))
+            if can_prepare and (just_deferred or deferred[0].get('next_poll_at','')>now):
+                attempt=None
+                waits.append((deferred[0]['next_poll_at'],deferred[0].get('source_run_dir','')))
+            else:
+                attempt=min(pending,key=lambda a:a.get('next_poll_at',''))
+                for other in pending:
+                    if other is not attempt and other.get('next_poll_at','')>now:
+                        waits.append((other['next_poll_at'],other.get('source_run_dir','')))
+            if attempt is not None:
+                # The current frontier may have moved after this arm was sent.
+                # Reconciliation uses its original verified dispatch parent.
+                parent=frontier_state['dispatch_inputs'][attempts.index(attempt)]['parent']
         if not use_frontier and any(a.get('plan', {}).get('planner_kind') == 'deterministic' for a in attempts):
             try:
                 parent = _accepted_parent(root, parent, attempts)
@@ -466,6 +528,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                        'children': [], 'legacy': False}
             if plan.get('planner_kind') == 'deterministic':
                 attempt['root_parent_key'] = key
+            if deferred_mode:attempt['async_dispatch']=True
             receipt['attempts'].append(attempt)
             reserved += 1
             _write(path, receipt)
@@ -475,6 +538,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
             attempt.update(phase='unscorable',status='unscorable',children=[],source_run_dir=str(subrun),
                 window_conflict=proof,experiment_trace=window_conflict_trace(parent,proof),
                 automatic_resubmission_allowed=False)
+            _frontier_settlement(receipt,attempt)
             attempt.pop('blocker',None)
             _write(path,receipt)
             continue
@@ -547,6 +611,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                     known.append(child)
             attempt.update(phase='checked', status='completed', children=children)
             attempt['experiment_trace'] = _compare_attempt(parent, children[0], attempt.get('plan', {}), root)
+            _frontier_settlement(receipt,attempt)
             if not use_frontier and attempt.get('plan', {}).get('planner_kind') == 'deterministic':
                 incumbent = children[0] if attempt['experiment_trace']['outcome'] == 'accepted' else parent
                 receipt.setdefault('incumbents', {})[key[1]] = {
@@ -575,6 +640,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                 attempt.update(phase='unscorable',status='unscorable',children=[],source_run_dir=str(subrun),
                     window_conflict=proof,experiment_trace=window_conflict_trace(parent,proof),
                     automatic_resubmission_allowed=False)
+                _frontier_settlement(receipt,attempt)
                 attempt.pop('blocker',None)
         except RepairResultUnknown as exc:
             attempt.update(phase='result_unknown', status='result_unknown', children=[],
@@ -603,6 +669,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
             attempt.update(phase='blocked', blocker=type(exc).__name__ + ': ' + str(exc))
             blockers.append(attempt['blocker'])
         _write(path, receipt)
+    asynchronous_ready=False
     if use_frontier:
         for original in parents:
             key=[original['alpha_id'],original['expression_hash']]
@@ -612,8 +679,17 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
                 receipt.setdefault('frontiers',{})[key[1]]=projection(state)
                 # On a completed branch set the root stopped only when every
                 # remaining archive member has exhausted its finite legal edits.
-                if state['parent'] is None and key not in receipt['stopped_parents']:
+                pending=[a for a in attempts if a.get('phase') not in {'checked','unscorable','result_unknown','platform_rejected'}]
+                if state['parent'] is None and not pending and key not in receipt['stopped_parents']:
                     receipt['stopped_parents'].append(key)
+                if any('deferred_progress' in a for a in pending):
+                    for a in pending:
+                        if a.get('phase')=='waiting':waits.append((a['next_poll_at'],a.get('source_run_dir','')))
+                    if (len(pending)==1 and 'deferred_progress' in pending[0] and state['parent'] is not None
+                            and _new_async_budget(root,reserved,maximum) and key not in receipt['stopped_parents']
+                            and not any(r.get('hard_pass') for r in state['history'])
+                            and not any(a.get('phase')=='result_unknown' for a in attempts)):
+                        asynchronous_ready=True
             except (ValueError,OSError,TypeError,KeyError) as exc:
                 blockers.append('Repair frontier evidence invalid: '+str(exc))
     receipt['budget_reserved'] = reserved
@@ -632,6 +708,9 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
         receipt['task_budget_stop']=budget_closed
     if blockers:
         receipt.update(status='paused', recovery_eligible=False, blocker='; '.join(blockers)[:2000])
+    elif asynchronous_ready:
+        receipt.update(status='paused',recovery_eligible=True,blocker='Repair next independent comparison is ready',
+                       progress_retry_at=now,progress_source_run_dir=str(path.parent))
     elif waits:
         wake, source_dir = min(waits)
         receipt.update(status='paused', recovery_eligible=True, blocker='Repair independent simulations are processing',

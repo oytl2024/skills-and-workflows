@@ -171,6 +171,33 @@ class CheckerTests(unittest.TestCase):
             self.assertEqual(route['status'],'not_single_dataset')
             self.assertFalse(route['submission_qualified'])
 
+    def test_raw_candidate_retirement_rederives_route_metadata_without_weakening_metrics(self):
+        from copy import deepcopy
+        from pathlib import Path
+        from wqb.candidate_evidence import _verified_payload
+        from wqb.execution_retirement import _raw_candidate_metrics_match
+        from wqb.submission_routes import bind_route_fields
+        checks=[{'name':n,'result':'PASS'} for n in ('LOW_SHARPE','LOW_FITNESS','LOW_TURNOVER','HIGH_TURNOVER','CONCENTRATED_WEIGHT','LOW_SUB_UNIVERSE_SHARPE','LOW_2Y_SHARPE')]
+        detail={'id':'alpha1','status':'UNSUBMITTED','regular':{'code':'rank(cash)','operatorCount':1},
+                'settings':{'region':'USA','delay':1,'universe':'TOP3000'},'classifications':[{'id':'DATA_USAGE:SINGLE_DATA_SET'}],
+                'is':{'sharpe':2.,'fitness':1.2,'checks':checks}}
+        full={'is':{'checks':[{'name':n,'result':'PASS'} for n in ('SELF_CORRELATION','PROD_CORRELATION','REGULAR_SUBMISSION','POWER_POOL_CORRELATION')]}}
+        client=Mock();client.get_json.side_effect=[detail,full]
+        summary=fetch_check_summary(client,'alpha1');self.assertTrue(summary.hard_pass)
+        row={'alpha_id':'alpha1','expression':'rank(cash)','binding':{'bound_expression':'rank(cash)','bindings':{'f0':{'field_id':'cash','dataset_id':'fund','field_type':'MATRIX'}}}}
+        observed=bind_route_fields(summary,row).metrics
+        self.assertEqual(observed['submission_routes']['atom']['dataset_count_verified'],1)
+        cache=dict(alpha_detail=detail,check_response=full);verified=_verified_payload('alpha1',detail,full)
+        self.assertTrue(_raw_candidate_metrics_match(Path('unused'),row,cache,verified,observed))
+        self.assertTrue(_raw_candidate_metrics_match(Path('unused'),row,cache,verified,observed,adaptive=True))
+        self.assertTrue(_raw_candidate_metrics_match(Path('unused'),row,cache,verified,summary.metrics,adaptive=True))
+        for mutate in ('metric','authority','binding'):
+            tampered=deepcopy(observed)
+            if mutate=='metric':tampered['sharpe']=100
+            elif mutate=='authority':tampered['submission_routes']['atom']['submission_qualified']=True
+            else:tampered['submission_routes']['atom']['dataset_count_verified']=2
+            self.assertFalse(_raw_candidate_metrics_match(Path('unused'),row,cache,verified,tampered),mutate)
+
     def test_missing_baseline_evidence_does_not_trigger_correlation(self):
         client = Mock()
         client.get_json.return_value = {"is": {"sharpe": 1.7}}

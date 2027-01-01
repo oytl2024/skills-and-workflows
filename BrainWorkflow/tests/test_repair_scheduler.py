@@ -9,6 +9,70 @@ from wqb.repair_runtime import RepairProgressPending
 
 
 class RepairSchedulerTests(unittest.TestCase):
+    def test_deferred_slot_does_not_expand_daily_or_existing_parallel_capacity(self):
+        from unittest.mock import patch
+        from wqb.repair_scheduler import _maybe_defer_single_arm,_new_async_budget
+        from wqb.runtime_control import DAILY_RECONCILE_ENV
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);attempts=[dict(phase='waiting')]
+            (root/'runtime_control.json').write_text(json.dumps({'simulation_budget_mode':'daily'}))
+            with patch('wqb.research_group.group_for_run',return_value={'lanes':[{},{}]}),patch('wqb.daily_simulation_budget.read_daily_budget',return_value={'remaining':100,'task_remaining':5}),patch('wqb.repair_unknown.deferred_progress_proof',return_value={'proof':True}) as proof:
+                self.assertFalse(_maybe_defer_single_arm(root,attempts,1,1,3));proof.assert_not_called()
+            with patch('wqb.research_group.group_for_run',return_value={'lanes':[{}]}),patch('wqb.daily_simulation_budget.read_daily_budget',return_value={'remaining':0,'task_remaining':5}),patch('wqb.repair_unknown.deferred_progress_proof',return_value={'proof':True}) as proof:
+                self.assertFalse(_maybe_defer_single_arm(root,attempts,1,1,3));proof.assert_not_called()
+            with patch.dict(os.environ,{DAILY_RECONCILE_ENV:'1'}):self.assertFalse(_new_async_budget(root,1,3))
+            with patch('wqb.research_group.group_for_run',return_value={'lanes':[{}]}),patch('wqb.daily_simulation_budget.read_daily_budget',return_value={'remaining':100,'task_remaining':5}),patch('wqb.repair_unknown.deferred_progress_proof',return_value={'proof':True}) as proof:
+                self.assertTrue(_maybe_defer_single_arm(root,attempts,1,1,3))
+                self.assertFalse(_maybe_defer_single_arm(root,attempts+[dict(phase='waiting')],1,2,3))
+                self.assertFalse(_maybe_defer_single_arm(root,attempts,1,1,3));proof.assert_called_once()
+
+    def test_single_root_long_pending_arm_allows_one_independent_arm_then_late_settlement(self):
+        from tests.test_repair_frontier import row
+        from unittest.mock import patch
+        from wqb.repair_frontier import WIDTH
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);parent=row('root',4,1.53,.98,.1413);first=row('first',5,1.52,1.01,.13,sub=.34);second=row('second',8,1.51,1.03,.11,sub=.37)
+            for child in (first,second):child.update(parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'],pending=[])
+            (root/'all_alphas.jsonl').write_text(json.dumps(parent)+'\n')
+            (root/'run_manifest.json').write_text(json.dumps({'start_snapshot':{'research_policy':{'repair_frontier_width':WIDTH}}}))
+            executor=Mock();sequence=[first,second];seen=[]
+            def prepare(run,incumbent,history,allowance):
+                self.assertEqual(incumbent,parent); self.assertEqual(history,[])
+                child=sequence.pop(0); digest=hashlib.sha256(child['alpha_id'].encode()).hexdigest();path=root/(digest+'.json')
+                path.with_suffix('.input.json').write_text(json.dumps(dict(parent=incumbent,history=history)))
+                return dict(planner_kind='deterministic',variants=[{'expression_hash':child['expression_hash'],'expression':child['expression'],'settings':child['settings']}],
+                    evidence_digest=digest,receipt_path=str(path),decision=dict(target_metric='fitness',target_direction='increase',edit='decay',value=child['settings']['decay']))
+            def execute(run,incumbent,actions,maximum):
+                self.assertEqual(incumbent,parent); identity=actions[0]['repair_plan']['variants'][0]['expression_hash'];seen.append(identity)
+                if identity==first['expression_hash'] and seen.count(identity)==1:
+                    raise RepairProgressPending('2099-01-01T00:00:00+00:00','original-accepted')
+                return [first if identity==first['expression_hash'] else second]
+            executor.prepare.side_effect=prepare;executor.side_effect=execute
+            proof={'accepted':'verified fixture'}
+            def verified(run,attempt):
+                return proof if attempt['plan']['variants'][0]['expression_hash']==first['expression_hash'] and (attempt.get('phase')=='waiting' or attempt.get('deferred_progress')==proof) else None
+            with patch('wqb.repair_unknown.deferred_progress_proof',side_effect=verified),patch('wqb.repair_policy.verify_consumed_plan',return_value={'status':'consumed'}),patch('wqb.research_group.group_for_run',return_value={'group_id':'g','lanes':[{'run_id':root.name}]}):
+                obj={'rows':[dict(parent,benchmark_label='repairable_signal')]}
+                waiting=execute_repair_round(root,obj,executor,2)
+                self.assertEqual(waiting['status'],'paused')
+                r=execute_repair_round(root,obj,executor,2)
+                self.assertEqual(r['attempts'][0]['deferred_progress'],proof)
+                self.assertEqual(r['attempts'][0]['phase'],'waiting')
+                self.assertEqual(r['attempts'][1]['phase'],'checked',r.get('blocker'))
+                self.assertEqual(r['budget_reserved'],2)
+                self.assertEqual(r['status'],'paused')
+                self.assertEqual(seen,[first['expression_hash'],second['expression_hash']])
+                r['attempts'][0]['next_poll_at']='2000-01-01T00:00:00+00:00'
+                (root/'stages/repair/repair_execution.json').write_text(json.dumps(r))
+                done=execute_repair_round(root,obj,executor,2)
+                self.assertEqual(done['status'],'completed',done.get('blocker'))
+                self.assertEqual(done['attempts'][0]['frontier_settlement'],{'after_dispatches':2,'order':2})
+                self.assertEqual(seen,[first['expression_hash'],second['expression_hash'],first['expression_hash']])
+                self.assertEqual(done['budget_reserved'],2)
+                self.assertEqual([x['alpha_id'] for x in map(json.loads,(root/'all_alphas.jsonl').read_text().splitlines())],['root','second','first'])
+
     def test_deferred_first_parent_does_not_block_later_existing_progress(self):
         import os
         from unittest.mock import patch

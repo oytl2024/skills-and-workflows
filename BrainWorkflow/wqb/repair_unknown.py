@@ -138,6 +138,63 @@ def submitted_progress_source(root: Path, attempt: dict) -> Path | None:
         return None
 
 
+DEFERRED_PROGRESS_MIN_WAIT_SECONDS=1800
+
+
+def deferred_progress_proof(root,attempt):
+    """Bind a long-running accepted arm to its immutable original journal prefix.
+
+    Later completion may append evidence, never rewrite the accepted prefix.
+    This proves only pending deferral eligibility, not a result or new POST.
+    """
+    from datetime import datetime
+    import re
+    from wqb.research_group import group_for_run,_shared_directory
+    try:
+        saved=attempt.get('deferred_progress')
+        if (saved is None and (attempt.get('phase')!='waiting' or attempt.get('children'))
+                or attempt.get('legacy') is not False or attempt.get('max_simulations')!=1
+                or attempt.get('plan',{}).get('planner_kind')!='deterministic'
+                or attempt.get('actions')!=[{'repair_plan':attempt.get('plan')}]
+                or len(attempt['plan'].get('variants',[]))!=1):return None
+        subrun=_attempt_source(Path(root),attempt);variant=attempt['plan']['variants'][0]
+        identity=variant['expression_hash'];plan_path=subrun/'repair_plan.json'
+        plan=json.loads(plan_path.read_bytes())
+        if (plan!=dict(parent_alpha_id=attempt['parent_alpha_id'],parent_expression_hash=attempt['parent_expression_hash'],maximum=1,variants=[variant])
+                or not identity_hash_scheme(variant)
+                or [json.loads(line) for line in (subrun/'planned_candidates.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]!=[variant]):return None
+        journal=subrun/'simulation_events.jsonl'
+        if not journal.is_file() or journal.stat().st_size>16_000_000:return None
+        lines=journal.read_bytes().splitlines(keepends=True)
+        n=saved['journal_prefix_lines'] if isinstance(saved,dict) else len(lines)
+        if type(n) is not int or n<4 or n>len(lines):return None
+        prefix=b''.join(lines[:n]);events=[json.loads(x) for x in lines[:n]]
+        submitted=events[1];url=submitted.get('progress_url')
+        if (events[0]!=dict(event='SUBMIT_INTENT',**variant) or submitted.get('event')!='SUBMITTED'
+                or any(submitted.get(k)!=v for k,v in variant.items())
+                or not isinstance(url,str) or not re.fullmatch(r'(?:https://api\.worldquantbrain\.com)?/simulations/[A-Za-z0-9_-]+',url)
+                or any(e.get('event')!='PROGRESS_WAIT' or e.get('phase')!='poll'
+                       or e.get('http_status') not in (200,202) or e.get('error_type')!='SimulationPollTimeout'
+                       or e.get('expression_hash')!=identity for e in events[2:])):return None
+        waits=[datetime.fromisoformat(e['next_poll_at']) for e in events[2:]]
+        if any(x.tzinfo is None for x in waits) or any(a>=b for a,b in zip(waits,waits[1:])):return None
+        span=(waits[-1]-waits[0]).total_seconds()
+        if span<DEFERRED_PROGRESS_MIN_WAIT_SECONDS:return None
+        group=group_for_run(Path(root))
+        if group is None:return None
+        gid=group['group_id'];shared=_shared_directory(Path(root).parent/'research_groups'/gid)
+        claim=json.loads((shared/'simulation_reservations.json').read_bytes()).get(identity,{})
+        if any(claim.get(k)!=v for k,v in dict(group_id=gid,run_id=Path(root).name,submission_status='sent',status_code=201,progress_url=url).items()):return None
+        proof=dict(expression_hash=identity,progress_url=url,group_id=gid,run_id=Path(root).name,
+                   parent_alpha_id=attempt['parent_alpha_id'],parent_expression_hash=attempt['parent_expression_hash'],
+                   plan_sha256=hashlib.sha256(plan_path.read_bytes()).hexdigest(),
+                   journal_prefix_sha256=hashlib.sha256(prefix).hexdigest(),journal_prefix_lines=n,
+                   first_wait_at=waits[0].isoformat(),last_wait_at=waits[-1].isoformat(),wait_span_seconds=span,
+                   automatic_resubmission_allowed=False,budget_refunded=False)
+        return proof if saved is None or proof==saved else None
+    except (OSError,ValueError,KeyError,TypeError,OverflowError):return None
+
+
 WINDOW_CONFLICT_FILE = 'measurement_window_conflict.json'
 WINDOW_CONFLICT_BLOCKER = ('RuntimeError: repair check non-transient RequestException: '
     'measurement window invalid PNL response or cache write; preserve submitted identity')

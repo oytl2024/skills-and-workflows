@@ -84,6 +84,46 @@ class RepairFrontierTests(unittest.TestCase):
         with self.assertRaises(ValueError):replay(root,[a,corrupt],verify,compare)
 
 
+    def test_deferred_arm_settlement_preserves_dispatch_history_and_actual_arrival_order(self):
+        from wqb.repair_frontier import replay
+        root=row('root',4,1.53,.98,.1413)
+        first=row('first',5,1.52,1.01,.13,sub=.34)
+        second=row('second',8,1.51,1.03,.11,sub=.37)
+        def plan(tag):return dict(planner_kind='deterministic',variants=[{'expression_hash':tag}],decision={})
+        def arm(p,tag,child=None):
+            return dict(parent_alpha_id=p['alpha_id'],parent_expression_hash=p['expression_hash'],
+                phase='waiting' if child is None else 'checked',plan=plan(tag),children=[] if child is None else [child],
+                max_simulations=1,**({} if child is None else {'experiment_trace':comparison(p,child)}))
+        a=arm(root,'first');a['deferred_progress']={'exact_accepted_proof':'frozen'}
+        b=dict(arm(root,'second',second),async_dispatch=True,frontier_settlement={'after_dispatches':2,'order':1})
+        def verify(p,parent,history):
+            self.assertEqual(parent,root)
+            if history:raise ValueError('dispatch learned from a future result')
+        def verified(attempt,parent):return attempt.get('deferred_progress')=={'exact_accepted_proof':'frozen'} and parent==root
+        state=replay(root,[a,b],verify,lambda p,c,plan:comparison(p,c),verify_deferred=verified)
+        self.assertEqual([x['alpha_id'] for x in state['history']],['second'])
+        self.assertEqual(state['counts'],{root['expression_hash']:2})
+        self.assertEqual(state['dispatch_inputs'][0],dict(parent=root,history=[]))
+        self.assertEqual(state['dispatch_inputs'][1],dict(parent=root,history=[]))
+        late=dict(arm(root,'first',first),deferred_progress=a['deferred_progress'],frontier_settlement={'after_dispatches':2,'order':2})
+        state=replay(root,[late,b],verify,lambda p,c,plan:comparison(p,c),verify_deferred=verified)
+        self.assertEqual([x['alpha_id'] for x in state['history']],['second','first'])
+        self.assertEqual(state['counts'],{root['expression_hash']:2})
+        # Original resolves while the newer arm is still pending; both dispatch inputs remain the root.
+        original_first=dict(late,frontier_settlement={'after_dispatches':2,'order':1})
+        active=dict(arm(root,'second'),async_dispatch=True)
+        state=replay(root,[original_first,active],verify,lambda p,c,plan:comparison(p,c),verify_deferred=verified)
+        self.assertEqual([x['alpha_id'] for x in state['history']],['first'])
+        active_done=dict(b,frontier_settlement={'after_dispatches':2,'order':2})
+        state=replay(root,[original_first,active_done],verify,lambda p,c,plan:comparison(p,c),verify_deferred=verified)
+        self.assertEqual([x['alpha_id'] for x in state['history']],['first','second'])
+        with self.assertRaises(ValueError):
+            replay(root,[a,b],verify,lambda p,c,plan:comparison(p,c),verify_deferred=lambda *args:False)
+        with self.assertRaises(ValueError):
+            replay(root,[dict(late,frontier_settlement={'after_dispatches':1,'order':1}),b],verify,lambda p,c,plan:comparison(p,c),verify_deferred=verified)
+        with self.assertRaises(ValueError):
+            replay(root,[dict(late,frontier_settlement={'after_dispatches':2,'order':3}),b],verify,lambda p,c,plan:comparison(p,c),verify_deferred=verified)
+
     def test_unscorable_attempt_keeps_root_and_does_not_teach_false_metrics(self):
         from wqb.repair_frontier import replay
         root=row('root',4,1.53,.98,.1413)

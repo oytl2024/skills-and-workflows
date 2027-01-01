@@ -140,48 +140,94 @@ def projection(state):
                 attempt_counts=dict(sorted(state['counts'].items())))
 
 
-def replay(initial,attempts,verify,compare,*,verify_unscorable=None):
-    # Re-derive all scheduling decisions from immutable checked observations.
-    # verify and compare are the owning run's receipt verifier and comparator.
+def replay(initial,attempts,verify,compare,*,verify_unscorable=None,verify_deferred=None):
+    """Replay dispatch from only previously available evidence; settle late arms in arrival order.
+
+    Serial receipts retain the original order. A verified accepted deferred arm
+    occupies budget immediately but adds no observations until its explicit
+    settlement boundary. Its comparator is always the frozen dispatch parent.
+    """
     from copy import deepcopy
-    admitted=[];history=[];counts={};exhausted=set()
+    admitted=[];history=[];counts={};exhausted=set();dispatch_inputs={}
+    delayed=any('deferred_progress' in a for a in attempts)
+    settlements={};orders=[]
+    for index,attempt in enumerate(attempts):
+        if 'frontier_settlement' not in attempt:continue
+        marker=attempt['frontier_settlement']
+        if (not isinstance(marker,dict) or set(marker)!={'after_dispatches','order'}
+                or not ('deferred_progress' in attempt or attempt.get('async_dispatch') is True) or attempt.get('phase') not in {'checked','unscorable'}
+                or type(marker['after_dispatches']) is not int or not index+1<=marker['after_dispatches']<=len(attempts)
+                or type(marker['order']) is not int or marker['order']<1):
+            raise ValueError('invalid deferred Repair settlement boundary')
+        settlements.setdefault(marker['after_dispatches'],[]).append((marker['order'],index))
+        orders.append((marker['order'],marker['after_dispatches']))
+    ordered=sorted(orders)
+    if ([x[0] for x in ordered]!=list(range(1,len(ordered)+1)) or
+            any(a[1]>b[1] for a,b in zip(ordered,ordered[1:]))):
+        raise ValueError('deferred Repair settlement order changed')
     def state():
         archive=frontier(initial,admitted,exhausted=exhausted)
-        return dict(parent=choose_parent(archive,counts,exhausted),archive=archive,
-                    history=history,counts=counts,exhausted=exhausted,admitted=admitted)
+        result=dict(parent=choose_parent(archive,counts,exhausted),archive=archive,
+                   history=history,counts=counts,exhausted=exhausted,admitted=admitted)
+        if delayed:result['dispatch_inputs']=dispatch_inputs
+        return result
+    def count(parent):counts[parent['expression_hash']]=counts.get(parent['expression_hash'],0)+1
+    def settle(parent,attempt,*,already_counted=False):
+        plan=attempt['plan']
+        if attempt.get('phase')=='unscorable':
+            if (not callable(verify_unscorable) or not verify_unscorable(attempt,parent)
+                    or attempt.get('children') or attempt.get('max_simulations')!=1
+                    or len(plan.get('variants',[]))!=1):
+                raise ValueError('unscorable Repair evidence invalid')
+            if not already_counted:count(parent)
+            return
+        children=attempt.get('children',[])
+        if not plan.get('variants'):
+            if children or attempt['max_simulations']!=0 or already_counted:raise ValueError('invalid exhausted Repair branch')
+            exhausted.add(parent['expression_hash']);return
+        if len(children)!=1:raise ValueError('incomplete measurement in frontier')
+        child=children[0];trace=compare(parent,child,plan)
+        if attempt.get('experiment_trace')!=trace:raise ValueError('Repair frontier comparison differs')
+        accepted=admit(initial,parent,child,trace)
+        measured=deepcopy(child);rule=plan.get('decision',{}).get('diagnostic_rule_id')
+        if rule and trace['outcome'] in ('accepted','rejected'):
+            measured['repair_feedback']=dict(diagnostic_rule_id=rule,accepted=accepted)
+        history.append(measured)
+        if not already_counted:count(parent)
+        if accepted:admitted.append(child)
+    activated=False
     for index,attempt in enumerate(attempts):
-        current=state()
-        parent=current['parent']
+        current=state();parent=current['parent']
         if (parent is None or attempt['parent_alpha_id']!=parent['alpha_id']
                 or attempt['parent_expression_hash']!=parent['expression_hash']):
             raise ValueError('Repair frontier parent lineage changed')
         plan=attempt['plan']
         if plan.get('planner_kind')!='deterministic':raise ValueError('frontier requires deterministic repair')
         verify(plan,parent,history)
-        if attempt.get('phase')=='unscorable':
-            if (not callable(verify_unscorable) or not verify_unscorable(attempt,parent)
-                    or attempt.get('children') or attempt.get('max_simulations')!=1
-                    or len(plan.get('variants',[]))!=1):
-                raise ValueError('unscorable Repair evidence invalid')
-            counts[parent['expression_hash']]=counts.get(parent['expression_hash'],0)+1
-            continue
-        if attempt.get('phase')!='checked':
-            if index!=len(attempts)-1:raise ValueError('unresolved Repair frontier attempt is not last')
-            return current
-        children=attempt.get('children',[])
-        if not plan.get('variants'):
-            if children or attempt['max_simulations']!=0:raise ValueError('invalid exhausted Repair branch')
-            exhausted.add(parent['expression_hash']);continue
-        if len(children)!=1:raise ValueError('incomplete measurement in frontier')
-        child=children[0]
-        trace=compare(parent,child,plan)
-        if attempt.get('experiment_trace')!=trace:raise ValueError('Repair frontier comparison differs')
-        accepted=admit(initial,parent,child,trace)
-        measured=deepcopy(child)
-        rule=plan.get('decision',{}).get('diagnostic_rule_id')
-        if rule and trace['outcome'] in ('accepted','rejected'):
-            measured['repair_feedback']=dict(diagnostic_rule_id=rule,accepted=accepted)
-        history.append(measured)
-        counts[parent['expression_hash']]=counts.get(parent['expression_hash'],0)+1
-        if accepted:admitted.append(child)
+        if delayed:dispatch_inputs[index]=dict(parent=deepcopy(parent),history=deepcopy(history))
+        deferred='deferred_progress' in attempt
+        async_dispatch=attempt.get('async_dispatch') is True
+        if (async_dispatch and not activated or activated and attempt.get('max_simulations')==1 and not async_dispatch):
+            raise ValueError('asynchronous Repair dispatch receipt missing or premature')
+        if deferred:
+            if (not callable(verify_deferred) or not verify_deferred(attempt,parent)
+                    or attempt.get('max_simulations')!=1 or len(plan.get('variants',[]))!=1):
+                raise ValueError('unverified deferred Repair accepted arm')
+            activated=True
+        if deferred or async_dispatch:
+            if attempt.get('max_simulations')!=1 or len(plan.get('variants',[]))!=1:
+                raise ValueError('asynchronous Repair arm must be one charged candidate')
+            if attempt.get('phase') in {'checked','unscorable'}:
+                if 'frontier_settlement' not in attempt:raise ValueError('asynchronous Repair result lacks settlement boundary')
+            elif attempt.get('phase') not in {'ready','waiting','blocked','result_unknown','platform_rejected'} or attempt.get('children'):
+                raise ValueError('invalid unresolved asynchronous Repair arm')
+            elif not deferred and attempt.get('phase') in {'ready','waiting','blocked'} and index!=len(attempts)-1:
+                raise ValueError('unresolved active Repair arm is not last')
+            count(parent)
+        elif attempt.get('phase') in {'checked','unscorable'}:
+            settle(parent,attempt)
+        elif index!=len(attempts)-1:
+            raise ValueError('unresolved Repair frontier attempt is not last')
+        for _,deferred_index in sorted(settlements.get(index+1,[])):
+            settle(dispatch_inputs[deferred_index]['parent'],attempts[deferred_index],already_counted=True)
     return state()

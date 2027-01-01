@@ -635,7 +635,9 @@ def verify_probe_repair_dispatch(run,payload):
         key=[original['alpha_id'],original['expression_hash']]
         if _root_parent_key(attempt)!=key:raise ValueError('Repair frontier root differs from measured Scout incumbent')
         attempts=[a for a in receipt['attempts'] if _root_parent_key(a)==key]
-        current=_frontier_state(run,original,attempts)['parent']
+        state=_frontier_state(run,original,attempts)
+        if 'deferred_progress' in attempt:raise ValueError('deferred Repair original submission cannot POST again')
+        current=(state['dispatch_inputs'][attempts.index(attempt)]['parent'] if 'dispatch_inputs' in state else state['parent'])
         if current is None or (current['alpha_id'],current['expression_hash'])!=(aid,parent):
             raise ValueError('Repair frontier reservation parent changed')
     sub=_safe(run,'stages/repair/parents/'+aid+'-'+parent[:12]+'/iterations/'+_iteration_key(run,plan['evidence_digest']))
