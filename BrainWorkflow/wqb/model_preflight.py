@@ -14,7 +14,7 @@ REASONS = frozenset({'parent_binding_invalid', 'parent_binding_conflict',
     'parent_lookup_filter_limit', 'parent_resource_missing',
     'parent_lookup_budget', 'parent_lookup_failed','required_field_budget','required_field_missing',
     'required_field_type_or_scope','required_field_conflict','required_field_lookup_failed','required_operator_context_missing',
-    'codex_tool_isolation_failed','local_tool_broker_failed'})
+    'codex_tool_isolation_failed','local_tool_broker_failed','typed_semantic_resource_preflight'})
 
 
 class ParentResourcePreflight(ValueError):

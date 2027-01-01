@@ -108,6 +108,11 @@ def build_task_audit_context(task,proposed,*,include_compiler_semantics=True,inc
     from wqb.retrieval_research_planning import LIVE_RESPONSES_PATH
     from wqb.research_tasks import _safe
     identity=task['identity']
+    from wqb.scout_semantic_search import typed_model_task,verify_task_template_resolution
+    typed_proof=None;raw_proposed=proposed
+    if typed_model_task(task):
+        typed_proof=verify_task_template_resolution(task,proposed)
+        proposed=dict(action=proposed['action'],hypothesis=proposed['hypothesis'],graph=typed_proof['graph'])
     parent=identity['objective'].get('scout_review',{}).get('parent',{})
     pairs={(p['dataset'],p['field']) for role in proposed['graph']['roles'] for p in role['proxies']}
     pairs.update(tuple(p[:2]) for p in parent.get('fields',[]) if isinstance(p,list) and len(p)>=2)
@@ -116,8 +121,36 @@ def build_task_audit_context(task,proposed,*,include_compiler_semantics=True,inc
         raise ValueError('economic audit resource owner changed')
     resources=selected_resources(saved['responses'],list(pairs),identity['scope'],{},operators=set())
     verify_resources(resources,identity['scope'])
-    return build_audit_context(proposed,identity['scope'],parent,resources['field_rows'],
+    context=build_audit_context(proposed,identity['scope'],parent,resources['field_rows'],
                                include_compiler_semantics=include_compiler_semantics,include_effective_graph=include_effective_graph)
+    if typed_proof is not None:
+        context['semantic_template']=raw_proposed['template']
+        context['semantic_slots']=raw_proposed['variables']
+        context['semantic_resolution_sha256']=typed_proof['resolution_sha256']
+        context['operator_bindings']=typed_proof['operator_bindings']
+        if task['status']=='running':
+            from wqb.retrieval_research_planning import normalize_task_scout_wire,_resolve_answer
+            from wqb.scout_ablation import plan_ablation
+            from wqb.scout_rounds import _history
+            from wqb.expression_tools import expression_digest,compile_expression
+            directory=Path(identity['task_directory']);claim=json.loads((directory/'claim.json').read_bytes())
+            canonical=normalize_task_scout_wire(task,raw_proposed)
+            resolved=_resolve_answer(task,canonical,draft=False)
+            history=_history(directory.parent.parent,claim['round'])
+            available={}
+            for kind in ('parent_only','new_variable_only','remove_interaction'):
+                try:ablation=plan_ablation(kind,canonical['designs'][0],resolved['resources'],claim,history)
+                except ValueError:continue
+                available[kind]={k:ablation[k] for k in ('source','expression','simulation_identity')}
+            if 'parent_only' not in available:raise ValueError('typed semantic contrast lacks its original measured control')
+            context['available_ablation_options']=available
+            context['compiled_candidates']=[]
+            for design in canonical['designs']:
+                receipt=compile_expression(design['treatment'],resolved['resources'],identity['scope'])
+                if not receipt.get('valid'):raise ValueError('typed semantic audit candidate compiler changed')
+                context['compiled_candidates'].append(dict(treatment_sha256=expression_digest(design['treatment']),expression=receipt['expression']))
+            if len(json.dumps(context,ensure_ascii=False).encode())>26000:raise ValueError('typed economic audit context exceeds bound')
+    return context
 
 
 def prepare_codex_economic_audit(executable,run,checkpoint,task,proposed,ordinal,model):
@@ -142,7 +175,10 @@ def prepare_codex_economic_audit(executable,run,checkpoint,task,proposed,ordinal
     for key,value in settings.items():
         overrides.extend(['-c','mcp_servers.brain_research.'+key+'='+json.dumps(value)])
     flags,_=scoped_research_mcp(executable,run,overrides,brain_enabled=False)
-    prompt=AUDIT_PROMPT+json.dumps(context,ensure_ascii=False,separators=(',',':'))
+    instruction=AUDIT_PROMPT
+    if 'available_ablation_options' in context['context']:
+        instruction+='Choose ONLY one available_ablation_options key. Review all compiled candidates and their bound field evidence. A separate fresh ablation restricts the experiment to the first concrete implementation; parent_only retains the bounded family. Do not invent another diagnostic.\n'
+    prompt=instruction+json.dumps(context,ensure_ascii=False,separators=(',',':'))
     command=[executable,'exec',*flags,'--model',model,'--sandbox','read-only','-c','model_reasoning_effort=low',
              '--skip-git-repo-check','--json','--output-schema',str(schema_path),
              '--output-last-message',str(result_path),'-C',str(checkpoint),prompt]
@@ -179,4 +215,18 @@ def verify_passed_audit(directory,task):
         or not isinstance(counts,dict) or any(type(counts.get(k)) is not int or counts[k]<0 for k in PLANNING_TOKEN_FIELDS)
         or counts['cached_input_tokens']>counts['input_tokens']):
         raise ValueError('economic audit does not bind the final validated draft and measured model receipt')
+    from wqb.scout_semantic_search import typed_model_task,verify_task_template_resolution
+    if typed_model_task(task):
+        resolved=verify_task_template_resolution(task,raw)
+        audit=context['context']
+        if (audit.get('semantic_resolution_sha256')!=resolved['resolution_sha256'] or audit.get('graph')!=resolved['graph']
+                or audit.get('semantic_template')!=raw['template'] or audit.get('semantic_slots')!=raw['variables']
+                or audit.get('operator_bindings')!=resolved['operator_bindings']):
+            raise ValueError('typed Scout audit resolution proof differs')
+        from wqb.expression_tools import expression_digest
+        audited=[c['treatment_sha256'] for c in audit.get('compiled_candidates',[])]
+        actual=[expression_digest(d['treatment']) for d in answer['designs']]
+        if (reply['ablation'] not in audit.get('available_ablation_options',{}) or not audited or
+                actual!=(audited if reply['ablation']=='parent_only' else audited[:1])):
+            raise ValueError('typed Scout paid audit did not cover the actual compiled candidate and feasible ablation')
     return dict(proof_sha256=digest(proof),verdict='pass',ablation=reply['ablation'],ablation_reason=reply['ablation_reason'])

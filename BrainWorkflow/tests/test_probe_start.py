@@ -347,16 +347,24 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False,technical_preflight_case=False,repair_deferred_case=False,repair_deferred_reverse_arrival=False,repair_terminal_pending_case=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False,technical_preflight_case=False,repair_deferred_case=False,repair_deferred_reverse_arrival=False,repair_terminal_pending_case=False,typed_template_case=False,typed_family_case=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
         from wqb.console_jobs import create_job,finish_job
         from wqb.research_task_console import refresh_task
         host=PreplannedConsoleStartTests();host.setUp();self.addCleanup(host.doCleanups)
+        # Current normal Start always uses semantic templates; only the explicit
+        # historical interrupted audit fixture reconstructs the former wire.
+        typed_template_case=typed_template_case or (anchor_case and not audit_transport_bound)
+        if audit_transport_bound:
+            historical=patch('wqb.retrieval_research_planning._model_wire_for_config',return_value=None);historical.start();self.addCleanup(historical.stop)
+        if typed_template_case:
+            skill=host.paths.knowledge_root/'skills/brain-research/references/research-method.md';skill.parent.mkdir(parents=True,exist_ok=True);skill.write_text('Fixed-variable economic contrast, falsifier and independent ablation.',encoding='utf-8')
         config=dict(host.config,independent_tasks_version=1,pause_after_seal=True,
             task_simulation_cap=12,parallel_workflows=lanes,plan_depth=5,initial_hypotheses=1,
             live_mcp_version=1,expression_tool_version=1,live_api_enabled=True,deterministic_probe=False)
+        if typed_family_case:config.update(scout_implementation_width=2,plan_depth=1,task_simulation_cap=24)
         if token_budget is not None:config['planning_token_budget']=token_budget
         if stage_continuation_case or scout_window_conflict or ablation_window_conflict:config['plan_depth']=1
         config['research_policy']=dict(preplanned_tree_version=1,execution_package_version=1,
@@ -365,12 +373,22 @@ class ProbeStartTests(unittest.TestCase):
         client=Mock()
         def fetch(path):
             if path.startswith('/operators'):
-                return [operator('rank','rank(x)'),operator('ts_delta','ts_delta(x,d)')]
+                result=[operator('rank','rank(x)'),operator('ts_delta','ts_delta(x,d)')]
+                if typed_template_case:
+                    result[0]['definition']='rank(x, rate=2)';result.append(operator('multiply','multiply(x,y,...,filter=false), x*y'))
+                if typed_family_case:result.append(operator('zscore','zscore(x)'))
+                return result
             if path.startswith('/data-sets'):
                 return dict(count=1,results=[dict(id='f1',category='fundamental')])
             if path.startswith('/data-fields'):
-                return dict(count=2,results=[dict(resource('f1_a'),dataset=dict(id='f1')),
-                                              dict(resource('f1_b'),dataset=dict(id='f1'))])
+                result=[dict(resource('f1_a'),dataset=dict(id='f1')),dict(resource('f1_b'),dataset=dict(id='f1'))]
+                if typed_template_case:
+                    result[0].update(description='Quarterly accounts receivable changes',category=dict(id='fundamental'))
+                    result[1].update(description='Daily unusual abnormal news sentiment score',category=dict(id='news'))
+                    from urllib.parse import urlsplit,parse_qs
+                    term=parse_qs(urlsplit(path).query).get('search',[''])[0].lower()
+                    if term:result=[r for r in result if term in r['id'].lower() or term in r['description'].lower()]
+                return dict(count=len(result),results=result)
             raise AssertionError(path)
         client.get_json.side_effect=fetch
         client.request.return_value.json.return_value={'actions':{'POST':{'settings':{'children':{'neutralization':{'choices':[{'value':'INDUSTRY'},{'value':'SUBINDUSTRY'}]}}}}}}
@@ -444,11 +462,19 @@ class ProbeStartTests(unittest.TestCase):
                 base_ast=expression_ast(anchor['expression'],res)
                 source=next(c['source'][1] for c in candidates if c['source'][1]!=anchor['source'][1])
                 diagnostic_ast=call('ts_delta',dict(kind='field',dataset_id='f1',field_id=source),literal(15))
-                treatment_ast=dict(kind='binary',operator='*',left=base_ast,right=diagnostic_ast)
+                treatment_ast=(call('multiply',base_ast,diagnostic_ast) if typed_template_case else dict(kind='binary',operator='*',left=base_ast,right=diagnostic_ast))
                 child_expression=compile_expression(treatment_ast,res,scope)['expression']
                 diagnostic_expression=compile_expression(diagnostic_ast,res,scope)['expression']
                 diagnostic_id=simulation_identity_hash(diagnostic_expression,anchor['settings'])
                 metrics[diagnostic_id]=dict(sharpe=.2,fitness=.1,returns=.01,turnover=.2)
+            if typed_family_case:
+                from wqb.expression_tools import expression_ast,compile_expression
+                from tests.test_expression_tools import call
+                res=probe['inputs']['resources'];scope=probe['inputs']['scope'];base_ast=expression_ast(anchor['expression'],res)
+                source=next(c['source'][1] for c in candidates if c['source'][1]!=anchor['source'][1]);leaf=dict(kind='field',dataset_id='f1',field_id=source)
+                alternative_expression=compile_expression(call('multiply',base_ast,call('rank',leaf)),res,scope)['expression']
+                alternative_id=simulation_identity_hash(alternative_expression,anchor['settings']);metrics[alternative_id]=dict(sharpe=1.15,fitness=.7,returns=.04,turnover=.2)
+                child_expression=compile_expression(call('multiply',base_ast,call('zscore',leaf)),res,scope)['expression']
             child_id=simulation_identity_hash(child_expression,anchor['settings'])
             self.assertNotIn(child_id,metrics,'fixture treatment must not be a probe identity')
             if not audit_reject:metrics[child_id]=dict(sharpe=1.8,fitness=1.2,returns=.12,turnover=.2)
@@ -647,6 +673,16 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(set(transport.posted),expected_posts)
             output_path=Path(argv[argv.index('--output-last-message')+1])
             if output_path.name.startswith('audit-result-'):
+                if typed_template_case:
+                    task_context=json.loads(output_path.with_name(output_path.name.replace('audit-result-','audit-input-')).read_bytes())['context']
+                    self.assertIn('parent_only',task_context['available_ablation_options'])
+                    if typed_family_case:
+                        self.assertEqual(len(task_context['compiled_candidates']),2,dict(claim=json.loads((lane/'scout_rounds'/'round-1'/'claim.json').read_bytes())['limits'], bindings=task_context.get('operator_bindings'),candidates=task_context['compiled_candidates']))
+                        self.assertIn('rank(',str(task_context['compiled_candidates']));self.assertIn('zscore(',str(task_context['compiled_candidates']))
+                    if ablation_case:
+                        self.assertIn('new_variable_only',task_context['available_ablation_options'])
+                        self.assertNotIn('remove_interaction',task_context['available_ablation_options'])
+                        self.assertIn(source,str(task_context['compiled_candidates']))
                 audit_calls.append(output_path.name)
                 output_path.write_text(json.dumps(dict(verdict='reject' if audit_reject else 'pass',reason='Fictional measured level and change differ',
                     fixed_variables_assessment=('Same observed field, unchanged settings. '*20 if audit_transport_bound else 'Same observed field, unchanged settings'),
@@ -681,10 +717,21 @@ class ProbeStartTests(unittest.TestCase):
             if round_number==1:self.assertEqual(brief['resource_feedback']['pairs'],0)
             wire=scout_wire_answer(brief['output_schema'],answer,incremental=True)
             wire.pop('repair_recipe',None)
+            if typed_template_case:
+                schema=json.loads(Path(argv[argv.index('--output-schema')+1]).read_text())
+                self.assertEqual(set(schema['required']),{'action','hypothesis','variables','template'})
+                self.assertNotIn('f1_a',argv[-1]);self.assertNotIn('f1_b',argv[-1]);self.assertIn('temporal_change',argv[-1]);self.assertIn('skill',argv[-1])
+                hypothesis=dict(omission='a complementary observable condition or change of measurement',mechanism='changes convey new information',fixed_variables='original predictor fixed',state_a='the relevant measurement increases',state_b='the relevant measurement decreases',expected_return_a_vs_b='conditional',alternative='noise',falsifier='no incremental measured performance')
+                if ablation_case or typed_family_case:
+                    source_is_news=source=='f1_b'
+                    wire=dict(action='fork',hypothesis=hypothesis,variables=[dict(id='context',category='news.sentiment' if source_is_news else 'fundamental.assets',meaning='abnormal news sentiment' if source_is_news else 'accounts receivable changes',required_terms=['sentiment','abnormal'] if source_is_news else ['receivable','accounts'],excluded_terms=[],field_type='MATRIX')],template='product_interaction(parent, temporal_change(slot("context"),15))')
+                    if typed_family_case:wire['template']='product_interaction(parent,cross_section_relative(slot("context")))'
+                else:wire=dict(action='fork',hypothesis=hypothesis,variables=[],template=f'temporal_change(parent,{7 if round_number==1 else 11})')
             if technical_preflight_case and len(model_calls)==1:
-                wire['graph']['nodes'].append(dict(kind='literal',value=7))
+                if typed_template_case:wire['template']='temporal_change(parent,0)'
+                else:wire['graph']['nodes'].append(dict(kind='literal',value=7))
             if model_stop:
-                wire=dict(action='stop',hypothesis='No defensible additional economic hypothesis.',graph=None)
+                wire=(dict(action='stop',hypothesis='No defensible additional economic hypothesis.',variables=[],template=None) if typed_template_case else dict(action='stop',hypothesis='No defensible additional economic hypothesis.',graph=None))
             if stop_during_model:
                 from wqb.research_task_console import stop_task
                 self.assertEqual(stop_task(host.paths,task['task_id'])['message'],'stopped')
@@ -1436,6 +1483,27 @@ class ProbeStartTests(unittest.TestCase):
             self.assertIn(f'"forks_completed": {2 if two_forks else 1}',report)
             self.assertIn(f'"measured_input_plus_output_tokens": {320 if two_forks else 160}',report)
             self.assertIn('"model_free_probe_preparations": 1',report)
+            if typed_family_case:
+                self.assertEqual(transport.posted.count(alternative_id),1)
+                self.assertEqual(transport.posted.count(child_id),1)
+                # Separate offline catalog maintenance reuses authenticated
+                # ordinary Start preparation; no new read or backtest.
+                from wqb.scout_semantic_search import refresh_historical_scope_index,historical_scope_catalog
+                prior_calls=len(transport.calls)
+                before=historical_scope_catalog(dict(identity=dict(knowledge_root=str(host.paths.knowledge_root),scope=probe['inputs']['scope'])))
+                self.assertIsNotNone(before,'normal Scout should accumulate prior probe metadata as infrastructure hints')
+                self.assertEqual(before['coverage']['observed_count'],2)
+                index=refresh_historical_scope_index(host.paths.knowledge_root,host.paths.runs_root,probe['inputs']['scope'])
+                self.assertEqual(index['coverage']['observed_count'],2)
+                self.assertFalse(index['coverage']['complete'])
+                self.assertEqual(len(transport.calls),prior_calls)
+                cache=historical_scope_catalog(dict(identity=dict(knowledge_root=str(host.paths.knowledge_root),scope=probe['inputs']['scope'])))
+                self.assertEqual({f['field_id'] for f in cache['fields']},{'f1_a','f1_b'})
+            if typed_template_case and ablation_case:
+                proofs=list((lane/'scout_rounds'/'round-1').rglob('semantic-resolution-*.json'))
+                self.assertEqual(len(proofs),1)
+                resolved=json.loads(proofs[0].read_bytes());self.assertEqual(resolved['graph']['roles'][0]['proxies'],[dict(dataset='f1',field=source)])
+                self.assertTrue(resolved['resolution_sha256'])
             if ablation_case:
                 self.assertEqual(transport.posted.count(diagnostic_id),1)
                 self.assertIn(diagnostic_id,{r['expression_hash'] for r in view['rows']})
@@ -1496,6 +1564,12 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_stopped_normal_repair_pending_is_reconciled_without_new_post(self):
         self._application_probe_driver(repair_case=True,repair_terminal_pending_case=True)
+
+    def test_normal_scout_binds_semantic_only_template_and_real_ablation(self):
+        self._application_probe_driver(anchor_case=True,ablation_case=True,typed_template_case=True)
+
+    def test_normal_scout_searches_semantic_operator_family_and_selects_measured_best(self):
+        self._application_probe_driver(anchor_case=True,typed_family_case=True)
 
     def test_normal_repair_defers_long_original_progress_and_settles_without_repost(self):
         self._application_probe_driver(repair_case=True,repair_deferred_case=True)

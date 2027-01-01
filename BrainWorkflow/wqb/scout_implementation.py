@@ -21,7 +21,7 @@ def bounded_width(allowance, remaining_depth, *, initial=False, maximum=DEFAULT_
     return min(maximum,available,max(1,available-(remaining_depth-1)-1))
 
 
-def validate_design_family(answer,width):
+def validate_design_family(answer,width,*,allowed_treatments=None):
     """Require current-fork siblings, same AST control and exact hypothesis.
 
     The model never directly returns this family. The compiler alone creates
@@ -43,7 +43,7 @@ def validate_design_family(answer,width):
                 or n['fallback'] or n['reverse'] or any(n['targets'].values())):
             raise ValueError('design only the current Scout fork; no future targets, fallback or reverse')
         identity=expression_digest(d['treatment'])
-        if (d['hypothesis']!=hypothesis or not same(d['baseline'],base) or exact_fields(d['treatment'])!=fields
+        if (d['hypothesis']!=hypothesis or not same(d['baseline'],base) or (exact_fields(d['treatment'])!=fields if allowed_treatments is None else identity not in allowed_treatments)
                 or same(d['treatment'],base) or identity in seen):
             raise ValueError('Scout implementations must share hypothesis, exact control and variables; no duplicates')
         seen.add(identity)

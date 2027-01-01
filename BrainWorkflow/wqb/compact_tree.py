@@ -113,7 +113,7 @@ def scout_wire_schema(canonical: dict, *, incremental=None,diagnostic_repair=Fal
     return dict(type='object',properties=properties,required=['action','hypothesis','graph'],additionalProperties=False)
 
 
-def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None, implementation_width=1, diagnostic_repair=False) -> dict:
+def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, parent_ast=None, mean_projection=None, candidate_validator=None, role_projection=None, implementation_width=1, diagnostic_repair=False,semantic_family=None) -> dict:
     """Strict typed graph -> one script-validated canonical Scout fork."""
     from wqb.full_semantic_model_worker import normalize_worker_answer
     from wqb.expression_planning import DESIGN_VERSION
@@ -166,11 +166,24 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
     from wqb.scout_hypothesis import require_economic_extension, ScoutEconomicExtensionRejected, _substantive_fields
     from wqb.retrieval_research_planning import ScoutDuplicateArm
     pairs=generate_graph_pairs(value["graph"],parent_ast if incremental else None,mean_projection or (lambda node:node),incremental=incremental,role_projection=role_projection)
+    if semantic_family is not None and semantic_family.get('operator_graphs'):
+        # Sample each audited functional implementation before spending all
+        # three candidate slots on proxy/window alternatives of the first.
+        graphs=semantic_family['operator_graphs']
+        families=[generate_graph_pairs(g,parent_ast,mean_projection or (lambda n:n),incremental=incremental,
+                                       role_projection=role_projection) for g in graphs]
+        pairs=[]
+        for depth in range(max(map(len,families))):
+            pairs.extend(f[depth] for f in families if depth<len(f))
     semantic_note=local_semantic_note(ir)+graph_note
     if len(ir['roles'])<len(value['graph']['roles']):
         semantic_note+=' Redundant measured-parent role declaration omitted; expression unchanged.'
     from wqb.scout_implementation import MAX_IMPLEMENTATIONS,validate_design_family
     from wqb.scout_hypothesis import same,exact_fields
+    from wqb.expression_tools import expression_digest
+    allowed_treatments=None if semantic_family is None else semantic_family['allowed_treatments']
+    if semantic_family is not None:
+        semantic_note+=' [semantic-template:'+semantic_family['wire_sha256']+']'
     if type(implementation_width) is not int or not 1<=implementation_width<=MAX_IMPLEMENTATIONS:
         raise ValueError('invalid Scout implementation width')
 
@@ -180,7 +193,7 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
             if len(candidate['designs'])>=implementation_width:break
             # Only parameter/implementation alternatives of the same economic
             # variable binding and exact experimental control are siblings.
-            if (not same(base,another_base) or exact_fields(first_child)!=exact_fields(another_child)
+            if (not same(base,another_base) or (exact_fields(first_child)!=exact_fields(another_child) if allowed_treatments is None else expression_digest(another_child) not in allowed_treatments)
                     or any(same(d['treatment'],another_child) for d in candidate['designs'])):
                 continue
             try:
@@ -191,7 +204,7 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
                 trial['tree']['roots'].append(node_id)
                 trial['tree']['nodes'].append(dict(node_id=node_id,parent_id=None,parent_arm_id=None,
                     design_index=k,targets=dict(baseline=[],treatment=[]),fallback=[],reverse={}))
-                validate_design_family(trial,implementation_width)
+                validate_design_family(trial,implementation_width,allowed_treatments=allowed_treatments)
                 trial=expand_answer(trial,[])
                 if candidate_validator is not None:candidate_validator(trial)
                 candidate=trial
@@ -209,6 +222,8 @@ def normalize_scout_wire(canonical: dict, proposed: dict, *, incremental: bool, 
             if not _substantive_fields(prior):
                 raise ScoutEconomicExtensionRejected('Scout base must contain a substantive observed signal, not a cancelled or constant score')
             require_economic_extension(prior,child)
+            if allowed_treatments is not None and expression_digest(child) not in allowed_treatments:
+                raise ValueError('candidate outside sealed semantic template')
             note=(f' IR local search: selected candidate {index}/{len(pairs)}; {index-1} earlier candidates rejected by local checks.' if len(pairs)>1 else '')
             if codes: note+=' Rejections: '+', '.join(dict.fromkeys(codes))+'.'
             note+=semantic_note

@@ -468,6 +468,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
         raise ValueError('semantic evidence must match the bound material manifest')
     evidence_blocks = []
     compact_fields = None
+    typed_wire=False
     if retrieval:
         from wqb.live_research_resources import live_mode
         from wqb.expression_planning import expression_mode
@@ -478,8 +479,19 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             from wqb.model_preflight import ParentResourcePreflight, record_preflight
             from wqb.research_tool_service import BrokerProgressError, BrokerTransportError
             try:
-                compact_data, compact_fields = planning_context(
-                    retrieval_task, lambda op, args: query_design_task(run, op, args, origin='worker_preload'))
+                from wqb.scout_semantic_search import typed_model_task,typed_planning_context,owned_records
+                typed_wire=typed_model_task(retrieval_task)
+                if typed_wire:
+                    try:
+                        facts=typed_planning_context(retrieval_task,
+                            lambda op,args:query_design_task(run,op,args,origin='worker_preload'),
+                            lambda:owned_records(retrieval_task))
+                    except ValueError as error:
+                        raise ParentResourcePreflight('typed_semantic_resource_preflight',str(error)) from error
+                    compact_data=json.dumps(facts,ensure_ascii=False,separators=(',',':'));compact_fields=[]
+                else:
+                    compact_data, compact_fields = planning_context(
+                        retrieval_task, lambda op, args: query_design_task(run, op, args, origin='worker_preload'))
             except ParentResourcePreflight as error:
                 record_preflight(source, output_path, source_bytes, retrieval_task, error)
                 raise
@@ -507,7 +519,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             content = _read_object(evidence) if evidence.suffix.lower() == '.json' else None
             rendered = (json.dumps(content, ensure_ascii=False) if content is not None
                         else evidence.read_text(encoding='utf-8'))
-        if len(rendered.encode('utf-8')) > EVIDENCE_BYTES_PER_FILE:
+        if len(rendered.encode('utf-8')) > (28500 if typed_wire else EVIDENCE_BYTES_PER_FILE):
             raise ValueError("oversized rendered checkpoint evidence; compile concise input")
         evidence_blocks.append(f"{evidence.relative_to(run).as_posix()}:\n{rendered}")
     prompt = (
@@ -646,7 +658,10 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             + '\n'.join(evidence_blocks))
     if compact_fields is not None:
         from wqb.compact_tree import instructions_for
-        prompt = instructions_for(retrieval_task) + compact_data
+        if typed_wire:
+            from wqb.scout_semantic_search import typed_template_instructions
+            prompt=typed_template_instructions()+compact_data
+        else:prompt = instructions_for(retrieval_task) + compact_data
     if len(prompt.encode('utf-8')) > MAX_RENDERED_INPUT_BYTES:
         raise ValueError("oversized rendered checkpoint prompt; compile concise input")
     from wqb.codex_locator import resolve_codex_executable
@@ -688,8 +703,12 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
     if retrieval:
         schema = retrieval_task['brief']['output_schema']
         if scout_wire:
-            from wqb.compact_tree import scout_wire_schema
-            schema = scout_wire_schema(schema,incremental=(retrieval_config.get("retrieval_review_owner") or {}).get("mode")=="incremental_scout",diagnostic_repair="repair_diagnostic_catalog" in retrieval_config)
+            if typed_wire:
+                from wqb.scout_typed_template import typed_template_schema
+                schema=typed_template_schema()
+            else:
+                from wqb.compact_tree import scout_wire_schema
+                schema = scout_wire_schema(schema,incremental=(retrieval_config.get("retrieval_review_owner") or {}).get("mode")=="incremental_scout",diagnostic_repair="repair_diagnostic_catalog" in retrieval_config)
     if initial or retrieval:
         from wqb.full_semantic_model_worker import strict_worker_schema
         schema = strict_worker_schema(schema)
@@ -738,7 +757,7 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                          output_schema_utf8_bytes=schema_path.stat().st_size)
     if research_tool_scope is not None:
         usage_binding['research_tool_scope']=research_tool_scope
-    if retrieval and scout_wire and compact_data is not None:
+    if retrieval and scout_wire and compact_data is not None and not typed_wire:
         from wqb.resource_feedback import allocation_snapshot
         allocation=allocation_snapshot(json.loads(compact_data),retrieval_task['brief'].get('resource_feedback'))
         if allocation is not None:
@@ -758,6 +777,9 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             """Input: proposed JSON object. Output: technical/tree diagnostics or normalized valid complete answer."""
             try:
                 if scout_wire:
+                    if typed_wire:
+                        from wqb.scout_semantic_search import ensure_task_template_resolution
+                        ensure_task_template_resolution(retrieval_task,proposed,lambda op,args:query_design_task(run,op,args,origin='worker_preload'))
                     from wqb.retrieval_research_planning import normalize_task_scout_wire
                     normalized=normalize_task_scout_wire(retrieval_task,proposed,
                         implementation_width=1 if audit_reply and audit_reply['ablation']!='parent_only' else None)
@@ -804,6 +826,9 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
             # checks before paying for independent economic review. This does
             # not consume an additional broker query or create dispatch authority.
             check_task()
+            if typed_wire:
+                from wqb.scout_semantic_search import ensure_task_template_resolution
+                ensure_task_template_resolution(retrieval_task,draft,lambda op,args:query_design_task(run,op,args,origin='worker_preload'))
             from wqb.retrieval_research_planning import normalize_task_scout_wire
             normalized=normalize_task_scout_wire(retrieval_task,draft)
             _check_schema(retrieval_task['brief']['output_schema'],normalized)

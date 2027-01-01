@@ -1,0 +1,466 @@
+"""Owner-side semantic slot search and model-facing typed Scout context.
+
+All metadata comes from the ordinary bounded scoped broker. The model receives
+semantic resources, no concrete candidate field IDs. A resolution receipt can be
+replayed offline against the exact raw broker response prefix; subsequent reads
+cannot change the chosen bindings. No simulation, account write or model call.
+"""
+from copy import deepcopy
+from pathlib import Path
+import ast
+import hashlib
+import json
+import re
+from wqb.expression_tools import expression_ast,expression_digest
+from wqb.scout_semantic_catalog import operator_cards,field_catalog,semantic_field_index,match_fields,operator_families
+from wqb.scout_typed_template import abstract_parent,lower_typed_template,SLOT_KEYS
+
+MAX_SCOPE_SEARCH_QUERIES=8
+MAX_CONTEXT_BYTES=28500
+
+
+def _source_digest(response):
+    raw=json.dumps(response['payload'],ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
+    source=response['source']
+    if hashlib.sha256(raw).hexdigest()!=source['sha256'] or source['method'] not in ('GET','OPTIONS'):
+        raise ValueError('semantic resource payload provenance changed')
+    return expression_digest(response)
+
+
+def _observed(records,scope):
+    from wqb.data_catalog import _payload_rows_and_count
+    field_rows=[];op_rows=[];digests=[]
+    for r in records:
+        if r['scope']!=scope:raise ValueError('semantic resource scope changed')
+        digests.append(_source_digest(r))
+        if r['tool']=='get_datafields':field_rows.extend(_payload_rows_and_count(r['payload'])[0])
+        elif r['tool']=='get_operators':
+            payload=r['payload'];op_rows.extend(payload if isinstance(payload,list) else payload.get('results',payload.get('operators',[])))
+    return field_catalog(field_rows,scope),operator_cards(op_rows),digests
+
+
+def _slot(slot):
+    if not isinstance(slot,dict) or set(slot)!=SLOT_KEYS:raise ValueError('semantic slot must not contain concrete field ID or dataset')
+    return {k:v for k,v in slot.items() if k!='id'}
+
+
+def search_semantic_slots(scope,variables,query,read_records,*,max_queries=MAX_SCOPE_SEARCH_QUERIES,index_catalog=None):
+    """Script-only bounded semantic searches, then match exact descriptions.
+
+    Query terms are the selected semantic requirements, not field names.
+    Search across the current platform scope rather than the model's sampled
+    field list; the current receipt explicitly remains a partial catalog.
+    """
+    if type(max_queries) is not int or not 0<=max_queries<=MAX_SCOPE_SEARCH_QUERIES:raise ValueError('invalid semantic metadata budget')
+    if not isinstance(variables,list) or len(variables)>4:raise ValueError('bounded semantic variables required')
+    specs=[_slot(v) for v in variables];catalog,_,_=_observed(read_records(),scope)
+    # Validate every semantic slot even before making an external lookup.
+    for s in specs:match_fields(catalog,s,limit=4)
+    # Round robin so the first variable cannot consume the whole query allowance.
+    terms=[sorted(set(s['required_terms']),key=lambda v:(-len(v.strip()),v.casefold()))[:2] for s in specs]
+    if index_catalog is not None and index_catalog['scope']!=scope:raise ValueError('semantic search index scope differs')
+    indexed=[match_fields(index_catalog,s,limit=4) if index_catalog is not None else [] for s in specs]
+    attempted=set();spent=0
+    for i in range(2):
+        for j,s in enumerate(specs):
+            if spent>=max_queries:break
+            current={(f['dataset_id'],f['field_id']) for f in catalog['fields']}
+            # A prior scope index is a search hint. Only a fresh task-owned
+            # exact read can establish binding authority. The model never sees
+            # the concrete ID selected by this local lookup.
+            choice=next((r for r in indexed[j] if (r['dataset_id'],r['field_id']) not in current
+                         and ('exact',r['dataset_id'],r['field_id']) not in attempted),None)
+            if choice is not None:
+                k=('exact',choice['dataset_id'],choice['field_id']);args=dict(dataset_id=k[1],search=k[2],limit=6,offset=0)
+            else:
+                if i>=len(terms[j]) or (i and len(match_fields(catalog,s,limit=4))>=2):continue
+                term=terms[j][i].strip();k=('semantic',term.casefold());args=dict(search=term,limit=12,offset=0)
+            if k in attempted:continue
+            attempted.add(k);spent+=1
+            # One scoped page per term. A provider error is not negative evidence;
+            # do not retry blindly or claim the whole field inventory is covered.
+            query('get_datafields',args)
+            catalog,_,_=_observed(read_records(),scope)
+    for s in specs:
+        if not match_fields(catalog,s,limit=4):raise ValueError('no scoped field description satisfies semantic variable: '+s['meaning'][:120])
+    return catalog
+
+
+def _operator_index(cards):
+    out=[]
+    for n,c in cards.items():
+        params=','.join(p['name']+':'+p['type']+('='+str(p['default']) if 'default' in p else '') for p in c['parameters'])
+        out.append([n,c['semantic_class'],c['signature'],params+' -> '+c['output'],
+                    'bindable' if c['binding_eligible'] else 'unresolved',c.get('research_stage','general'),
+                    (' '.join(c['description'].split())[:100]+(' Implicit: '+','.join(c['implicit_datasets']) if c.get('implicit_datasets') else '')
+                     +(' Named range XOR buckets; ranked input' if c.get('exclusive_named_arguments') else ''))])
+    return out
+
+
+def _abstract_attempt(expr,catalog,cards):
+    """Use observed facts when available; unknown leaves are anonymous, never invented."""
+    try:
+        resources=dict(field_rows=catalog['fields']);return abstract_parent(expression_ast(expr,resources),catalog,cards)['model_view']
+    except (ValueError,KeyError,TypeError,SyntaxError):
+        from wqb.brain_expression_syntax import parse_expression
+        try:root=parse_expression(expr)
+        except (ValueError,SyntaxError,RecursionError):return dict(expression='unavailable',variables=[])
+        aliases={}
+        def visit(n,depth=0):
+            if depth>24:return '?'
+            if isinstance(n,ast.Name):
+                if n.id not in aliases:aliases[n.id]='v'+str(len(aliases))
+                return aliases[n.id]
+            if isinstance(n,ast.Constant):return json.dumps(n.value,ensure_ascii=False)
+            if isinstance(n,ast.Call) and isinstance(n.func,ast.Name):
+                c=cards.get(n.func.id);name=c['semantic_class'] if c else 'unclassified_operator'
+                return name+'('+','.join([visit(v,depth+1) for v in n.args]+[str(k.arg)+'='+visit(k.value,depth+1) for k in n.keywords])+')'
+            if isinstance(n,(ast.UnaryOp,ast.BinOp,ast.Compare)):
+                return type(n.op if hasattr(n,'op') else n.ops[0]).__name__+'('+','.join(visit(v,depth+1) for v in ast.iter_child_nodes(n) if isinstance(v,ast.expr))+')'
+            return '?'
+        return dict(expression=visit(root),variables=[dict(alias=v,category='unclassified') for v in aliases.values()])
+
+
+def _strip_field_ids(value,identities):
+    if isinstance(value,str):
+        for fid in sorted(identities,key=len,reverse=True):
+            if len(fid)>2:value=re.sub(r'(?<!\w)'+re.escape(fid)+r'(?!\w)','[measured variable]',value,flags=re.I)
+        return value
+    if isinstance(value,list):return [_strip_field_ids(x,identities) for x in value]
+    if isinstance(value,dict):return {k:_strip_field_ids(v,identities) for k,v in value.items() if k not in ('field_id','dataset_id','fields','expression','expression_prefix')}
+    return value
+
+
+def owned_probe_catalog(task):
+    path=task['identity'].get('task_directory')
+    if not path:return None  # pure unit tests have no live lane owner
+    from wqb.probe_runtime import _authority
+    from wqb.research_tasks import _safe
+    directory=_safe(Path(path));lane=_safe(directory.parent.parent)
+    if directory.parent.name!='scout_rounds' or not (lane/'runtime/probe_preparation.json').is_file():return None
+    bundle=_authority(lane,readonly=True);source=bundle['inputs']
+    scope=task['identity']['scope']
+    if source['scope']!=scope:raise ValueError('current probe semantic index scope changed')
+    from wqb.live_research_resources import verify_resources
+    verify_resources(source['resources'],scope)
+    facts=[]
+    for raw in source['resources']['source_texts'].values():
+        row=json.loads(raw)
+        if row.get('kind')=='field' and row.get('scope')==scope:facts.append(row['fact'])
+    _accumulate_owned_probe_hints(task,lane,bundle)
+    return field_catalog(facts,scope)
+
+
+def _semantic_scope_key(scope):
+    keys=('instrument_type','region','delay','universe')
+    return {k:scope[k] for k in keys}
+
+
+def _hint_rows(bundle,task_id,run_id):
+    observed=bundle['inputs']['scope'];receipt=bundle['receipt_sha256']
+    for raw in bundle['inputs']['resources']['source_texts'].values():
+        row=json.loads(raw)
+        if row.get('kind')!='field' or row.get('scope')!=observed:continue
+        fact=row['fact'];source=row['origin']
+        if source['method']!='GET' or not source['path'].startswith('/data-fields?'):continue
+        fid=fact.get('field_id',fact.get('id'));dataset=fact.get('dataset_id') or (fact.get('dataset') or {}).get('id')
+        if not isinstance(fid,str) or not isinstance(dataset,str):continue
+        yield (dataset,fid),dict(fact=fact,source=source,task_id=task_id,run_id=run_id,source_scope=observed,preparation_sha256=receipt)
+
+
+def _accumulate_owned_probe_hints(task,lane,bundle):
+    """Normal software grows its private resource cache from actual reads.
+
+    This is not Skill learning or a field binding receipt. An auxiliary cache
+    failure cannot block the authoritative current metadata path.
+    """
+    from wqb.research_tasks import task_for_root,_safe
+    from wqb.runtime_control import _write
+    from wqb.lockfile import json_lock_transition_guard
+    if bundle.get('campaign_source') or bundle.get('campaign_reverse_source'):return
+    root=task['identity'].get('knowledge_root')
+    if not root:return
+    try:
+        owner=task_for_root(lane.parent)
+        if not owner:return
+        task_id=owner[1]['task_id'];scope=bundle['inputs']['scope']
+        key=_semantic_scope_key(scope)
+        path=_safe(Path(root)/'.resource_catalog'/('field-catalog-'+expression_digest(key)+'.json'))
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with json_lock_transition_guard(path,5,.05,'semantic metadata index maintenance busy'):
+            old={}
+            if path.is_file() and path.stat().st_size<=64_000_000:
+                try:
+                    old=json.loads(path.read_bytes())
+                    if _semantic_scope_key(old['scope'])!=key:old={}
+                except (ValueError,TypeError,KeyError,AttributeError):old={}
+            proofs=old.get('source_proofs',[])
+            receipt=bundle['receipt_sha256']
+            if any(p.get('task_id')==task_id and p.get('lane')==lane.name and p.get('receipt_sha256')==receipt for p in proofs):return
+            fields={}
+            for item in old.get('fields',[]):
+                fact=item['fact'];identity=(fact.get('dataset_id') or (fact.get('dataset') or {}).get('id'),fact.get('field_id',fact.get('id')))
+                if _semantic_scope_key(item['source_scope'])==key and all(isinstance(v,str) for v in identity):fields[identity]=item
+            incoming=list(_hint_rows(bundle,task_id,lane.name))
+            if not incoming:return
+            for identity,item in incoming:
+                if identity not in fields or item['source']['captured_at']>=fields[identity]['source']['captured_at']:fields[identity]=item
+            proofs.append(dict(task_id=task_id,lane=lane.name,receipt_sha256=receipt,count=len(incoming)))
+            snapshot=dict(scope=deepcopy(scope),coverage=dict(complete=False,observed_count=len(fields),scope_mismatch_count=0,
+                catalog_status='historical_scoped_observations_partial_requires_live_rebind',verified_probe_lanes=len(proofs)),
+                source_proofs=proofs,unverified_lanes=old.get('unverified_lanes',[]),
+                fields=[fields[k] for k in sorted(fields)])
+            if len(json.dumps(snapshot,ensure_ascii=False,indent=2).encode())<=64_000_000:_write(path,snapshot)
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,TimeoutError):
+        return
+
+
+def refresh_historical_scope_index(knowledge_root,runs_root,scope,*,max_tasks=128):
+    """Independent resource maintenance, not a research-model input or writer.
+
+    Rebuild from independently authenticated ordinary probe preparations.
+    No network, no backtest, no model call. Same-scope metadata only;
+    historical rows are hints, never current binding authority.
+    """
+    from wqb.research_tasks import canonical_runs_root,list_tasks,_safe
+    from wqb.probe_runtime import _authority
+    from wqb.live_research_resources import verify_resources
+    from wqb.runtime_control import _write
+    from wqb.lockfile import json_lock_transition_guard
+    scope_key=_semantic_scope_key(scope)
+    if type(max_tasks) is not int or not 1<=max_tasks<=512:raise ValueError('invalid catalog maintenance bound')
+    root=canonical_runs_root(Path(runs_root));knowledge=_safe(Path(knowledge_root))
+    path=_safe(knowledge/'.resource_catalog'/('field-catalog-'+expression_digest(scope_key)+'.json'))
+    fields={};proofs=[];unverified=[];scanned=0
+    for task in list_tasks(root)[:max_tasks]:
+        if task.get('unreadable') or not task.get('runs_root'):continue
+        owner=_safe(Path(task['runs_root']))
+        if not owner.is_dir():continue
+        for lane in sorted(owner.glob('lane-*')):
+            scanned+=1
+            if scanned>512:break
+            try:
+                lane=_safe(lane)
+                if not (lane/'runtime/probe_preparation.json').is_file():continue
+                bundle=_authority(lane,readonly=True)
+                if bundle.get('campaign_source') or bundle.get('campaign_reverse_source'):continue
+                observed=bundle['inputs']['scope']
+                if _semantic_scope_key(observed)!=scope_key:continue
+                resources=bundle['inputs']['resources'];verify_resources(resources,observed)
+                receipt=bundle['receipt_sha256'];count=0
+                for identity,item in _hint_rows(bundle,task['task_id'],lane.name):
+                    existing=fields.get(identity)
+                    if existing is None or str(item['source']['captured_at'])>str(existing['source']['captured_at']):fields[identity]=item
+                    count+=1
+                if count:proofs.append(dict(task_id=task['task_id'],lane=lane.name,receipt_sha256=receipt,count=count))
+            except (OSError,ValueError,KeyError,TypeError,AttributeError):
+                unverified.append(dict(task_id=task['task_id'],lane=lane.name))
+        if scanned>512:break
+    ordered=[fields[k] for k in sorted(fields)]
+    snapshot=dict(scope=deepcopy(scope),coverage=dict(complete=False,observed_count=len(ordered),scope_mismatch_count=0,
+        catalog_status='historical_scoped_observations_partial_requires_live_rebind',verified_probe_lanes=len(proofs)),
+        source_proofs=proofs,unverified_lanes=unverified,fields=ordered)
+    # Do not overwrite a usable cache with an empty or oversized snapshot.
+    if ordered and len(json.dumps(snapshot,ensure_ascii=False,indent=2).encode())<=64_000_000:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with json_lock_transition_guard(path,5,.05,'semantic metadata index maintenance busy'):
+            _write(path,snapshot)
+    return snapshot
+
+
+def historical_scope_catalog(task):
+    """Read an optional private, exact-scope historical search hint.
+
+    The catalog is never binding authority, even when its previous pages were
+    verified. Returned facts must still pass a fresh current broker lookup.
+    Missing, corrupt, or cross-scope cached hints cannot block open search.
+    """
+    scope=task['identity']['scope'];root=task['identity'].get('knowledge_root')
+    if not root:return None
+    try:
+        from wqb.research_tasks import _safe
+        key=_semantic_scope_key(scope)
+        path=_safe(Path(root)/'.resource_catalog'/('field-catalog-'+expression_digest(key)+'.json'))
+        if not path.is_file() or path.stat().st_size>64_000_000:return None
+        raw=json.loads(path.read_bytes())
+        if _semantic_scope_key(raw['scope'])!=key:return None
+        proofs={(r['task_id'],r['lane'],r['receipt_sha256']) for r in raw['source_proofs']
+                if isinstance(r['receipt_sha256'],str) and re.fullmatch(r'[0-9a-f]{64}',r['receipt_sha256'])}
+        facts=[]
+        for item in raw['fields']:
+            source=item['source']
+            if (_semantic_scope_key(item['source_scope'])!=key or
+                (item['task_id'],item['run_id'],item['preparation_sha256']) not in proofs or
+                source['method']!='GET' or not source['path'].startswith('/data-fields?') or
+                not re.fullmatch(r'[0-9a-f]{64}',source['sha256'])):continue
+            facts.append(item['fact'])
+        catalog=field_catalog(facts,scope)
+        catalog['coverage']['historical_hint_count']=len(catalog['fields'])
+        return catalog
+    except (OSError,TypeError,KeyError,ValueError,AttributeError):
+        return None
+
+
+def available_scope_index(task):
+    """Current owned probe evidence takes precedence over optional old hints."""
+    current=owned_probe_catalog(task);historical=historical_scope_catalog(task)
+    if current is None:return historical
+    return _merged_index(current,historical)
+
+
+def _merged_index(current,historical):
+    if historical is None:return current
+    if historical['scope']!=current['scope']:raise ValueError('semantic index scope changed')
+    fields={(f['dataset_id'],f['field_id']):f for f in historical['fields']}
+    fields.update({(f['dataset_id'],f['field_id']):f for f in current['fields']})
+    return dict(scope=current['scope'],fields=[fields[k] for k in sorted(fields)],
+                coverage=dict(complete=False,observed_count=len(fields),scope_mismatch_count=0,
+                              historical_hint_count=historical['coverage'].get('historical_hint_count',0)))
+
+
+def typed_planning_context(task,query,read_records):
+    """Mandatory complete operator snapshot, scoped semantic categories and Skill."""
+    scope=task['identity']['scope'];brief=task['brief'];review=task['identity']['objective']['scout_review'];parent=review['parent']
+    limits=brief['tool_limits'];fields=parent['fields'];max_queries=limits['max_queries']
+    if not fields or len(fields)+4>=max_queries:raise ValueError('typed Scout needs exact parent resources plus semantic binding query reserve')
+    # The broker stores the entire /operators payload even if its preview is a page.
+    query('get_operators',dict(limit=35));guidance=query('skill',dict(guidance=True,length=2200))
+    if not isinstance(guidance.get('text'),str) or not guidance['text'].strip():raise ValueError('mandatory current Scout Skill guidance unavailable')
+    # Exact parent rebind is technical, not an invitation for the model to select IDs.
+    for dataset,fid,typ in fields:query('get_datafields',dict(dataset_id=dataset,search=fid,limit=6))
+    cat,cards,_=_observed(read_records(),scope)
+    if not cards:raise ValueError('complete observed operator payload is unavailable')
+    kinds={(f['dataset_id'],f['field_id']):f['field_type'] for f in cat['fields']}
+    if any(kinds.get((d,f))!=t for d,f,t in fields):raise ValueError('parent exact field metadata missing or type changed')
+    # One scoped dataset family page offers taxonomy labels, never field IDs.
+    page=query('get_datasets',dict(limit=24));index=semantic_field_index(_merged_index(cat,available_scope_index(task)))
+    for item in page.get('items',[]):
+        category=item.get('category',{});sub=item.get('subcategory',{})
+        a=category.get('id') if isinstance(category,dict) else None;b=sub.get('id') if isinstance(sub,dict) else None
+        if isinstance(a,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}',a):
+            for key in ['source.'+a]+(['source.'+a+'.'+b] if isinstance(b,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}',b) else []):
+                index['categories'].setdefault(key,dict(observed_count=0,meaning=key.replace('.',' / '),storage_types={}))
+    parent_ast=expression_ast(parent['expression'],dict(field_rows=cat['fields']))
+    view=abstract_parent(parent_ast,cat,cards)['model_view'];identities={r['field_id'] for r in cat['fields']}
+    feedback=_strip_field_ids(review,identities);feedback['parent']['expression']=view['expression'];feedback['parent']['variables']=view['variables']
+    for original,shown in zip(review.get('attempts',[]),feedback.get('attempts',[])):
+        if isinstance(original.get('expression'),str):shown['abstract_expression']=_abstract_attempt(original['expression'],cat,cards)
+    data=dict(scope=scope,measurement_period=brief['measurement_period'],scout_fork_limit=brief['scout_fork_limit'],
+              feedback=feedback,operators=_operator_index(cards),operator_columns=['name','semantic_class','platform_signature','parameter_types_and_output','binding_status','research_stage','description'],operator_families=operator_families(cards),semantic_field_index=index,skill=_strip_field_ids(guidance['text'],identities),
+              remaining_model_lookups=0,script_binding='Script searches selected semantic slots after your template. Do not choose concrete dataset or field IDs.')
+    if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
+        for card in data['operators']:
+            if not ('Implicit:' in card[-1] or 'XOR' in card[-1]):card[-1]=card[-1][:35]
+    if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
+        for row in feedback.get('attempts',[]):row.pop('abstract_expression',None)
+    if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:
+        for card in data['operators']:
+            if not ('Implicit:' in card[-1] or 'XOR' in card[-1]):card[-1]=''
+        for entry in data['semantic_field_index']['categories'].values():
+            entry.pop('meaning',None);entry.pop('definition_terms',None)
+    if len(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode())>MAX_CONTEXT_BYTES:raise ValueError('typed Scout essential context exceeds bound')
+    return data
+
+
+def resolve_template_draft(task,proposed,records,*,query=None,read_records=None,max_queries=MAX_SCOPE_SEARCH_QUERIES,proof=None):
+    """Bind model semantic draft to exact current graph, replayably and immutably."""
+    scope=task['identity']['scope'];parent=task['identity']['objective']['scout_review']['parent']
+    if proof is not None:
+        n=len(proof['resource_response_sha256s']);records=records[:n]
+    elif proposed.get('action')=='fork' and query is not None:
+        if read_records is None:raise ValueError('semantic resolver requires task-owned raw response reader')
+        search_semantic_slots(scope,proposed['variables'],query,read_records,max_queries=max_queries,index_catalog=available_scope_index(task));records=read_records()
+    cat,cards,digests=_observed(records,scope)
+    parent_ast=expression_ast(parent['expression'],dict(field_rows=[dict(dataset_id=d,field_id=f,field_type=t) for d,f,t in parent['fields']]))
+    value=lower_typed_template(proposed,parent_ast,cat,cards)
+    value['resource_response_sha256s']=digests;value['draft']=deepcopy(proposed);value['resolution_sha256']=expression_digest(value)
+    if proof is not None and value!=proof:raise ValueError('semantic template resolution evidence changed')
+    return value
+
+
+def typed_template_instructions():
+    return ('Propose only one economic extension in the current measured scope. Output strict JSON with action, hypothesis, variables, template. '
+            'Variables are semantic slots: id (local alias), category from semantic_field_index or unclassified, meaning, required_terms and excluded_terms from field definitions, field_type MATRIX/VECTOR/GROUP. '
+            'Do not choose concrete field IDs, dataset IDs or arbitrary proxies. The script searches and binds them from actual scoped definitions. If a new variable is not needed, variables=[]; use parent or parent_part("0.1") to refer to exact original components. '
+            'Template is a nested expression string using a functional operator family (script tries compatible implementations), semantic_class or exact operator name; slot("alias") references a semantic variable, parent is immutable measured signal. '
+            'For example temporal_change(vector_mean(slot("event_values")),parameter("w","window","days")); conditional_selection(greater(slot("news"),0),product_interaction(parent,1.25),parent). '
+            'Parameters: parameter("alias","window","days"|"weeks"|"months") or parameter("alias","scale","small"|"moderate") and threshold low/high; same alias means same parameter. Use explicit numeric constants only if meaningful. '
+            'No numbered graph, no exact fields, no raw data, no further tools, no shell/network/simulation/submission. Operators with unresolved local contracts or Repair only are not auto-bound for Scout. Structural change must add economic information, conditional logic, meaningful new measurement or interaction, not cosmetic tuning. '
+            'Use the supplied mandatory Skill experience and actual measured feedback. Explain fixed original predictors, A/B states and direction, competing explanation and falsifier. Unknown timing/units remain unknown, not invented. Stop requires a plain reason, variables=[] and template=null. Task facts (data):\n')
+
+
+def typed_model_task(task):
+    return task['identity'].get('design_contract',{}).get('model_wire')=='semantic_template'
+
+
+def owned_records(task):
+    from wqb.retrieval_research_planning import LIVE_RESPONSES_PATH
+    from wqb.research_tasks import _safe
+    path=_safe(Path(task['identity']['task_directory'])/LIVE_RESPONSES_PATH)
+    if not path.is_file():return []
+    if path.stat().st_size>16_000_000:raise ValueError('semantic resource receipt exceeds bound')
+    raw=json.loads(path.read_bytes())
+    if raw['input_sha256']!=task['input_sha256'] or not isinstance(raw['responses'],list):raise ValueError('semantic source owner changed')
+    return raw['responses']
+
+
+def resolution_path(task,draft):
+    from wqb.research_tasks import _safe
+    return _safe(Path(task['identity']['task_directory'])/'runtime/retrieval_research_planning'/('semantic-resolution-'+expression_digest(draft)+'.json'))
+
+
+def verify_task_template_resolution(task,draft):
+    if not typed_model_task(task):raise ValueError('task did not seal typed semantic model wire')
+    path=resolution_path(task,draft)
+    if not path.is_file() or path.stat().st_size>1_000_000:raise ValueError('missing bounded semantic template resolution')
+    proof=json.loads(path.read_bytes())
+    return resolve_template_draft(task,draft,owned_records(task),proof=proof)
+
+
+def ensure_task_template_resolution(task,draft,query):
+    """Once per exact returned model draft, followed solely by pure replay."""
+    from wqb.research_tool_service import PROGRESS_PATH
+    from wqb.research_tasks import _safe
+    from wqb.runtime_control import _write
+    from wqb.semantic_compilation import _check_schema
+    from wqb.scout_typed_template import typed_template_schema
+    _check_schema(typed_template_schema(),draft)
+    if not typed_model_task(task):raise ValueError('task did not seal typed semantic model wire')
+    path=resolution_path(task,draft)
+    if path.is_file():return verify_task_template_resolution(task,draft)
+    progress=_safe(Path(task['identity']['task_directory'])/PROGRESS_PATH)
+    budget=json.loads(progress.read_bytes())
+    if budget['input_sha256']!=task['input_sha256']:raise ValueError('semantic binding budget owner changed')
+    remaining=max(0,min(MAX_SCOPE_SEARCH_QUERIES,budget['max_queries']-budget['queries']-1))
+    proof=resolve_template_draft(task,draft,owned_records(task),query=query,
+        read_records=lambda:owned_records(task),max_queries=remaining)
+    _write(path,proof)
+    return verify_task_template_resolution(task,draft)
+
+
+def allowed_typed_treatments(task,proof):
+    from wqb.scout_relation_graph import generate_graph_pairs
+    parent=task['identity']['objective']['scout_review']['parent']
+    base=expression_ast(parent['expression'],dict(field_rows=[dict(dataset_id=d,field_id=f) for d,f,t in parent['fields']]))
+    if proof['graph'] is None:return set()
+    # Typed lowering uses raw roles and fully explicit transformations; the
+    # exact graph/proxy candidates can therefore be replayed with pure leaves.
+    return {expression_digest(child) for graph in proof.get('operator_graphs',[proof['graph']]) for _,child in generate_graph_pairs(graph,base,lambda f:f,
+        incremental=True,role_projection=lambda f,mode:(f,'scalar'))}
+
+
+def typed_family_authority(task,answer):
+    """Authenticate canonical family against the exact resolved semantic draft."""
+    from wqb.scout_hypothesis import render_economic_hypothesis
+    from wqb.research_tasks import _safe
+    m=re.search(r'\[semantic-template:([0-9a-f]{64})\]',answer['summary'])
+    if m is None:raise ValueError('missing semantic template family provenance')
+    path=_safe(Path(task['identity']['task_directory'])/'runtime/retrieval_research_planning'/('semantic-resolution-'+m[1]+'.json'))
+    if not path.is_file() or path.stat().st_size>1_000_000:raise ValueError('missing bounded semantic family proof')
+    raw=json.loads(path.read_bytes())['draft']
+    if expression_digest(raw)!=m[1]:raise ValueError('semantic template family identity changed')
+    proof=verify_task_template_resolution(task,raw)
+    prefix=render_economic_hypothesis(raw['hypothesis']);marker=m[0]
+    if not answer['summary'].startswith(prefix) or any(not d['hypothesis'].startswith(prefix) or marker not in d['hypothesis'] for d in answer['designs']):
+        raise ValueError('canonical family changed model-originated semantic hypothesis')
+    return allowed_typed_treatments(task,proof)

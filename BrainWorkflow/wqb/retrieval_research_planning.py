@@ -423,7 +423,9 @@ def _resolve_answer(task: dict, answer: dict, *, draft: bool = False) -> dict:
                 else dict(scout_stop_reason=answer['summary'].strip()))
     if identity['config'].get('scout_fork_limit') is not None:
         from wqb.scout_implementation import validate_design_family
-        validate_design_family(answer,identity['config'].get('scout_implementation_width',1))
+        from wqb.scout_semantic_search import typed_model_task,typed_family_authority
+        allowed=typed_family_authority(task,answer) if typed_model_task(task) else None
+        validate_design_family(answer,identity['config'].get('scout_implementation_width',1),allowed_treatments=allowed)
         from wqb.scout_field_contract import required_fields, verify_required_fields, preregistered_answer
         declared=preregistered_answer(identity['config'])
         if declared is not None and answer!=declared:
@@ -552,6 +554,13 @@ def _operator_names(value) -> set:
     return found
 
 
+def _model_wire_for_config(config):
+    """New ordinary incremental Scout uses semantic-only nested templates."""
+    if config.get('deterministic_probe') is True and (config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout':
+        return 'semantic_template'
+    return None
+
+
 def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, option: dict,
                              config: dict, *, model_runner, check_cancelled, start_cache: dict | None = None) -> dict:
     """Input: local task/vault/scope/objective/config and callbacks. Output: durable complete or blocked design result.
@@ -575,6 +584,8 @@ def prepare_retrieval_design(directory: Path, knowledge: Path, scope: dict, opti
     from wqb.expression_planning import expression_mode, COMPOSITION_CONTRACT
     generic=expression_mode(config)
     contract = dict(version=1, output_schema=design_schema(expression_tool=generic), tools=deepcopy(TOOL_CONTRACTS), tool_limits=limits)
+    wire=_model_wire_for_config(config)
+    if wire is not None:contract['model_wire']=wire
     identity = dict(schema_version=1, knowledge_root=str(knowledge), scope=deepcopy(scope),
         objective=deepcopy(option), generation=generation, policy=policy, config=selected_config,
         design_contract=contract)
@@ -843,6 +854,12 @@ def normalize_task_scout_wire(task,proposed,*,implementation_width=None):
     from wqb.compact_tree import normalize_scout_wire
     from wqb.expression_tools import expression_ast
     config=task['identity']['config']
+    from wqb.scout_semantic_search import typed_model_task,verify_task_template_resolution,allowed_typed_treatments
+    semantic_family=None
+    if typed_model_task(task):
+        proof=verify_task_template_resolution(task,proposed)
+        if proposed['action']=='fork':semantic_family=dict(wire_sha256=proof['wire_sha256'],allowed_treatments=allowed_typed_treatments(task,proof),operator_graphs=proof.get('operator_graphs',[proof['graph']]))
+        proposed=dict(action=proposed['action'],hypothesis=proposed['hypothesis'],graph=proof['graph'])
     if config.get('scout_fork_limit') is None:
         raise ValueError('Scout wire requires the current Scout task')
     incremental=(config.get('retrieval_review_owner') or {}).get('mode')=='incremental_scout'
@@ -861,7 +878,7 @@ def normalize_task_scout_wire(task,proposed,*,implementation_width=None):
         role_projection=lambda field,mode='mean':resolve_scout_role_projection(task,field,mode),
         candidate_validator=lambda answer:_resolve_answer(task,answer,draft=True),
         implementation_width=config.get('scout_implementation_width',1) if implementation_width is None else implementation_width,
-        diagnostic_repair='repair_diagnostic_catalog' in config)
+        diagnostic_repair='repair_diagnostic_catalog' in config,semantic_family=semantic_family)
 
 
 def _task_contract(task: dict, arguments: dict) -> dict:
