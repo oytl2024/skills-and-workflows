@@ -142,6 +142,9 @@ def fetch_check_summary(
     metrics = _window_metrics(client, alpha_id, metrics, alpha)
     audit = {"evidence_source": "fresh", "checked_at": time.time(),
              "expires_at": None, "persistence_status": "ineligible"}
+    # This local evidence key is never accepted from the detail endpoint;
+    # only a validated full response may install authoritative check facts.
+    metrics = {k:v for k,v in metrics.items() if k!='platform_full_checks'}
     baseline_checks = _checks(alpha) or []
     if not check_identity_matches(alpha_id, alpha, {}):
         baseline_checks = []
@@ -212,6 +215,12 @@ def fetch_check_summary(
         for name in sorted(REQUIRED_CORRELATION_CHECKS):
             if name not in latest or latest[name]['result'].upper() == 'WARNING':
                 merged[name] = {'name': name, 'result': 'PENDING'}
+    if latest_checks:
+        # Keep the actual full endpoint distinct from the original detail.
+        # Do not store auxiliary account peers or theme payloads in model facts.
+        from wqb.candidate_evidence import project_full_check_facts
+        facts=project_full_check_facts(check_response)
+        metrics={**metrics,'platform_full_checks':facts}
     summary = classify_check_response(alpha_id, {"is": {"checks": list(merged.values())}}, metrics)
     if not baseline_ready:
         # Extra type-specific checks may never bypass the existing Regular evidence gate.

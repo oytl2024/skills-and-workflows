@@ -189,6 +189,19 @@ def _numeric_check(row, name, statuses, metric=None):
     from wqb.candidate_evidence import _checks
     metrics=row.get('metrics',{})
     checks=_checks({'is':metrics}) or []
+    if 'platform_full_checks' in metrics:
+        full=_checks({'is':{'checks':metrics['platform_full_checks']}})
+        if full is None:return None
+        observed=[item for item in full if item['name']==name]
+        if observed:
+            checks=observed
+            failed,pending=_check_names(row.get('failed'),'FAIL'),_check_names(row.get('pending'),'PENDING')
+            if failed is None or pending is None:return None
+            status=observed[0].get('result')
+            if (name in pending or (status=='FAIL')!=(name in failed)):return None
+        elif name in ('SELF_CORRELATION','PROD_CORRELATION'):
+            # An omitted full correlation is unresolved, never a fresh detail pass.
+            return None
     matches=[item for item in checks if item.get('name')==name and item.get('result') in statuses]
     if len(matches)!=1:
         return None

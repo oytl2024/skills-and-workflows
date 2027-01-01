@@ -738,6 +738,13 @@ class ProbeStartTests(unittest.TestCase):
                 self.assertNotIn('f1_a',argv[-1]);self.assertNotIn('f1_b',argv[-1]);self.assertIn('temporal_change',argv[-1]);self.assertIn('skill',argv[-1])
                 self.assertIn('abstract_signature',argv[-1]);self.assertIn('parent_part',argv[-1]);self.assertNotIn('parent_variable',argv[-1])
                 self.assertIn('semantic_card_count',argv[-1]);self.assertIn('primary economic measurement',argv[-1])
+                self.assertIn('correlation_context',argv[-1])
+                self.assertIn('Do not infer a missing correlation coefficient',argv[-1])
+                self.assertIn('correlation_context',claim['feedback'])
+                current=claim['feedback']['correlation_context']['parent']['PROD_CORRELATION']
+                if current['source']!='full_check':
+                    self.assertIsNone(current['value'])
+
                 hypothesis=dict(omission='a complementary observable condition or change of measurement',mechanism='changes convey new information',fixed_variables='original predictor fixed',state_a='the relevant measurement increases',state_b='the relevant measurement decreases',expected_return_a_vs_b='conditional',alternative='noise',falsifier='no incremental measured performance')
                 if ablation_case or typed_family_case:
                     source_is_news=source=='f1_b'

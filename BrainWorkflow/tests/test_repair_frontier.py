@@ -24,6 +24,27 @@ def comparison(parent,child):
         value=child['settings']['decay'],turnover_max=.4))
 
 class RepairFrontierTests(unittest.TestCase):
+    def test_full_correlation_numeric_progress_not_lost_to_detail_pending(self):
+        from wqb.repair_frontier import _official_progress
+        from wqb.seed_policy import _numeric_check
+        from wqb.pending_check_recovery import _recovered_metrics
+        source=row('source',4,2.,1.2,.2,sub=.9)
+        successor=row('successor',5,1.98,1.18,.2,sub=.9)
+        for r,value in ((source,.98),(successor,.75)):
+            r['failed'].append('PROD_CORRELATION')
+            r['pending'].remove('PROD_CORRELATION')
+            r['metrics']['checks'].append(dict(name='PROD_CORRELATION',result='PENDING'))
+            r['metrics']['platform_full_checks']=[dict(name='PROD_CORRELATION',result='FAIL',value=value,limit=.7)]
+        self.assertTrue(_official_progress(source,successor))
+        self.assertEqual(_numeric_check(successor,'PROD_CORRELATION',{'FAIL'})['value'],.75)
+        self.assertEqual(_recovered_metrics(source,successor['metrics'])['platform_full_checks'],
+                         successor['metrics']['platform_full_checks'])
+        bad=deepcopy(successor);bad['failed'].remove('PROD_CORRELATION');bad['pending'].append('PROD_CORRELATION')
+        self.assertIsNone(_numeric_check(bad,'PROD_CORRELATION',{'FAIL'}))
+        self.assertFalse(_official_progress(source,bad))
+        unavailable=deepcopy(successor);unavailable['metrics'].pop('platform_full_checks')
+        self.assertFalse(_official_progress(source,unavailable))
+
     def test_retains_real_check_progress_and_root_without_qualifying(self):
         from wqb.repair_frontier import frontier, choose_parent, admit
         root=row('root',4,1.53,.98,.1413)

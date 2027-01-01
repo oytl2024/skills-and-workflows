@@ -5,6 +5,25 @@ from wqb.checker import classify_check_response, fetch_check_summary
 
 
 class CheckerTests(unittest.TestCase):
+    def test_full_check_numeric_observations_survive_detail_pending(self):
+        from copy import deepcopy
+        detail={'id':'alpha1','status':'UNSUBMITTED','is':{'sharpe':2.03,'fitness':4.08,
+            'checks':[dict(name='LOW_SHARPE',result='PASS'),dict(name='LOW_FITNESS',result='PASS'),
+                      dict(name='PROD_CORRELATION',result='PENDING'),dict(name='SELF_CORRELATION',result='PENDING')]}}
+        full={'is':{'checks':[dict(name='PROD_CORRELATION',result='FAIL',value=.9878,limit=.7),
+                            dict(name='SELF_CORRELATION',result='PASS',value=.3489,limit=.7),
+                            dict(name='LOW_DURATION',result='FAIL',value=20,limit=500)]}}
+        original=deepcopy(detail);client=Mock();client.get_json.side_effect=[detail,full]
+        result=fetch_check_summary(client,'alpha1')
+        self.assertEqual(detail,original)
+        self.assertEqual(result.metrics['checks'],original['is']['checks'])
+        self.assertEqual(result.metrics['platform_full_checks'],full['is']['checks'])
+        self.assertFalse(result.hard_pass)
+        client=Mock();client.get_json.side_effect=[detail,{}]
+        unavailable=fetch_check_summary(client,'alpha1')
+        self.assertNotIn('platform_full_checks',unavailable.metrics)
+        self.assertFalse(unavailable.hard_pass)
+
     def test_unavailable_full_check_preserves_successful_baseline_for_recovery(self):
         import requests
         baseline = {'id':'alpha1','status':'UNSUBMITTED','is':{'sharpe':2.03,'fitness':4.08,
@@ -209,10 +228,11 @@ class CheckerTests(unittest.TestCase):
         self.assertTrue(_raw_candidate_metrics_match(Path('unused'),row,cache,verified,observed))
         self.assertTrue(_raw_candidate_metrics_match(Path('unused'),row,cache,verified,observed,adaptive=True))
         self.assertTrue(_raw_candidate_metrics_match(Path('unused'),row,cache,verified,summary.metrics,adaptive=True))
-        for mutate in ('metric','authority','binding'):
+        for mutate in ('metric','authority','binding','full_check_fact'):
             tampered=deepcopy(observed)
             if mutate=='metric':tampered['sharpe']=100
             elif mutate=='authority':tampered['submission_routes']['atom']['submission_qualified']=True
+            elif mutate=='full_check_fact':tampered['platform_full_checks'][0]['result']='FAIL'
             else:tampered['submission_routes']['atom']['dataset_count_verified']=2
             self.assertFalse(_raw_candidate_metrics_match(Path('unused'),row,cache,verified,tampered),mutate)
 

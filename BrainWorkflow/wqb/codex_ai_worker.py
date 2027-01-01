@@ -660,7 +660,9 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
         from wqb.compact_tree import instructions_for
         if typed_wire:
             from wqb.scout_semantic_search import typed_template_instructions,cards_model_task
-            prompt=typed_template_instructions(semantic_cards=cards_model_task(retrieval_task))+compact_data
+            correlation_context=retrieval_task['identity']['objective']['scout_review'].get('correlation_context',{})
+            prompt=typed_template_instructions(semantic_cards=cards_model_task(retrieval_task),
+                research_intent=correlation_context.get('intent'))+compact_data
         else:prompt = instructions_for(retrieval_task) + compact_data
     if len(prompt.encode('utf-8')) > MAX_RENDERED_INPUT_BYTES:
         raise ValueError("oversized rendered checkpoint prompt; compile concise input")

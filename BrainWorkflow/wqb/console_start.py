@@ -62,6 +62,7 @@ def _configure_live_probe(clean,configuration,modern):
         clean['scout_root_rotation']=True
         clean['research_policy']['repair_frontier_width']=4
         clean['research_policy']['repair_qualification_frontier']=True
+        clean['research_policy']['scout_correlation_feedback']=True
 
 
 def load_start_config(paths) -> dict:

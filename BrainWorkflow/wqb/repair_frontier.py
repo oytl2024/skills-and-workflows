@@ -92,6 +92,15 @@ def _passed_names(row):
     grouped={}
     for item in _checks({'is':row.get('metrics',{})}) or []:
         grouped.setdefault(item.get('name'),[]).append(item.get('result'))
+    metrics=row.get('metrics',{})
+    if 'platform_full_checks' in metrics:
+        full=_checks({'is':{'checks':metrics['platform_full_checks']}})
+        if full is None:return set()
+        for name in ('SELF_CORRELATION','PROD_CORRELATION'):grouped.pop(name,None)
+        for item in full:grouped[item['name']]=[item['result']]
+        failed,pending=_check_names(row.get('failed'),'FAIL'),_check_names(row.get('pending'),'PENDING')
+        if failed is None or pending is None:return set()
+        return {name for name,statuses in grouped.items() if statuses==['PASS'] and name not in failed|pending}
     return {name for name,statuses in grouped.items() if statuses==['PASS']}
 
 

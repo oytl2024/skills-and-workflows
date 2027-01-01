@@ -918,11 +918,13 @@ def _raw_candidate_metrics_match(run,row,cache,verified,observed,*,adaptive=Fals
     a reason that a genuinely qualified candidate is impossible to retire.
     """
     from wqb.measurement_window import EVIDENCE_KEY,_same_json
-    from wqb.candidate_evidence import _checks,_theme_occurrences
-    omit={'candidate_evidence','submission_routes','theme_check_observations'}
+    from wqb.candidate_evidence import _checks,_theme_occurrences,project_full_check_facts
+    omit={'candidate_evidence','submission_routes','theme_check_observations','platform_full_checks'}
     if adaptive:omit.add(EVIDENCE_KEY)
     if verified is None or not _same_json(verified[1],{k:v for k,v in observed.items() if k not in omit}):return False
     detail=cache['alpha_detail'];full=cache['check_response']
+    if 'platform_full_checks' in observed and not _same_json(observed['platform_full_checks'],project_full_check_facts(full)):
+        return False
     if 'theme_check_observations' in observed and not _same_json(observed['theme_check_observations'],
             dict(detail=_theme_occurrences(detail),check_response=_theme_occurrences(full))):return False
     if 'submission_routes' not in observed:return True

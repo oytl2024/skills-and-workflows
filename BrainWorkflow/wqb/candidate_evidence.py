@@ -80,6 +80,24 @@ def _checks(payload: dict) -> list | None:
     return list(unique.values())
 
 
+def project_full_check_facts(response):
+    """Only actual validated full response checks; omit nonnumeric payloads."""
+    import math
+    checks=_checks(response)
+    if checks is None:return None
+    facts=[]
+    for item in checks:
+        fact={'name':item['name'],'result':item['result'].upper()}
+        for key,value in (('value',item.get('value')),
+            ('limit',next((item[k] for k in ('limit','threshold','cutoff') if item.get(k) is not None),None))):
+            try:
+                if type(value) in (int,float) and math.isfinite(value):fact[key]=value
+            except OverflowError:
+                pass
+        facts.append(fact)
+    return facts
+
+
 def merge_checks(detail, response, baseline, full):
     """Merge observed checks without clearing an unresolved repeated theme by name alone."""
     merged={item['name']:item for item in baseline}

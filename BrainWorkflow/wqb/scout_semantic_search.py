@@ -406,8 +406,14 @@ def resolve_template_draft(task,proposed,records,*,query=None,read_records=None,
     return value
 
 
-def typed_template_instructions(*,semantic_cards=False):
+def typed_template_instructions(*,semantic_cards=False,research_intent=None):
     prefix=('Each semantic card example is a primary economic measurement, not a field ID or a closed vocabulary. Propose freely, including an unlisted concept. Define required_terms describing the primary measurement (not incidental usage); specify object/form/horizon/direction in meaning where economically necessary. The script retrieves current definitions, rejects clearly different measurements, and selects a coherent candidate family. Direction, units and timing are not assumed. ' if semantic_cards else '')
+    if research_intent=='signal_construction':
+        prefix+=('Research intent: construct incremental predictive signal. Correlation context is actual platform evidence: '
+                 'Do not infer a missing correlation coefficient or limit. Full check and summary-only provenance differ; '
+                 'pending and unknown are not evidence of independence. Use known checks to inform the hypothesis; not to mechanically tune for a check. ')
+    elif research_intent is not None:
+        raise ValueError('unrecognized verified Scout research intent')
     return (prefix+'Propose only one economic extension in the current measured scope. Output strict JSON with action, hypothesis, variables, template. '
             'Variables are semantic slots: id (local alias), category from semantic_field_index or unclassified, meaning, required_terms and excluded_terms from field definitions, field_type MATRIX/VECTOR/GROUP. '
             'Do not choose concrete field IDs, dataset IDs or arbitrary proxies. The script searches and binds them from actual scoped definitions. If a new variable is not needed, variables=[]; use parent or parent_part("0.1") to refer to exact original components. '

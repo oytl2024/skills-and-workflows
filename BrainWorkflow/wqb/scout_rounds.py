@@ -341,7 +341,7 @@ def _initial_parent_origin(history,budget=HYPOTHESIS_TEXT_BYTES):
     return dict(origin='deterministic_probe',hypothesis_status='not_proposed')
 
 
-def _current_feedback(history, index, limit, forks, *, include_attempt_checks=True):
+def _base_feedback(history, index, limit, forks, *, include_attempt_checks=True):
     """Include two source-bound contrasts in the bounded feedback."""
     probe=history.get('probe_origin')
     if probe is not None:
@@ -395,14 +395,48 @@ def _current_feedback(history, index, limit, forks, *, include_attempt_checks=Tr
     return _attempt_check_feedback(compact, history) if include_attempt_checks else compact
 
 
-def _verify_feedback(claim, history, index, limit, forks=None):
+def _current_feedback(history,index,limit,forks,*,include_attempt_checks=True,include_correlation_context=False):
+    view=_base_feedback(history,index,limit,forks,include_attempt_checks=include_attempt_checks)
+    if not include_correlation_context:return view
+    from wqb.correlation_research import observed_correlation
+    parent=history['parent']['row']
+    lookup={row['expression_hash']:row for row in history['rows']}
+    attempts=[]
+    for i,item in enumerate(view['attempts']):
+        if item.get('is_parent'):continue
+        facts=observed_correlation(lookup[item['identity']])
+        if any(x['status']!='UNKNOWN' for x in facts.values()):
+            attempts.append(dict(attempt_index_0based=i,checks=facts))
+    context=dict(intent='signal_construction',parent=observed_correlation(parent),attempts=[],omitted_attempt_count=len(attempts))
+    result=dict(view,correlation_context=context)
+    if _feedback_bytes(result)>FEEDBACK_MAX_BYTES:
+        result['attempts']=[{k:v for k,v in item.items() if k not in ('expression','expression_prefix')}
+                            for item in result['attempts']]
+        result['history_expression_text_omitted']=True
+    # Keep the parent facts and the latest relevant attempts. Never silently
+    # remove essential measured data to squeeze in optional diagnostics.
+    for item in reversed(attempts):
+        context['attempts'].insert(0,item)
+        context['omitted_attempt_count']-=1
+        if _feedback_bytes(result)>FEEDBACK_MAX_BYTES:
+            context['attempts'].pop(0);context['omitted_attempt_count']+=1
+    return result
+
+
+def _correlation_feedback_enabled(config):
+    return config.get('research_policy',{}).get('scout_correlation_feedback') is True
+
+
+def _verify_feedback(claim, history, index, limit, forks=None, *, include_correlation_context=None):
     feedback = claim['feedback']
     if forks is None:
         raise ValueError('Scout feedback requires verified hypothesis history')
     # The additive diagnostic is authenticated if present; older sealed claims
     # did not include it. Reconstruct their original projection without mutation.
     expected = _current_feedback(history, index, limit, forks,
-                                 include_attempt_checks='attempt_check_groups' in feedback)
+                                 include_attempt_checks='attempt_check_groups' in feedback,
+                                 include_correlation_context=('correlation_context' in feedback if include_correlation_context is None
+                                    else include_correlation_context))
     if (claim['feedback_sha256'] != _digest(feedback) or _digest(feedback) != _digest(expected)
             or _feedback_bytes(feedback) > FEEDBACK_MAX_BYTES):
         raise ValueError('incremental Scout feedback differs from verified history')
@@ -484,7 +518,8 @@ def _history(run, index, *, readonly=False, hypothesis_forks=None):
         claim = _read(_safe(directory,'claim.json'))
         package = _read(_safe(directory,'package.json'))
         result = _read(_safe(directory,'results.json'))
-        _verify_feedback(claim, history, number, group['scout_fork_limit'], forks)
+        _verify_feedback(claim, history, number, group['scout_fork_limit'], forks,
+                         include_correlation_context=_correlation_feedback_enabled(config))
         if type(claim['limits'].get('simulations')) is not int or not 1<=claim['limits']['simulations']<=config.get('scout_implementation_width',1):
             raise ValueError('incremental Scout historical implementation width changed')
         if (claim['history_sha256'] != _digest(history) or claim['parent'] != history['parent']
@@ -564,7 +599,8 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False, accepte
         raise ValueError('incremental Scout owner changed')
     forks=[]
     history=_history(run,index,hypothesis_forks=forks)
-    _verify_feedback(claim, history, index, group['scout_fork_limit'], forks)
+    _verify_feedback(claim, history, index, group['scout_fork_limit'], forks,
+                     include_correlation_context=_correlation_feedback_enabled(config))
     if claim['history_sha256'] != _digest(history) or claim['parent'] != history['parent']:
         raise ValueError('incremental Scout parent evidence changed')
     parent=history['parent']['row']
@@ -843,7 +879,8 @@ def _verified_stop(run,index, *, readonly=False):
     outcome=_read(_safe(directory,'outcome.json'));task=read_design_task(directory)
     group,owner,start,config=_authority(run,readonly=readonly)
     _verify_usage(directory,package)
-    _verify_feedback(claim, history, index, group['scout_fork_limit'], forks)
+    _verify_feedback(claim, history, index, group['scout_fork_limit'], forks,
+                     include_correlation_context=_correlation_feedback_enabled(config))
     if (claim['history_sha256']!=_digest(history) or claim['parent']!=history['parent'] or claim['round']!=index
             or claim['manifest_sha256']!=group['manifest_sha256'] or claim['config_sha256']!=_digest(config)
             or claim['group_revision']!=start['group_dispatch']['request_revision']
@@ -869,7 +906,8 @@ def _verified_rejected(run,index, *, readonly=False):
     history=_history(run,index,readonly=readonly,hypothesis_forks=forks)
     claim=_read(_safe(directory,'claim.json'))
     group,task,start,config=_authority(run,readonly=readonly)
-    _verify_feedback(claim,history,index,group['scout_fork_limit'],forks)
+    _verify_feedback(claim,history,index,group['scout_fork_limit'],forks,
+                     include_correlation_context=_correlation_feedback_enabled(config))
     parent=history['parent']['row']
     if (claim['history_sha256']!=_digest(history) or claim['parent']!=history['parent'] or claim['round']!=index
             or not _first_round(config)<=index<=group['scout_fork_limit'] or claim['fork_limit']!=group['scout_fork_limit']
@@ -1100,7 +1138,8 @@ def advance_incremental(run):
         planning_seconds=120,simulations=width)
     if limits['resource_queries']<4 or limits['validations']<1:
         return _finish(run,history,index,'resource_budget')
-    feedback = _current_feedback(history, index, limit, forks)
+    feedback = _current_feedback(history, index, limit, forks,
+                                 include_correlation_context=_correlation_feedback_enabled(config))
     # If essential evidence itself is oversized, stop rather than truncate it.
     if _feedback_bytes(feedback) > FEEDBACK_MAX_BYTES:
         return _finish(run,history,index,'context_bound')

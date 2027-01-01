@@ -25,6 +25,39 @@ def history(parent_expression='rank(x)', count=2, long_attempts=False):
 
 
 class ScoutFeedbackProjectionTests(unittest.TestCase):
+    def test_full_correlation_feedback_is_numeric_source_bound_and_unknown_safe(self):
+        source=history(count=3)
+        parent=source['rows'][0]
+        parent['failed'].append(dict(name='PROD_CORRELATION',result='FAIL'))
+        parent['pending']=[]
+        parent['metrics']['platform_full_checks']=[dict(name='PROD_CORRELATION',result='FAIL',value=.9878,limit=.7),
+            dict(name='SELF_CORRELATION',result='PASS',value=.3489,limit=.7)]
+        source['rows'][1]['metrics']['platform_full_checks']=[dict(name='PROD_CORRELATION',result='FAIL',value=.9,limit=.7)]
+        # The conflicting summary still says PENDING: no numeric claim.
+        source['rows'][2]['failed'].append(dict(name='PROD_CORRELATION',result='FAIL'))
+        source['rows'][2]['pending']=[]
+        forks=[dict(round=1,baseline_identity=parent['expression_hash'],
+            treatment_identity=source['rows'][1]['expression_hash'],outcome='rejected',
+            hypothesis_status='proposed_unverified',hypothesis='Contrast.')]
+        old=_current_feedback(source,2,5,forks)
+        self.assertNotIn('correlation_context',old)
+        original=deepcopy(source)
+        new=_current_feedback(source,2,5,forks,include_correlation_context=True)
+        facts=new['correlation_context']
+        self.assertEqual(facts['parent']['PROD_CORRELATION'],
+            dict(status='FAIL',value=.9878,limit=.7,source='full_check'))
+        self.assertEqual(facts['parent']['SELF_CORRELATION']['value'],.3489)
+        self.assertEqual(facts['attempts'][0]['checks']['PROD_CORRELATION'],
+            dict(status='PENDING',value=None,limit=None,source='summary_only'))
+        self.assertEqual(facts['attempts'][1]['checks']['PROD_CORRELATION'],
+            dict(status='FAIL',value=None,limit=None,source='summary_only'))
+        self.assertEqual(source,original)
+        self.assertLessEqual(_feedback_bytes(new),FEEDBACK_MAX_BYTES)
+        _verify_feedback(dict(feedback=new,feedback_sha256=_digest(new)),source,2,5,forks)
+        tampered=deepcopy(new);tampered['correlation_context']['parent']['PROD_CORRELATION']['value']=.1
+        with self.assertRaisesRegex(ValueError,'differs from verified history'):
+            _verify_feedback(dict(feedback=tampered,feedback_sha256=_digest(tampered)),source,2,5,forks)
+
     def test_full_evidence_remains_intact_and_unknown_optional_metrics_are_not_filled(self):
         source=history()
         original=deepcopy(source)
