@@ -10,7 +10,10 @@ from wqb.repair_identity import identity_hash_scheme
 
 UNKNOWN_FILE = 'result_unknown.json'
 LEGACY_POLL_404 = 'RuntimeError: repair poll terminal HTTP 404; preserve submitted identity'
-CHECK_CONTRACT_FAILURE = 'RuntimeError: repair check non-transient RequestException; preserve submitted identity'
+COMPLETED_CHECK_CONTRACT_FAILURES = {
+    'RuntimeError: repair check non-transient RequestException; preserve submitted identity',
+    'RuntimeError: repair check invalid JSON payload; preserve submitted identity',
+}
 
 
 def _bound_original_submission(subrun: Path, parent_id: str, parent_hash: str, *, completed: bool = False) -> dict:
@@ -97,7 +100,7 @@ def _attempt_source(root: Path, attempt: dict) -> Path:
 
 def submitted_progress_source(root: Path, attempt: dict) -> Path | None:
     """Prove one original accepted poll/check contract recovery, never a new POST."""
-    completed = attempt.get('blocker') == CHECK_CONTRACT_FAILURE
+    completed = attempt.get('blocker') in COMPLETED_CHECK_CONTRACT_FAILURES
     if (attempt.get('phase') != 'blocked' or attempt.get('legacy') is not False
             or (not completed and attempt.get('blocker') != 'SimulationResultError: simulation progress missing alpha id')
             or attempt.get('progress_contract_recovery_used') is True
@@ -282,7 +285,6 @@ def pending_window_qualification(root, attempt):
     No checked experiment, approval, or submission authority is created. The raw
     snapshot is historical; a separate fresh full server check is still required.
     """
-    from wqb.candidate_evidence import _checks, SUBMISSION_CHECKS
     from wqb.measurement_window import _hash
     if attempt.get('phase') != 'unscorable':
         return None
@@ -296,27 +298,9 @@ def pending_window_qualification(root, attempt):
         if (_hash(detail) != proof['alpha_sha256'] or detail.get('id') != aid
                 or detail.get('status') != 'UNSUBMITTED' or detail.get('type') != 'REGULAR'):
             return None
-        checks = _checks(detail)
-        if checks is None:
-            return None
-        baseline = {c['name']: c['result'].upper() for c in checks if c['name'] not in SUBMISSION_CHECKS}
-        required = {'LOW_SHARPE', 'LOW_FITNESS', 'LOW_TURNOVER', 'HIGH_TURNOVER',
-                    'CONCENTRATED_WEIGHT', 'LOW_SUB_UNIVERSE_SHARPE'}
-        if (any(baseline.get(name) != 'PASS' for name in required)
-                or any(status not in {'PASS', 'WARNING'} for status in baseline.values())):
-            return None
-        submission = {c['name']: c['result'].upper() for c in checks if c['name'] in SUBMISSION_CHECKS}
-        if any(submission.get(name) not in {None, 'PASS', 'WARNING', 'PENDING'}
-               for name in ('SELF_CORRELATION', 'PROD_CORRELATION', 'REGULAR_SUBMISSION')):
-            return None
-        pending = {name for name, result in submission.items() if result == 'PENDING'}
-        pending.update(name for name in ('SELF_CORRELATION', 'PROD_CORRELATION', 'REGULAR_SUBMISSION')
-                       if submission.get(name) != 'PASS')
-        return dict(alpha_id=aid, expression_hash=proof['original_submission']['expression_hash'],
-                    expression=proof['reported_expression'], settings=proof['reported_settings'],
-                    metrics=proof['reported_metrics'], baseline_checks=baseline, pending=sorted(pending),
-                    status='awaiting_full_check', comparable=False, submission_qualified=False,
-                    original_receipt_sha256=proof['receipt_sha256'])
+        from wqb.qualification_watch import nominate_verified_conflict
+        return nominate_verified_conflict(detail,proof,proof['original_submission']['expression_hash'],
+                                         proof['receipt_sha256'])
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return None
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from wqb.runtime_control import _write, check_submission_allowed, RuntimePaused, DailyBudgetExhausted
 from wqb.repair_runtime import RepairPlatformRejected, RepairProgressPending, RepairRateLimited, RepairResultUnknown, RepairWindowUnscorable
-from wqb.repair_unknown import quarantine_source, record_unknown, local_completion_source, submitted_progress_source, CHECK_CONTRACT_FAILURE, window_conflict_source, window_conflict_trace
+from wqb.repair_unknown import quarantine_source, record_unknown, local_completion_source, submitted_progress_source, COMPLETED_CHECK_CONTRACT_FAILURES, window_conflict_source, window_conflict_trace
 from wqb.repair_trace import compare_repair_experiment
 from wqb.repair_identity import verified_platform_alias, matching_simulation_rows, identity_hash_scheme
 
@@ -544,7 +544,7 @@ def execute_repair_round(root: Path, outcome: dict, executor: object, maximum: i
             continue
         if attempt.get('phase') == 'blocked' and submitted_progress_source(root, attempt) is not None:
             attempt.update(phase='ready', progress_contract_recovery_used=True,
-                           completed_contract_recovery_used=attempt.get('blocker') == CHECK_CONTRACT_FAILURE)
+                           completed_contract_recovery_used=attempt.get('blocker') in COMPLETED_CHECK_CONTRACT_FAILURES)
             attempt.pop('blocker', None)
             receipt.update(status='running', recovery_eligible=False)
             _write(path, receipt)

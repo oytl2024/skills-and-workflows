@@ -502,6 +502,15 @@ def render_report(task: dict) -> str:
     for lane in lanes:
         manifest=json.loads((lane/'run_manifest.json').read_text(encoding='utf-8'))
         probe_lane='probe_preparation_sha256' in manifest.get('start_snapshot',{})
+        # Qualification must be discoverable independently of the economic
+        # comparison and of the task's later research/report state.
+        from wqb.qualification_watch import pending_probe_qualification,pending_scout_qualification
+        for project in (pending_probe_qualification,pending_scout_qualification):
+            try:
+                qualification_watch.extend(project(lane))
+            except (OSError,ValueError,TypeError,KeyError,StopIteration,RuntimeError):
+                errors.append(dict(code='unverified_qualification_source',lane=lane.name))
+
         if probe_lane or (lane / 'scout_rounds').exists():
             from wqb.tree_runtime import verify_adaptive_import
             from wqb.workflow_stage_adapters import research_evidence_blocker
@@ -600,7 +609,7 @@ def render_report(task: dict) -> str:
         'Every point below is a recorded observation, not proof of economic causality. Missing metrics or Alpha IDs remain unknown.']
     if qualification_watch:
         lines.extend(['## Independent Platform Qualification Watch',
-            'Baseline-passed completed Alphas whose measurement windows are not comparable. '
+            'Completed Alphas with potential type-specific qualification whose measurement windows are not comparable. '
             'A fresh complete platform check is still required; no comparison credit or approval authority.',
             _json_block(qualification_watch)])
     if not points:

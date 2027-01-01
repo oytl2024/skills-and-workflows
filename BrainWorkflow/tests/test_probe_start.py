@@ -603,6 +603,17 @@ class ProbeStartTests(unittest.TestCase):
                     if path.split('/')[2]=='a'+conflict_id[:20]:m.pop('endDate',None)
                 m['checks']=[dict(name=name,result='FAIL' if (name=='LOW_SHARPE' and m['sharpe']<1.25)
                     or (name=='LOW_FITNESS' and m['fitness']<1.) else 'PASS') for name in sorted(BASELINE_REQUIRED_CHECKS)]
+                conflict_identity=(candidates[0]['simulation_identity'] if probe_window_conflict else
+                    child_id if scout_window_conflict else diagnostic_id if ablation_window_conflict else None)
+                if conflict_identity and path.split('/')[2]=='a'+conflict_identity[:20]:
+                    d=transport.details[path.split('/')[2]]
+                    from wqb.expression import count_operators
+                    d.update(type='REGULAR')
+                    d['regular']['operatorCount']=sum(count_operators(d['regular']['code']).values())
+                    m.update(sharpe=1.1,fitness=.4)
+                    m['checks']=[dict(name=n,result='FAIL' if n in ('LOW_SHARPE','LOW_FITNESS') else 'PASS')
+                        for n in ('LOW_SHARPE','LOW_FITNESS','LOW_TURNOVER','HIGH_TURNOVER','CONCENTRATED_WEIGHT','LOW_SUB_UNIVERSE_SHARPE')]
+                    m['checks'].append(dict(name='POWER_POOL_CORRELATION',result='PENDING'))
                 if power_pool_case and path.split('/')[2]=='a'+anchor['simulation_identity'][:20]:
                     d=transport.details[path.split('/')[2]]
                     from wqb.expression import count_operators
@@ -963,6 +974,13 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(set(transport.posted),set(metrics))
             self.assertEqual(len(transport.posted),len(metrics))
             self.assertEqual(read_daily_budget(lane)['task_used'],len(metrics))
+            from wqb.qualification_watch import pending_scout_qualification
+            watched=pending_scout_qualification(lane)
+            expected_id='a'+(child_id if scout_window_conflict else diagnostic_id)[:20]
+            self.assertEqual([x['alpha_id'] for x in watched],[expected_id])
+            self.assertIn('power_pool',watched[0]['route_candidates'])
+            self.assertFalse(watched[0]['comparable'])
+            self.assertFalse(watched[0]['submission_qualified'])
             sidecar=next((lane/'scout_rounds').rglob('window-conflict-*.json'))
             raw=sidecar.read_bytes()
             try:
@@ -994,6 +1012,13 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(ended['status'],'completed_no_candidate',ended)
             report=Path(ended['report_path']).read_text(encoding='utf-8')
             self.assertIn('Unscorable Alpha: '+bad['alpha_id'],report)
+            from wqb.qualification_watch import pending_probe_qualification
+            watched=pending_probe_qualification(lane)
+            self.assertEqual([x['alpha_id'] for x in watched],[bad['alpha_id']])
+            self.assertEqual(watched[0]['route_candidates'],['power_pool'])
+            self.assertFalse(watched[0]['submission_qualified'])
+            self.assertIn('Independent Platform Qualification Watch',report)
+
             from wqb.research_campaign import project_probe_campaign
             snapshot=project_probe_campaign(host.paths.runs_root,probe['inputs']['scope'],probe['inputs']['settings'],probe['inputs']['period'])
             self.assertEqual(len(snapshot['observations']),len(candidates)-1)

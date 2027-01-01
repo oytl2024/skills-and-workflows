@@ -105,7 +105,7 @@ class RepairImportRecoveryTests(unittest.TestCase):
     def test_completed_check_contract_fault_resumes_exact_accepted_alpha_once(self):
         from wqb.repair_unknown import submitted_progress_source
         for kind in ('valid', 'unknown_claim', 'foreign_claim', 'wrong_location', 'missing_completion',
-                     'wrong_completion', 'already_replayed'):
+                     'wrong_completion', 'already_replayed', 'valid_invalid_json','invalid_json_missing_completion','invalid_json_unknown_claim'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp); receipt, child=fixture(root)
                 source=root/'all_alphas.jsonl'
@@ -126,11 +126,11 @@ class RepairImportRecoveryTests(unittest.TestCase):
                 (sub/'planned_candidates.jsonl').write_text(json.dumps(variant)+'\n')
                 url='https://api.worldquantbrain.com/simulations/original'
                 events=[dict(variant,event='SUBMIT_INTENT'),dict(variant,event='SUBMITTED',progress_url=url)]
-                if kind!='missing_completion':
+                if kind not in ('missing_completion','invalid_json_missing_completion'):
                     events.append(dict(variant,event='SIMULATION_COMPLETED',alpha_id='originalAlpha'))
                 if kind=='wrong_completion':events[-1]['settings']={'decay':2}
                 (sub/'simulation_events.jsonl').write_text(''.join(json.dumps(e)+'\n' for e in events))
-                error='RuntimeError: repair check non-transient RequestException; preserve submitted identity'
+                error=('RuntimeError: repair check invalid JSON payload; preserve submitted identity' if 'invalid_json' in kind else 'RuntimeError: repair check non-transient RequestException; preserve submitted identity')
                 attempt=dict(parent_alpha_id=parent['alpha_id'],parent_expression_hash=parent['expression_hash'],
                     max_simulations=1,legacy=False,phase='blocked',status='started',blocker=error,
                     plan=plan,actions=[{'repair_plan':plan}],source_run_dir=str(sub),children=[])
@@ -147,7 +147,7 @@ class RepairImportRecoveryTests(unittest.TestCase):
                 (root/'stages/repair/repair_execution.json').write_text(json.dumps(receipt))
                 shared=root/'ledger';shared.mkdir()
                 claim=dict(group_id='group',run_id=root.name,submission_status='sent',status_code=201,progress_url=url)
-                if kind=='unknown_claim':claim['submission_status']='unknown'
+                if kind in ('unknown_claim','invalid_json_unknown_claim'):claim['submission_status']='unknown'
                 if kind=='foreign_claim':claim['run_id']='foreign'
                 if kind=='wrong_location':claim['progress_url']=url+'wrong'
                 (shared/'simulation_reservations.json').write_text(json.dumps({identity:claim}))
@@ -156,10 +156,10 @@ class RepairImportRecoveryTests(unittest.TestCase):
                 before=(sub/'simulation_events.jsonl').read_bytes()
                 with patch('wqb.research_group.group_for_run',return_value={'group_id':'group'}), \
                      patch('wqb.research_group._shared_directory',return_value=shared):
-                    self.assertEqual(submitted_progress_source(root,attempt),sub if kind=='valid' else None)
+                    self.assertEqual(submitted_progress_source(root,attempt),sub if kind in ('valid','valid_invalid_json') else None)
                     result=advance_post_schedule_stage(root,'repair',repair_executor=executor,repair_max_simulations=2)
-                    self.assertEqual(executor.call_count,1 if kind=='valid' else 0,result)
-                    if kind=='valid':
+                    self.assertEqual(executor.call_count,1 if kind in ('valid','valid_invalid_json') else 0,result)
+                    if kind in ('valid','valid_invalid_json'):
                         self.assertTrue(executor.call_args.args[2][0]['existing_submission_only'])
                         self.assertTrue(executor.call_args.args[2][0]['completed_alpha_only'])
                         attempt_after=json.loads((root/'stages/repair/repair_execution.json').read_text())['attempts'][1]
