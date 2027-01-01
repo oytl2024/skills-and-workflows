@@ -57,6 +57,69 @@ class RepairProgressWaitTests(unittest.TestCase):
         self.assertEqual(self.poll.call_count, 1)
         self.assertEqual(checks.call_count, 2)
 
+    def test_measurement_window_pending_recovers_existing_completed_alpha(self):
+        from wqb.measurement_window import _pending
+        from wqb.models import CheckSummary
+        executor = RepairRuntimeExecutor({}, enable_live_api=True)
+        pending = _pending('child', 'PNL not ready within bounded attempts/deadline')
+        done = CheckSummary('child', True, [], [], [], {'sharpe': 1.8})
+        with patch('wqb.cli.fetch_check_summary', side_effect=[pending, done]) as checks:
+            with self.assertRaises(RepairProgressPending):
+                executor(self.root, parent_row(), repair_actions(), 1)
+            subrun = self.root / 'stages/repair/parents/parent-parent-hash'
+            wait_path = subrun / 'progress_wait.json'
+            wait = json.loads(wait_path.read_text())
+            self.assertEqual(wait['measurement_reason'], 'PNL not ready within bounded attempts/deadline')
+            self.assertEqual(wait['alpha_id'], 'child')
+            self.assertEqual(wait['measurement_attempts'], 1)
+            with self.assertRaises(RepairProgressPending):
+                executor(self.root, parent_row(), repair_actions(), 1)
+            self.assertEqual(checks.call_count, 1)
+            wait['next_poll_at'] = '2000-01-01T00:00:00+00:00'
+            wait_path.write_text(json.dumps(wait))
+            rows = executor(self.root, parent_row(), repair_actions(), 1)
+        self.assertEqual(rows[0]['alpha_id'], 'child')
+        self.assertTrue(rows[0]['hard_pass'])
+        self.assertEqual(self.submit.call_count, 1)
+        self.assertEqual(self.poll.call_count, 1)
+        self.assertEqual(checks.call_count, 2)
+
+    def test_measurement_window_recovery_has_bounded_attempts(self):
+        from wqb.measurement_window import _pending
+        from wqb.repair_runtime import RepairRecoveryPending, REPAIR_CHECK_MAX_ATTEMPTS
+        executor = RepairRuntimeExecutor({}, enable_live_api=True)
+        with patch('wqb.cli.fetch_check_summary', side_effect=_pending('child', 'PNL not ready')) as checks:
+            for attempt in range(REPAIR_CHECK_MAX_ATTEMPTS - 1):
+                with self.assertRaises(RepairProgressPending):
+                    executor(self.root, parent_row(), repair_actions(), 1)
+                wait_path = self.root / 'stages/repair/parents/parent-parent-hash/progress_wait.json'
+                wait = json.loads(wait_path.read_text())
+                self.assertEqual(wait['measurement_attempts'], attempt + 1)
+                wait['next_poll_at'] = '2000-01-01T00:00:00+00:00'
+                wait_path.write_text(json.dumps(wait))
+            with self.assertRaisesRegex(RepairRecoveryPending, 'measurement.*bounded'):
+                executor(self.root, parent_row(), repair_actions(), 1)
+        self.assertEqual(checks.call_count, REPAIR_CHECK_MAX_ATTEMPTS)
+        self.assertEqual(self.submit.call_count, 1)
+        self.assertEqual(self.poll.call_count, 1)
+        self.assertFalse(list(self.root.rglob('all_alphas.jsonl')))
+
+    def test_unclassified_or_wrong_alpha_check_error_does_not_retry(self):
+        from wqb.measurement_window import _pending
+        executor = RepairRuntimeExecutor({}, enable_live_api=True)
+        for error in (requests.RequestException('unknown'),
+                      _pending('different', 'PNL not ready'),
+                      _pending('child', 'invalid Alpha or local cache')):
+            with patch('wqb.cli.fetch_check_summary', side_effect=error):
+                expected = ('non-transient.*invalid Alpha or local cache'
+                            if getattr(error,'measurement_reason',None)=='invalid Alpha or local cache'
+                            else 'non-transient')
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    executor(self.root, parent_row(), repair_actions(), 1)
+        self.submit.assert_called_once()
+        self.poll.assert_called_once()
+        self.assertFalse(list(self.root.rglob('progress_wait.json')))
+
     def test_pause_during_executor_keeps_durable_attempt_resumable(self):
         from tests.test_workflow_stage_outcomes import checked_alpha, write_rows
         from wqb.workflow_stage_adapters import advance_post_schedule_stage

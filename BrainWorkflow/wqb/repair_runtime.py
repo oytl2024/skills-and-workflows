@@ -65,7 +65,7 @@ class RepairProgressPending(RepairRecoveryPending):
         self.source_run_dir = source_run_dir
 
 
-def _record_progress_wait(subrun: Path, variant: dict, exc: Exception, phase: str) -> RepairProgressPending:
+def _record_progress_wait(subrun: Path, variant: dict, exc: Exception, phase: str, *, measurement=None) -> RepairProgressPending:
     """Input: source Path, identity dict, exception, phase str. Output: wait exception. Persist sanitized bounded GET recovery evidence."""
     from wqb.runtime_control import _write
     response = getattr(exc, 'response', None)
@@ -79,12 +79,14 @@ def _record_progress_wait(subrun: Path, variant: dict, exc: Exception, phase: st
     evidence = {'expression_hash': variant['expression_hash'], 'next_poll_at': wake,
                 'phase': phase, 'error_type': type(exc).__name__,
                 'http_status': response.status_code if response is not None else None}
+    if measurement is not None:
+        evidence.update(measurement)
     _write(subrun / REPAIR_PROGRESS_WAIT_FILE, evidence)
     RunRecorder(subrun).append_jsonl('simulation_events.jsonl', {'event': 'PROGRESS_WAIT', **evidence})
     return RepairProgressPending(wake, str(subrun), phase)
 
 
-def _classify_get_failure(subrun: Path, variant: dict, exc: Exception, phase: str) -> RepairRecoveryPending:
+def _classify_get_failure(subrun: Path, variant: dict, exc: Exception, phase: str, *, alpha_id=None) -> RepairRecoveryPending:
     """Input: source Path, identity dict, GET/auth exception and phase str. Output: recoverable exception, or raise terminal error."""
     if isinstance(exc, requests.exceptions.JSONDecodeError):
         raise RuntimeError(f'repair {phase} invalid JSON payload; preserve submitted identity') from exc
@@ -99,8 +101,41 @@ def _classify_get_failure(subrun: Path, variant: dict, exc: Exception, phase: st
         return RepairResultUnknown(str(subrun))
     if status is not None and 400 <= status < 500:
         raise RuntimeError(f'repair {phase} terminal HTTP {status}; preserve submitted identity') from exc
+    # The shared PNL window reader deliberately raises a typed local pending
+    # RequestException even for HTTP 200. Only a readiness/transport deadline
+    # for the exact already-completed Alpha may use bounded read-only recovery.
+    # Malformed evidence, cache errors, foreign identity and generic request
+    # failures are not transient and must still block.
+    reason = getattr(exc, 'measurement_reason', None)
+    if (phase == 'check' and status is None and isinstance(alpha_id, str) and alpha_id
+            and getattr(exc, 'measurement_window_pending', False) is True
+            and getattr(exc, 'alpha_id', None) == alpha_id
+            and isinstance(reason, str) and reason in {'total deadline exhausted', 'GET attempts exhausted',
+                'GET exceeded total deadline', 'PNL not ready within bounded attempts/deadline',
+                'PNL not ready'}):
+        recorder = RunRecorder(subrun)
+        attempts = 1 + sum(
+            event.get('event') in {'PROGRESS_WAIT', 'MEASUREMENT_WAIT_EXHAUSTED'}
+            and event.get('expression_hash') == variant['expression_hash']
+            and event.get('alpha_id') == alpha_id
+            and event.get('measurement_attempts') is not None
+            for event in recorder.read_jsonl('simulation_events.jsonl'))
+        measurement = dict(alpha_id=alpha_id, measurement_reason=reason,
+                           measurement_attempts=attempts)
+        if attempts >= REPAIR_CHECK_MAX_ATTEMPTS:
+            recorder.append_jsonl('simulation_events.jsonl', {
+                'event': 'MEASUREMENT_WAIT_EXHAUSTED',
+                'expression_hash': variant['expression_hash'], **measurement})
+            raise RepairRecoveryPending('Existing Alpha measurement window remains pending after bounded recovery; no resubmission') from exc
+        return _record_progress_wait(subrun, variant, exc, phase, measurement=measurement)
     if not isinstance(exc, (requests.exceptions.Timeout, requests.exceptions.ConnectionError)) and status not in {500, 502, 503, 504}:
-        raise RuntimeError(f'repair {phase} non-transient {type(exc).__name__}; preserve submitted identity') from exc
+        diagnostic = ''
+        if (phase == 'check' and alpha_id and getattr(exc,'measurement_window_pending',False) is True
+                and getattr(exc,'alpha_id',None) == alpha_id and isinstance(reason,str)
+                and reason in {'invalid Alpha or local cache','invalid request timeout',
+                               'PNL response byte budget exceeded','invalid PNL response or cache write'}):
+            diagnostic = ': measurement window ' + reason
+        raise RuntimeError(f'repair {phase} non-transient {type(exc).__name__}{diagnostic}; preserve submitted identity') from exc
     return _record_progress_wait(subrun, variant, exc, phase)
 
 
@@ -447,7 +482,7 @@ class RepairRuntimeExecutor:
             except RateLimitRecoveryRequired as exc:
                 raise RepairRateLimited(exc.retry_at, exc.source_run_dir) from exc
             except requests.exceptions.RequestException as exc:
-                raise _classify_get_failure(subrun, variant, exc, phase) from exc
+                raise _classify_get_failure(subrun, variant, exc, phase, alpha_id=alpha_id if phase == 'check' else None) from exc
             reset_rate_limit(subrun, 'repair_checked', datetime.now(timezone.utc).isoformat())
             if wait_path.exists():
                 from wqb.runtime_control import _write

@@ -264,7 +264,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -400,6 +400,7 @@ class ProbeStartTests(unittest.TestCase):
         transport=OfflineResearchTransport(metrics)
         original=transport.request
         unknown_posts=[]
+        pending_repair_windows=[]
         def request(method,url,**kw):
             path=urlsplit(url).path
             import requests
@@ -414,8 +415,25 @@ class ProbeStartTests(unittest.TestCase):
             if unknown_child and method=='POST' and path=='/simulations' and set(transport.posted)=={c['simulation_identity'] for c in candidates}:
                 unknown_posts.append(kw['json'])
                 raise requests.Timeout('fictional lost child POST response')
+            if (repair_window_wait and method=='GET'
+                    and path == '/alphas/a'+repair_id[:20]+'/recordsets/pnl'):
+                response=requests.Response();response.status_code=200
+                transport.calls.append((method,path))
+                if not pending_repair_windows:
+                    # WQ returned a completed Alpha but its PNL proof is not ready.
+                    pending_repair_windows.append(path)
+                    response._content=b''
+                    response.headers['Retry-After']='60'
+                else:
+                    recordset=dict(schema=dict(name='pnl',properties=[
+                        dict(name='date',type='date'),dict(name='pnl',type='amount')]),
+                        records=[['2020-01-02',1],['2025-01-01',2]])
+                    response._content=json.dumps(recordset).encode()
+                return response
             if method=='GET' and path.startswith('/alphas/') and not path.endswith('/check'):
                 m=transport.details[path.split('/')[2]]['is']
+                if repair_window_wait and path.split('/')[2]=='a'+repair_id[:20]:
+                    m.pop('endDate',None)
                 m['checks']=[dict(name=name,result='FAIL' if (name=='LOW_SHARPE' and m['sharpe']<1.25)
                     or (name=='LOW_FITNESS' and m['fitness']<1.) else 'PASS') for name in sorted(BASELINE_REQUIRED_CHECKS)]
                 if repair_case and path.split('/')[2] in ('a'+anchor['simulation_identity'][:20],'a'+repair_id[:20]):
@@ -516,7 +534,8 @@ class ProbeStartTests(unittest.TestCase):
               patch('wqb.ai_checkpoints._run_cancellable',side_effect=model_transport),
               patch.object(codex_ai_worker,'scoped_research_mcp',side_effect=partial(
                   codex_ai_worker.scoped_research_mcp,runner=fixture_cli_inventory)),
-              patch.object(codex_ai_worker.shutil,'which',return_value='codex')):
+              patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
+              patch('wqb.repair_runtime.REPAIR_PROGRESS_RETRY_SECONDS',0 if repair_window_wait else 60)):
             result=driver.run_group_lane(paths,Path(group['group_dir']),lane,config=cfg)
             if unknown_child:replay=driver.run_group_lane(paths,Path(group['group_dir']),lane,config=cfg)
             for peer in all_lanes[1:]:
@@ -593,6 +612,13 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(rotation['measured_budget']['raw_tokens'],0)
             return
         if repair_case:
+            if repair_window_wait:
+                self.assertEqual(len(pending_repair_windows),1)
+                events=[json.loads(line) for p in (lane/'stages/repair').rglob('simulation_events.jsonl')
+                        for line in p.read_text(encoding='utf-8').splitlines()]
+                waits=[e for e in events if e.get('event')=='PROGRESS_WAIT' and e.get('measurement_attempts')]
+                self.assertEqual(len(waits),1)
+                self.assertEqual(waits[0]['alpha_id'],'a'+repair_id[:20])
             self.assertEqual(len(model_calls),0)
             self.assertEqual(len(audit_calls),0)
             self.assertEqual(result['runtime_status'],'waiting_for_user',result)
@@ -949,6 +975,9 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_current_probe_repair_uses_measured_turnover_and_exact_window_without_model(self):
         self._application_probe_driver(repair_case=True)
+
+    def test_normal_start_recovers_pending_repair_pnl_without_reposting(self):
+        self._application_probe_driver(repair_case=True,repair_window_wait=True)
 
     def test_current_probe_start_does_not_dispatch_treatment_after_user_stop(self):
         self._application_probe_driver(anchor_case=True,stop_during_model=True)
