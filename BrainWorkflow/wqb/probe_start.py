@@ -23,7 +23,7 @@ from wqb.workflow_state import create_initial_state, write_run_state
 def _prepared_settings_match(bundle,config):
     from wqb.research_campaign import _stage_settings_compatible
     measured=bundle['inputs']['settings'];current=build_settings(config)
-    ref=bundle.get('campaign_source',{}).get('source_reference',{})
+    ref=(bundle.get('campaign_source') or bundle.get('campaign_reverse_source') or {}).get('source_reference',{})
     return (_stage_settings_compatible(measured,current) if 'source_kind' in ref else measured==current)
 
 
@@ -204,7 +204,7 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
         # Rotate between independent ordinary tasks and lanes deterministically.
         cursor=int(_digest(owner)[:8],16)
         from wqb.research_campaign import (project_probe_campaign,campaign_probe_backlog,
-            collect_campaign_source_preparation,campaign_source_bundle)
+            collect_campaign_source_preparation,campaign_source_bundle,campaign_reverse_bundle)
         campaign=project_probe_campaign(canonical,scope,build_settings(config),period,include_stage_hints=True)
         backlog=campaign_probe_backlog(canonical,campaign)
         from wqb.campaign_pending_read import (read_start_capture,select_pending_reference,
@@ -220,7 +220,9 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                 capture=read_start_capture(root,scope)
         if capture is not None:
             respect_capture_cooldown(capture,check_cancelled)
-        available=[x for x in backlog['source_candidates'] if x['next_stage'] in ('repair_candidate','scout_candidate')]
+        available=[x for x in backlog['source_candidates']
+                   if x['next_stage'] in ('repair_candidate','scout_candidate','reverse_confirmation')
+                   and x.get('reverse_target_identity') not in exclusions]
         selected=set();attempted_refs=set()
         bundles=[]
         for index in range(lanes):
@@ -235,7 +237,8 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                 attempted=0;spent_requests=0
                 for source in available:
                     ref=source['source_reference']
-                    if ref['expression_hash'] in selected or ref['expression_hash'] in attempted_refs:continue
+                    if (ref['expression_hash'] in selected or ref['expression_hash'] in attempted_refs
+                            or source.get('reverse_target_identity') in exclusions):continue
                     if attempted>=2 or spent_requests>=16:break
                     attempted+=1
                     attempted_refs.add(ref['expression_hash'])
@@ -243,7 +246,13 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                     try:
                         prepared=collect_campaign_source_preparation(canonical,reader,ref,scope,source['source_settings'],period,
                             settings_choices='repair_diagnostic_catalog' in config)
-                        bundle=campaign_source_bundle(canonical,prepared)
+                        if source['next_stage']=='reverse_confirmation':
+                            proposed=campaign_reverse_bundle(canonical,prepared)
+                            if proposed['plan']['candidates'][0]['simulation_identity'] in exclusions:
+                                continue
+                            bundle=proposed
+                        else:
+                            bundle=campaign_source_bundle(canonical,prepared)
                     except ValueError:
                         # Current rebind failed; never guess missing fields or replay the historical parent.
                         continue
@@ -257,7 +266,8 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                 check_cancelled()
                 _write(receipt,bundle)
             bundles.append(bundle)
-            if bundle.get('campaign_source'):selected.add(bundle['campaign_source']['source_reference']['expression_hash'])
+            carried=bundle.get('campaign_source') or bundle.get('campaign_reverse_source')
+            if carried:selected.add(carried['source_reference']['expression_hash'])
             exclusions.update(c['simulation_identity'] for c in bundle['plan']['candidates'])
         check_cancelled()
         prepared=prepare_probe_group(paths,bundles,selected_option,authority,config)

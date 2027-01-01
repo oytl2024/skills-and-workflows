@@ -59,7 +59,7 @@ def _authority(run, *, readonly=False):
     verify_probe_binding(run, bundle, manifest, group, config)
     if readonly:
         return verify_frozen_probe_preparation(bundle, manifest['start_snapshot']['probe_preparation_sha256'])
-    if bundle.get('campaign_source'):
+    if bundle.get('campaign_source') or bundle.get('campaign_reverse_source'):
         from wqb.research_campaign import verify_campaign_bundle
         verify_frozen_probe_preparation(bundle,manifest['start_snapshot']['probe_preparation_sha256'])
         return verify_campaign_bundle(run.parent,bundle,sealed=True)

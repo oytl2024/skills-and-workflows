@@ -347,7 +347,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -632,13 +632,85 @@ class ProbeStartTests(unittest.TestCase):
                   codex_ai_worker.scoped_research_mcp,runner=fixture_cli_inventory)),
               patch.object(codex_ai_worker.shutil,'which',return_value='codex'),
               patch('wqb.repair_runtime.REPAIR_PROGRESS_RETRY_SECONDS',0 if repair_window_wait else 60)):
-            result=driver.run_group_lane(paths,Path(group['group_dir']),lane,config=cfg)
+            if historical_reverse_case:
+                # Model a legacy terminal campaign with the negative parent checked
+                # before automatic reversal existed. No inverse was dispatched.
+                with patch('wqb.probe_runtime._seal_reverse',return_value=False):
+                    result=driver.run_group_lane(paths,Path(group['group_dir']),lane,config=cfg)
+            else:
+                result=driver.run_group_lane(paths,Path(group['group_dir']),lane,config=cfg)
             if unknown_child:replay=driver.run_group_lane(paths,Path(group['group_dir']),lane,config=cfg)
             for peer in all_lanes[1:]:
                 peer_worker=json.loads((peer/'runtime/group_worker.json').read_text())
                 peer_cfg=json.loads((Path(peer_worker['evidence_dir'])/'config.json').read_text())['config']
                 peer_result=driver.run_group_lane(paths,Path(group['group_dir']),peer,config=peer_cfg)
                 self.assertEqual(peer_result['runtime_status'],'completed',peer_result)
+        if historical_reverse_case:
+            from wqb.probe_runtime import read_measured_probe
+            self.assertEqual(result['runtime_status'],'completed',result)
+            self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
+            old_lane=lane;old_rows=(lane/'all_alphas.jsonl').read_bytes()
+            old_proof=read_measured_probe(lane)
+            old_posted=list(transport.posted)
+            (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
+            ended=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(ended['status'],'completed_no_candidate',ended)
+            with (patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
+                  patch('wqb.client.WQBClient',return_value=client),
+                  patch.object(console_server,'_record_async_console_job_context'),
+                  patch('wqb.research_task_console.watch_task')):
+                accepted=LiveResearchPlanningTests()._application_button(host,'historical-reverse-new-start',option_id=host.case.option['option_id'])
+                self.assertEqual(accepted['status'],'accepted',accepted)
+                scoped,form,job,request=jobs[-1]
+                prepared=console_start.execute_start(scoped,form,request['request_id'])
+                self.assertTrue(prepared['passed'],prepared)
+                Path(job.stdout_path).write_text(json.dumps(prepared))
+                console_server._complete_start_job(scoped,finish_job(job,'completed',exit_code=0))
+                task=refresh_task(host.paths,accepted['task_id'])
+                group=read_group(Path(task['group_dir']))
+                lane=scoped.runs_root/group['lanes'][0]['run_id']
+                carried=json.loads((lane/'runtime/probe_preparation.json').read_text())
+                self.assertIn('campaign_reverse_source',carried)
+                self.assertEqual(carried['campaign_reverse_source']['source_reference']['expression_hash'],parent['simulation_identity'])
+                self.assertEqual([x['simulation_identity'] for x in carried['plan']['candidates']],[identity])
+                self.assertEqual(group['lanes'][0]['minimum_attempts'],3)
+                from wqb.probe_resource_preparation import verify_probe_preparation
+                from wqb.probe_plan import _digest
+                tampered=deepcopy(carried)
+                tampered['plan']['candidates'][0]['expression']='rank(f1_a)'
+                tampered['plan']['plan_sha256']=_digest({k:v for k,v in tampered['plan'].items() if k!='plan_sha256'})
+                tampered['receipt_sha256']=_digest({k:v for k,v in tampered.items() if k!='receipt_sha256'})
+                with self.assertRaises(ValueError):verify_probe_preparation(tampered,root=host.paths.runs_root)
+                with patch.object(driver,'start_group_workers',side_effect=lambda *a,**k:real(*a,**k,spawn_runner=spawn)):
+                    launched=LiveResearchPlanningTests()._application_button(host,'historical-reverse-second-start',task_id=task['task_id'])
+                self.assertEqual(launched['status'],'accepted',launched)
+            paths=OrchestratorPaths(scoped.project_root,scoped.workflow_root,scoped.knowledge_root,scoped.runs_root)
+            worker=json.loads((lane/'runtime/group_worker.json').read_text());cfg=json.loads((Path(worker['evidence_dir'])/'config.json').read_text())['config']
+            with (patch('wqb.client.WQBClient',side_effect=actual_client),
+                  patch('wqb.cli.WQBClient',side_effect=actual_client),
+                  patch.dict(os.environ,WQB_USERNAME='fictional',WQB_PASSWORD='fictional'),
+                  patch('wqb.ai_checkpoints._run_cancellable',side_effect=AssertionError('weak inverse must not call model'))):
+                outcome=driver.run_group_lane(paths,Path(group['group_dir']),lane,config=cfg)
+            self.assertEqual(outcome['runtime_status'],'completed',outcome)
+            self.assertEqual(transport.posted,old_posted+[identity])
+            self.assertEqual(read_daily_budget(lane)['task_used'],1)
+            proof=read_measured_probe(lane)
+            self.assertEqual([r['expression_hash'] for r in proof['rows']],[identity])
+            self.assertEqual(proof['rows'][0]['metrics']['sharpe'],.2)
+            self.assertEqual(proof['result']['status'],'no_promising_signal')
+            self.assertEqual(old_proof,read_measured_probe(old_lane))
+            self.assertEqual(old_rows,(old_lane/'all_alphas.jsonl').read_bytes())
+            (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
+            ended=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(ended['status'],'completed_no_candidate',ended)
+            from wqb.research_campaign import project_probe_campaign,campaign_probe_backlog
+            inputs=carried['inputs']
+            snapshot=project_probe_campaign(host.paths.runs_root,inputs['scope'],inputs['settings'],inputs['period'])
+            self.assertIn(parent['simulation_identity'],[r['expression_hash'] for r in snapshot['carried_sources']])
+            self.assertEqual(sum(r['row']['expression_hash']==identity for r in snapshot['observations']),1)
+            backlog=campaign_probe_backlog(host.paths.runs_root,snapshot)
+            self.assertNotIn(parent['simulation_identity'],[x['source_reference']['expression_hash'] for x in backlog['source_candidates']])
+            return
         if stage_continuation_case:
             self.assertEqual(result['runtime_status'],'completed',result)
             tree,view=verify_adaptive_import(lane)
@@ -1085,6 +1157,9 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual(result['status'],'blocked')
         self.assertIn('probe-first',result['reason'])
         model.assert_not_called()
+
+    def test_application_resumes_historical_unmeasured_negative_direction(self):
+        self._application_probe_driver(reverse_case=True,historical_reverse_case=True)
 
     def test_application_reverse_probe_is_a_real_bounded_measurement(self):
         self._application_probe_driver(reverse_case=True)

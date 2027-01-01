@@ -290,6 +290,8 @@ class ResearchCampaignTests(unittest.TestCase):
               obs('other',dict(sharpe=1.8,fitness=1.2,returns=.06,turnover=.3),False),
               obs('active-row',dict(sharpe=1.8,fitness=1.2,returns=.06,turnover=.3),True,'active')]
         rows.append(dict(obs('nominal',dict(sharpe=2.,fitness=1.4,returns=.07,turnover=.3)),known_nominal=True))
+        negative=next(x for x in rows if x['row']['alpha_id']=='negative')
+        negative['row'].update(expression='ts_delta(rank(cash), 5)',settings={'decay':4})
         pending=[dict(task_id='retired',run_id='lane',preparation_sha256='seal',
                      status='accepted_unresolved',identities=['accepted-1','accepted-2']),
                  dict(task_id='retired',run_id='lane',preparation_sha256='seal',
@@ -303,6 +305,9 @@ class ResearchCampaignTests(unittest.TestCase):
         self.assertEqual([r['source_reference']['alpha_id'] for r in v['measured_candidates']],['repair','weak','negative'])
         self.assertEqual([r['next_stage'] for r in v['measured_candidates']],['repair_candidate','scout_candidate','reverse_confirmation'])
         self.assertFalse(v['dispatch_authority'])
+        from wqb.cli import simulation_identity_hash
+        hint=next(x for x in v['source_candidates'] if x['next_stage']=='reverse_confirmation')
+        self.assertEqual(hint['reverse_target_identity'],simulation_identity_hash('-ts_delta(rank(cash), 5)',{'decay':4}))
 
 
     def test_source_preparation_targets_only_verified_parent_fields(self):

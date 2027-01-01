@@ -109,7 +109,7 @@ def collect_probe_preparation(reader,scope,settings,*,period,limit,cursor,exclud
 
 def verify_probe_preparation(bundle,*,root=None):
     """Do not accept a self-rehashed edited candidate or category."""
-    if bundle.get('campaign_source'):
+    if bundle.get('campaign_source') or bundle.get('campaign_reverse_source'):
         from wqb.research_campaign import verify_campaign_bundle
         if root is None:raise ValueError('campaign verification requires exact workspace')
         return verify_campaign_bundle(root,bundle)

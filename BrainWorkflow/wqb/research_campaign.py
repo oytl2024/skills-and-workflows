@@ -202,6 +202,14 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
                 nominal=_nominal_pairs(inputs.get('resources',{}))
                 nominal_ids={c['simulation_identity'] for c in original.get('plan',{}).get('candidates',[])+proof.get('reverse_plan',{}).get('candidates',[])
                              if any((f['dataset_id'],f['field_id']) in nominal for f in c['compiler_receipt'].get('used_fields',[]))}
+                reverse_source=original.get('campaign_reverse_source')
+                if reverse_source and task['status'] in TERMINAL:
+                    target=original['plan']['candidates'][0]['simulation_identity']
+                    if (any(r['expression_hash']==target for r in rows)
+                            or target in proof.get('technical_rejections',[])
+                            or any(target in batch['identities'] and batch['status']!='not_started'
+                                   for batch in proof.get('incomplete_batches',[]))):
+                        result['carried_sources'].append(reverse_source['source_reference'])
                 result['observations'].extend(dict(ref,row=row,known_nominal=row['expression_hash'] in nominal_ids,
                     source_reference=dict(task_id=task_id,run_id=run_id,
                     preparation_sha256=proof['preparation_sha256'],expression_hash=row['expression_hash'],
@@ -638,6 +646,17 @@ def verify_campaign_pending_batch(root,reference,scope):
                 read_only=True,dispatch_authority=False)
 
 
+def _reverse_identity_hint(row):
+    """Cheap duplicate exclusion only; live typed compiler still proves any inverse."""
+    import ast
+    from wqb.brain_expression_syntax import parse_expression,render_expression
+    from wqb.cli import simulation_identity_hash
+    try:
+        expression=render_expression(ast.UnaryOp(op=ast.USub(),operand=parse_expression(row['expression'])))
+        return simulation_identity_hash(expression,row['settings'])
+    except (KeyError,TypeError,ValueError,SyntaxError,RecursionError):return None
+
+
 def campaign_probe_backlog(root,snapshot):
     """Priorities for a subsequent normal Start; never dispatch authority.
 
@@ -675,6 +694,9 @@ def campaign_probe_backlog(root,snapshot):
         else:continue
         item=dict(source_reference=observation['source_reference'],next_stage=stage,
                   benchmark_label=record.label,submission_qualified=False)
+        if stage=='reverse_confirmation':
+            hint_identity=_reverse_identity_hint(row)
+            if hint_identity:item['reverse_target_identity']=hint_identity
         ranked.append(((priority,-record.score,-abs(m['sharpe']),row['expression_hash']),item,hint,row.get('settings')))
     ranked.sort(key=lambda x:x[0])
     # Verified probe observations remain a distinct public projection. Stage
@@ -804,15 +826,10 @@ _UNSEALED=object()
 def campaign_source_bundle(root,prepared):
     return _campaign_source_bundle_and_proof(root,prepared)[0]
 
-def _campaign_source_bundle_and_proof(root,prepared,*,narrow=False,sealed_seed=_UNSEALED):
-    """Bind an earlier positive, non-qualified observation to current resources.
-
-    This plan has exactly one historical empirical parent and zero executable
-    probe payloads. Its original accepted ledger is the only measurement proof.
-    """
-    from copy import deepcopy
+def _verified_campaign_preparation(root,prepared,*,narrow=False):
+    """Verify immutable source and current resource binding without dispatch authority."""
     from wqb.live_research_resources import verify_resources,selected_resources
-    from wqb.probe_plan import _digest,select_probe_anchor
+    from wqb.probe_plan import _digest
     if prepared.get('receipt_sha256')!=_digest({k:v for k,v in prepared.items() if k!='receipt_sha256'}):
         raise ValueError('campaign resource receipt changed')
     scope,settings,period,resources=(prepared[k] for k in ('scope','settings','period','resources'))
@@ -830,9 +847,15 @@ def _campaign_source_bundle_and_proof(root,prepared,*,narrow=False,sealed_seed=_
         **(dict(narrow=True) if narrow else {}),
         **(dict(stage_seal=prepared['stage_seal']) if 'source_kind' in prepared['source_reference'] else {}))
     if (prepared['current_compiler_receipt']!=verified['current_compiler_receipt']
-            or prepared.get('dispatch_authority') is not False or prepared.get('submission_qualified') is not False
-            or verified['row'].get('hard_pass') is not False or verified['row']['metrics']['returns']<=0):
-        raise ValueError('campaign parent is not current non-qualified positive research evidence')
+            or prepared.get('dispatch_authority') is not False or prepared.get('submission_qualified') is not False):
+        raise ValueError('campaign source authority or compiler evidence changed')
+    return verified
+
+
+def _campaign_ephemeral_parent(prepared,verified):
+    from copy import deepcopy
+    from wqb.probe_plan import _digest
+    scope,period=prepared['scope'],prepared['period']
     candidate=dict(deepcopy(verified['source_candidate']),scope=deepcopy(scope),
                    compiler_receipt=deepcopy(verified['current_compiler_receipt']))
     plan=dict(origin='deterministic_probe',model_dispatch='not_requested',
@@ -841,10 +864,25 @@ def _campaign_source_bundle_and_proof(root,prepared,*,narrow=False,sealed_seed=_
     plan['plan_sha256']=_digest(plan)
     row=dict(deepcopy(verified['row']),scope=deepcopy(scope),
              **(dict(measurement_period=deepcopy(period)) if 'source_kind' in prepared['source_reference'] else {}))
-    if select_probe_anchor(plan,[row],period)['status']!='anchor_selected':
+    return plan,row
+
+
+def _campaign_inputs(prepared):
+    from copy import deepcopy
+    return {**{k:deepcopy(prepared[k]) for k in ('scope','settings','period','resources','responses')},'limit':1}
+
+
+def _campaign_source_bundle_and_proof(root,prepared,*,narrow=False,sealed_seed=_UNSEALED):
+    """Bind earlier positive measurement; zero new simulation payloads."""
+    from copy import deepcopy
+    from wqb.probe_plan import _digest,select_probe_anchor
+    verified=_verified_campaign_preparation(root,prepared,narrow=narrow)
+    if verified['row'].get('hard_pass') is not False or verified['row']['metrics']['returns']<=0:
+        raise ValueError('campaign parent is not current non-qualified positive research evidence')
+    plan,row=_campaign_ephemeral_parent(prepared,verified)
+    if select_probe_anchor(plan,[row],prepared['period'])['status']!='anchor_selected':
         raise ValueError('campaign parent is not a promising measured anchor')
-    inputs=dict(scope=deepcopy(scope),settings=deepcopy(settings),period=deepcopy(period),
-                resources=deepcopy(resources),responses=deepcopy(prepared['responses']),limit=1)
+    inputs=_campaign_inputs(prepared)
     seed=(prior_seed_receipt(root,prepared['source_reference'],verified['row']) if sealed_seed is _UNSEALED
           else sealed_prior_seed_receipt(root,prepared['source_reference'],verified['row'],sealed_seed))
     body=dict(status='prepared',origin='deterministic_probe',model_dispatch='not_requested',
@@ -853,9 +891,27 @@ def _campaign_source_bundle_and_proof(root,prepared,*,narrow=False,sealed_seed=_
     return dict(body,receipt_sha256=_digest(body)),verified
 
 
+def campaign_reverse_bundle(root,prepared,*,narrow=False):
+    """One new inverse payload from an independently accepted measured negative parent."""
+    from copy import deepcopy
+    from wqb.probe_plan import _digest,prepare_reverse_probe_plan
+    verified=_verified_campaign_preparation(root,prepared,narrow=narrow)
+    parent,row=_campaign_ephemeral_parent(prepared,verified)
+    if row.get('hard_pass') is not False:
+        raise ValueError('campaign reverse requires an unqualified negative original')
+    plan=prepare_reverse_probe_plan(parent,[row],prepared['resources'],prepared['period'],limit=1)
+    if len(plan['candidates'])!=1:raise ValueError('campaign reverse has no new eligible inverse candidate')
+    body=dict(status='prepared',origin='deterministic_probe',model_dispatch='not_requested',
+        inputs=_campaign_inputs(prepared),plan=plan,campaign_reverse_source=deepcopy(prepared))
+    return dict(body,receipt_sha256=_digest(body))
+
+
 def verify_campaign_bundle(root,bundle,*,sealed=False):
-    expected,unused=_campaign_source_bundle_and_proof(root,bundle['campaign_source'],narrow=sealed,
-        sealed_seed=bundle.get('prior_seed_sha256') if sealed else _UNSEALED)
+    if bundle.get('campaign_reverse_source'):
+        expected=campaign_reverse_bundle(root,bundle['campaign_reverse_source'],narrow=sealed)
+    else:
+        expected,unused=_campaign_source_bundle_and_proof(root,bundle['campaign_source'],narrow=sealed,
+            sealed_seed=bundle.get('prior_seed_sha256') if sealed else _UNSEALED)
     if expected!=bundle:raise ValueError('campaign prepared parent differs from original receipt')
     return expected
 
