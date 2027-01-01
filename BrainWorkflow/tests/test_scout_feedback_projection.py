@@ -91,6 +91,28 @@ class ScoutFeedbackProjectionTests(unittest.TestCase):
         child['metrics']['platform_full_checks']=[dict(name='PROD_CORRELATION',result='PASS',value=.6,limit=.7)]
         self.assertEqual(_current_feedback(source,2,5,forks,include_correlation_context=True)['correlation_context']['intent'],'signal_construction')
 
+    def test_decorrelation_feedback_preserves_bounded_original_parent_and_measured_summary(self):
+        source=history(parent_expression='rank('+'x'*2000+')',count=16,long_attempts=True)
+        parent=source['rows'][0];parent['campaign_resume_stage']='scout'
+        parent['pending']=[];parent['failed'].append(dict(name='PROD_CORRELATION',result='FAIL'))
+        parent['metrics']['platform_full_checks']=[dict(name='PROD_CORRELATION',result='FAIL',value=.98,limit=.7)]
+        parent['campaign_correlation_review']=dict(intent='decorrelation',selected_identity=parent['expression_hash'],
+            check='PROD_CORRELATION',reason='verified_repeated_high_correlation_without_material_gap_improvement',
+            original_parent_observation=dict(status='FAIL',value=.99,limit=.7,source='full_check'),
+            measured_attempts=[dict(identity=str(i),alpha_id='FICT',repair_action='decay',value=.98,limit=.7,
+                status='FAIL',sharpe=2.,fitness=3.,turnover=.15) for i in range(12)],
+            dispatch_authority=False,submission_qualified=False)
+        forks=[dict(round=1,baseline_identity=parent['expression_hash'],
+            treatment_identity=source['rows'][1]['expression_hash'],outcome='rejected',
+            hypothesis_status='proposed_unverified',hypothesis='Contrast.'*100)]
+        new=_current_feedback(source,2,5,forks,include_correlation_context=True)
+        context=new['correlation_context']['repair_evidence']
+        self.assertEqual(context['original_parent_observation']['value'],.99)
+        self.assertEqual(context['measurements'],12)
+        self.assertEqual(len(context['measured_attempts'])+context['omitted_attempt_count'],12)
+        self.assertLessEqual(_feedback_bytes(new),FEEDBACK_MAX_BYTES)
+        self.assertEqual(new['parent']['expression'],parent['expression'])
+
     def test_full_evidence_remains_intact_and_unknown_optional_metrics_are_not_filled(self):
         source=history()
         original=deepcopy(source)

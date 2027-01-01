@@ -744,13 +744,23 @@ def validated_source_decorrelation_review(root,reference,expected_row):
     if reference.get('source_kind')!='repair':return None
     if not any(f['source']=='full_check' and f['status']=='FAIL'
                for f in observed_correlation(expected_row).values()):return None
-    task=read_task(root,reference['task_id'])
-    run=_safe(Path(task['runs_root'])/reference['run_id'])
+    task=read_task(canonical_runs_root(root),reference['task_id'])
+    owner=_safe(Path(task['runs_root']));run=_safe(owner/reference['run_id'])
+    if run.parent!=owner:raise ValueError('correlation review lane outside original owner')
     family=read_campaign_stage_measurements(run)
     selected=[item for item in family if item['source_reference']==reference]
     if len(selected)!=1 or selected[0]['row']!=expected_row:
         raise ValueError('correlation handoff source differs from verified original family')
-    return verified_family_decorrelation(selected[0],family)
+    parent_identity=selected[0]['lineage']['parent_identity']
+    parent_rows=[item['row'] for item in family if item['row']['expression_hash']==parent_identity]
+    if not parent_rows:
+        # Finite Repair may stop after two stagnant attempts; the original
+        # measured parent plus the two independent children is three facts.
+        from wqb.probe_runtime import read_measured_probe
+        parent_rows=[row for row in read_measured_probe(run)['rows']
+                     if row['expression_hash']==parent_identity]
+    if len(parent_rows)>1:raise ValueError('correlation repair parent is ambiguous')
+    return verified_family_decorrelation(selected[0],family,parent_row=parent_rows[0] if parent_rows else None)
 
 
 def collect_campaign_source_preparation(root,reader,reference,scope,settings,period,*,settings_choices=False,correlation_review_enabled=False):

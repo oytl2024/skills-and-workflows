@@ -422,6 +422,8 @@ def _current_feedback(history,index,limit,forks,*,include_attempt_checks=True,in
             action_families=sorted({item['repair_action'] for item in measured
                                     if isinstance(item.get('repair_action'),str)}),
             measured_attempts=[],omitted_attempt_count=len(measured))
+        if 'original_parent_observation' in review:
+            evidence['original_parent_observation']=review['original_parent_observation']
         context.update(intent='decorrelation',repair_evidence=evidence)
         break
     result=dict(view,correlation_context=context)

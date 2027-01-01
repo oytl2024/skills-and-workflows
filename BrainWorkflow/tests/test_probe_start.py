@@ -347,7 +347,7 @@ class ProbeStartTests(unittest.TestCase):
         self.assertEqual({n['expression'] for n in view['nodes']},
                          {c['expression'] for c in bundle['plan']['candidates']})
 
-    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False,technical_preflight_case=False,repair_deferred_case=False,repair_deferred_reverse_arrival=False,repair_terminal_pending_case=False,typed_template_case=False,typed_family_case=False):
+    def _application_probe_driver(self,anchor_case=False,ablation_case=False,audit_reject=False,two_forks=False,token_budget=None,unknown_child=False,stop_during_model=False,repair_case=False,lanes=1,reverse_case=False,continuation_case=False,model_stop=False,audit_transport_bound=False,stage_continuation_case=False,repair_window_wait=False,repair_window_conflict=False,historical_reverse_case=False,power_pool_case=False,probe_window_conflict=False,scout_window_conflict=False,ablation_window_conflict=False,atom_case=False,technical_preflight_case=False,repair_deferred_case=False,repair_deferred_reverse_arrival=False,repair_terminal_pending_case=False,typed_template_case=False,typed_family_case=False,repair_correlation_case=False):
         from tests.test_console_start import PreplannedConsoleStartTests
         from tests.test_live_research_planning import LiveResearchPlanningTests
         from wqb import console_start,console_server
@@ -365,6 +365,7 @@ class ProbeStartTests(unittest.TestCase):
             task_simulation_cap=12,parallel_workflows=lanes,plan_depth=5,initial_hypotheses=1,
             live_mcp_version=1,expression_tool_version=1,live_api_enabled=True,deterministic_probe=False)
         if typed_family_case:config.update(scout_implementation_width=2,plan_depth=1,task_simulation_cap=24)
+        if repair_correlation_case:config.update(task_simulation_cap=25)
         if token_budget is not None:config['planning_token_budget']=token_budget
         if stage_continuation_case or scout_window_conflict or ablation_window_conflict:config['plan_depth']=1
         config['research_policy']=dict(preplanned_tree_version=1,execution_package_version=1,
@@ -507,6 +508,9 @@ class ProbeStartTests(unittest.TestCase):
             identity=simulation_identity_hash(reverse['expression'],parent['settings'])
             self.assertNotIn(identity,metrics)
             metrics[identity]=dict(sharpe=.2,fitness=.1,returns=.01,turnover=.2)
+        if repair_correlation_case:
+            metrics[anchor['simulation_identity']].update(sharpe=2.0,fitness=1.3,returns=.15,turnover=.35,after_cost=1.1)
+            metrics[repair_id].update(sharpe=2.0,fitness=1.3,returns=.15,turnover=.35,after_cost=1.1)
         transport=OfflineResearchTransport(metrics)
         original=transport.request
         unknown_posts=[]
@@ -530,12 +534,13 @@ class ProbeStartTests(unittest.TestCase):
             if unknown_child and method=='POST' and path=='/simulations' and set(transport.posted)=={c['simulation_identity'] for c in candidates}:
                 unknown_posts.append(kw['json'])
                 raise requests.Timeout('fictional lost child POST response')
-            if (repair_window_conflict or repair_deferred_case) and method=='POST' and path=='/simulations':
+            if (repair_window_conflict or repair_deferred_case or repair_correlation_case) and method=='POST' and path=='/simulations':
                 from wqb.cli import simulation_identity_hash
                 payloads=kw['json'] if isinstance(kw['json'],list) else [kw['json']]
                 for payload in payloads:
                     identity=simulation_identity_hash(payload['regular'],payload['settings'])
-                    if identity not in metrics:metrics[identity]=dict(sharpe=.2,fitness=.1,returns=.01,turnover=.3,after_cost=.1)
+                    if identity not in metrics:
+                        metrics[identity]=dict(sharpe=2.0,fitness=1.3,returns=.15,turnover=.35,after_cost=1.1) if repair_correlation_case else dict(sharpe=.2,fitness=.1,returns=.01,turnover=.3,after_cost=.1)
             if repair_terminal_pending_case and method=='GET' and path in transport.progress and transport.progress[path].get('alpha')=='a'+repair_id[:20] and len(pending_repair_progress)<2:
                 pending_repair_progress.append(path)
                 if len(pending_repair_progress)==2:
@@ -636,6 +641,11 @@ class ProbeStartTests(unittest.TestCase):
             response=original(method,url,**kw)
             if (anchor_case or repair_case) and method=='GET' and path.endswith('/check'):
                 full=[dict(name=name,result='PASS') for name in ('SELF_CORRELATION','PROD_CORRELATION')]
+                if repair_correlation_case:
+                    alpha=path.split('/')[2]
+                    if alpha=='a'+anchor['simulation_identity'][:20] or alpha not in {'a'+c['simulation_identity'][:20] for c in candidates}:
+                        full=[dict(name='SELF_CORRELATION',result='PASS',value=.43,limit=.7),
+                              dict(name='PROD_CORRELATION',result='FAIL',value=.983,limit=.7)]
                 if power_pool_case and path.split('/')[2]=='a'+anchor['simulation_identity'][:20]:
                     full.extend([dict(name='POWER_POOL_CORRELATION',result='PASS'),
                         dict(name='REGULAR_SUBMISSION',result='PASS',limit=4,value=0),
@@ -1206,6 +1216,59 @@ class ProbeStartTests(unittest.TestCase):
             if rotation is not None:self.assertEqual(rotation['measured_budget']['raw_tokens'],0)
             else:self.assertLess(read_daily_budget(lane)['task_remaining'],2)
             return
+        if repair_correlation_case:
+            self.assertEqual(result['runtime_status'],'completed',result)
+            self.assertEqual(len(model_calls),0)
+            (lane/'runtime/group_worker.json').write_text(json.dumps(dict(worker,status='exited')))
+            ended=refresh_task(host.paths,task['task_id'])
+            self.assertEqual(ended['status'],'completed_no_candidate',ended)
+            from wqb.research_campaign import read_campaign_stage_measurements,validated_source_decorrelation_review
+            from wqb.correlation_research import verified_family_decorrelation
+            stages=read_campaign_stage_measurements(lane)
+            self.assertGreaterEqual(len(stages),2)
+            from wqb.probe_runtime import read_measured_probe
+            original=read_measured_probe(lane)
+            originals={item['expression_hash']:item for item in original['rows']}
+            reviews=[verified_family_decorrelation(item,stages,parent_row=originals.get(item['lineage']['parent_identity'])) for item in stages]
+            self.assertTrue(any(reviews),[(r['lineage'],r['row']['metrics'].get('platform_full_checks')) for r in stages])
+            old_posted=list(transport.posted)
+            with (patch.object(console_server,'_run_console_action_unlocked',side_effect=background),
+                  patch('wqb.client.WQBClient',return_value=client),
+                  patch.object(console_server,'_record_async_console_job_context'),
+                  patch('wqb.research_task_console.watch_task')):
+                accepted=LiveResearchPlanningTests()._application_button(host,'correlation-campaign-new-start',option_id=host.case.option['option_id'])
+                self.assertEqual(accepted['status'],'accepted',accepted)
+                new_scoped,form,job,request=jobs[-1]
+                prepared=console_start.execute_start(new_scoped,form,request['request_id'])
+                self.assertTrue(prepared['passed'],prepared)
+                Path(job.stdout_path).write_text(json.dumps(prepared))
+                console_server._complete_start_job(new_scoped,finish_job(job,'completed',exit_code=0))
+                new_task=refresh_task(host.paths,accepted['task_id'])
+                new_group=read_group(Path(new_task['group_dir']))
+                new_lane=new_scoped.runs_root/new_group['lanes'][0]['run_id']
+                carried=json.loads((new_lane/'runtime/probe_preparation.json').read_text())
+                source=carried['campaign_source']
+                self.assertIn('correlation_review',source)
+                self.assertIn(source['correlation_review'],reviews)
+                with patch.object(driver,'start_group_workers',side_effect=lambda *a,**k:real(*a,**k,spawn_runner=spawn)):
+                    launched=LiveResearchPlanningTests()._application_button(host,'correlation-campaign-second-start',task_id=new_task['task_id'])
+                self.assertEqual(launched['status'],'accepted',launched)
+            from wqb.probe_runtime import execute_probe_step, read_measured_probe
+            from wqb.runtime_control import CONTROL_ENV,DEADLINE_ENV
+            from wqb.scout_rounds import _probe_initial,_current_feedback,_repair_ready
+            with patch.dict(os.environ,{CONTROL_ENV:str(new_lane),DEADLINE_ENV:'inf'}),patch('wqb.cli.WQBClient',side_effect=AssertionError('historical parent needs no new POST')):
+                self.assertEqual(execute_probe_step(new_lane,{})['status'],'anchor_selected')
+                proof=read_measured_probe(new_lane)
+                row=proof['rows'][0]
+                self.assertEqual(row['campaign_resume_stage'],'scout')
+                self.assertFalse(_repair_ready(new_lane,row))
+                history=_probe_initial(new_lane)
+                feedback=_current_feedback(history,1,5,[],include_correlation_context=True)
+                self.assertEqual(feedback['correlation_context']['intent'],'decorrelation')
+                self.assertEqual(feedback['correlation_context']['parent']['PROD_CORRELATION']['value'],.983)
+                self.assertEqual(read_daily_budget(new_lane)['task_used'],0)
+            self.assertEqual(transport.posted,old_posted)
+            return
         if repair_case:
             if repair_window_wait:
                 self.assertEqual(len(pending_repair_windows),1)
@@ -1656,6 +1719,9 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_current_probe_budget_denies_audit_and_treatment_after_draft_uses_cap(self):
         self._application_probe_driver(anchor_case=True,token_budget=120)
+
+    def test_normal_start_carries_verified_correlation_repair_family_to_scout(self):
+        self._application_probe_driver(repair_case=True,repair_correlation_case=True)
 
     def test_current_probe_repair_uses_measured_turnover_and_exact_window_without_model(self):
         self._application_probe_driver(repair_case=True)

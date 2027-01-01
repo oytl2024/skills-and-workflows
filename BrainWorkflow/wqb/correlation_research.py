@@ -34,14 +34,14 @@ def observed_correlation(row):
     return facts
 
 # Bounded diagnostic admission, not a platform qualification threshold.
-# A close-to-threshold root remains in Repair. Require at least three distinct,
-# comparable, actually failed variants and no material spread in the measured gap.
+# A close-to-threshold root remains in Repair. Require at least three distinct
+# comparable, actual failed observations, with at least two Repair children.
 MIN_FAMILY_MEASUREMENTS=3
 MIN_RELATIVE_CORRELATION_GAP=.10
 MAX_RELATIVE_GAP_SPREAD=.10
 
 
-def verified_family_decorrelation(selected,entries):
+def verified_family_decorrelation(selected,entries,*,parent_row=None):
     """Caller supplies entries authenticated by the terminal campaign reader.
 
     Returns a conservative source-bound review, not evidence that every
@@ -58,18 +58,27 @@ def verified_family_decorrelation(selected,entries):
                 and entry['row'].get('parent_expression_hash')==parent
                 and entry['row'].get('measurement_scope')==scope
                 and entry['row'].get('test_period')==period]
-        if (len(family)<MIN_FAMILY_MEASUREMENTS or sum(e==selected for e in family)!=1
+        if parent_row is not None:
+            if (parent_row.get('expression_hash')!=parent or parent_row.get('measurement_scope')!=scope
+                    or parent_row.get('test_period')!=period or parent_row.get('status')!='CHECKED'
+                    or parent_row.get('hard_pass') is True
+                    or any(parent_row['alpha_id']==e['row']['alpha_id'] for e in family)):
+                return None
+        if (len(family)<2 or len(family)+(parent_row is not None)<MIN_FAMILY_MEASUREMENTS
+                or sum(e==selected for e in family)!=1
                 or len({e['row']['expression_hash'] for e in family})!=len(family)
                 or len({e['row']['alpha_id'] for e in family})!=len(family)
                 or any(e['row'].get('status')!='CHECKED' or e['row'].get('hard_pass') is True for e in family)):
             return None
         for name in CORRELATION_CHECKS:
             facts=[observed_correlation(e['row'])[name] for e in family]
+            baseline=observed_correlation(parent_row)[name] if parent_row is not None else None
+            compared=facts+([baseline] if baseline is not None else [])
             if any(f['source']!='full_check' or f['status']!='FAIL' or not _finite(f['value'])
-                   or not _finite(f['limit']) or f['limit']<=0 or f['value']<=f['limit'] for f in facts):
+                   or not _finite(f['limit']) or f['limit']<=0 or f['value']<=f['limit'] for f in compared):
                 continue
-            if len({f['limit'] for f in facts})!=1:continue
-            gaps=[(f['value']-f['limit'])/f['limit'] for f in facts]
+            if len({f['limit'] for f in compared})!=1:continue
+            gaps=[(f['value']-f['limit'])/f['limit'] for f in compared]
             if min(gaps)<MIN_RELATIVE_CORRELATION_GAP or (max(gaps)-min(gaps))/max(gaps)>=MAX_RELATIVE_GAP_SPREAD:
                 continue
             measured=[dict(identity=e['row']['expression_hash'],alpha_id=e['row']['alpha_id'],
@@ -78,6 +87,7 @@ def verified_family_decorrelation(selected,entries):
                 fitness=e['row']['metrics'].get('fitness'),turnover=e['row']['metrics'].get('turnover'))
                 for e,f in zip(family,facts)]
             return dict(intent='decorrelation',check=name,parent_identity=parent,
+                **({'original_parent_observation':baseline} if baseline is not None else {}),
                 selected_identity=row['expression_hash'],measured_attempts=measured,
                 reason='verified_repeated_high_correlation_without_material_gap_improvement',
                 dispatch_authority=False,submission_qualified=False)

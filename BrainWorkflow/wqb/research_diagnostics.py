@@ -144,11 +144,20 @@ def repair_ready_for_seed(row,lane_id,benchmark_rules):
         diagnosis=diagnose_feedback({'parent':measured})
         if diagnosis is None:return False
         if not measured_turnover_bottleneck(measured):
-            if diagnosis['focus']!='implementation_review':return False
+            if diagnosis['focus'] not in ('implementation_review','independence_review'):return False
             if not (_numeric_check(measured,'LOW_SHARPE',{'PASS'},'sharpe')
                     and _numeric_check(measured,'LOW_FITNESS',{'PASS'},'fitness')):
                 return False
             valid=False
+            # Only new, authoritative numeric full-check evidence can move a
+            # strong signal into finite correlation-specific Repair. Old sealed
+            # name-only or pending correlation responses do not change routing.
+            if diagnosis['focus']=='independence_review':
+                from wqb.correlation_research import observed_correlation
+                from wqb.seed_policy import _finite
+                valid=any(f['source']=='full_check' and f['status']=='FAIL'
+                    and _finite(f['value']) and _finite(f['limit']) and f['limit']>0
+                    and f['value']>f['limit'] for f in observed_correlation(measured).values())
             for name,direction,metric in (('CONCENTRATED_WEIGHT','gt',None),
                     ('HIGH_TURNOVER','gt','turnover'),('LOW_TURNOVER','lt','turnover')):
                 if name not in (_names(measured['failed']) or set()):continue

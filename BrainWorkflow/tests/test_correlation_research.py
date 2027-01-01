@@ -27,6 +27,18 @@ class CorrelationResearchTests(unittest.TestCase):
         self.assertFalse(review['dispatch_authority'])
         self.assertEqual(review['measured_attempts'][2]['value'],.975)
 
+    def test_verified_parent_and_two_distinct_children_suffice_but_parent_is_not_a_repair_attempt(self):
+        family=[entry('one',2,.982),entry('two',4,.987)]
+        parent=entry('original',3,.979)['row']
+        parent['expression_hash']='root-identity'
+        review=verified_family_decorrelation(family[0],family,parent_row=parent)
+        self.assertIsNotNone(review)
+        self.assertEqual(len(review['measured_attempts']),2)
+        self.assertEqual(review['original_parent_observation']['value'],.979)
+        self.assertIsNone(verified_family_decorrelation(family[0],family))
+        parent['metrics']['platform_full_checks'][0]['value']=.72
+        self.assertIsNone(verified_family_decorrelation(family[0],family,parent_row=parent))
+
     def test_unknown_one_pass_improvement_or_unrelated_family_cannot_trigger(self):
         baseline=[entry('one',2,.982),entry('two',4,.987),entry('three',8,.975)]
         for alteration in ('unknown','pass','improvement','other_parent','other_scope','near_threshold','identity_duplicate'):
@@ -54,7 +66,8 @@ class CorrelationResearchTests(unittest.TestCase):
                 item['source_reference'].update(task_id='task',run_id=lane.name,source_kind='repair')
             selected=family[2];ref=selected['source_reference']
             with patch('wqb.research_tasks.read_task',return_value={'runs_root':str(root)}), \
-                 patch('wqb.research_campaign.read_campaign_stage_measurements',return_value=family):
+                 patch('wqb.research_campaign.read_campaign_stage_measurements',return_value=family), \
+                 patch('wqb.probe_runtime.read_measured_probe',return_value={'rows':[]}):
                 result=validated_source_decorrelation_review(root,ref,selected['row'])
                 self.assertEqual(result['intent'],'decorrelation')
                 self.assertEqual(len(result['measured_attempts']),3)
