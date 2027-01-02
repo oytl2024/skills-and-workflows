@@ -21,7 +21,10 @@ def _dataset_order(page,cursor):
                        for k in _rotate(sorted(cohorts,key=lambda x:(x is None,x or '')),cursor))
 
 
-def _rebuild(responses,scope,settings,*,period,limit,cursor,excluded,exposure):
+_TYPED_FEATURE_CONTRACT = 'scoped_typed_calls'
+
+
+def _rebuild(responses,scope,settings,*,period,limit,cursor,excluded,exposure,feature_contract=None):
     """Reconstruct joined observation cards from exact response provenance."""
     datasets={};conflicts=set(); fields=[]; ops=[]
     for response in responses:
@@ -64,8 +67,11 @@ def _rebuild(responses,scope,settings,*,period,limit,cursor,excluded,exposure):
     inputs=dict(responses=deepcopy(responses),rows=enriched,operators=deepcopy(ops),resources=resources,
                 scope=deepcopy(scope),settings=deepcopy(settings),period=deepcopy(period),limit=limit,
                 cursor=cursor,excluded=sorted(set(excluded)),exposure=deepcopy(exposure))
+    if feature_contract is not None:
+        if feature_contract!=_TYPED_FEATURE_CONTRACT:raise ValueError('unknown feature contract')
+        inputs['feature_contract']=feature_contract
     plan=prepare_probe_plan(enriched,ops,resources,scope,settings,period=period,limit=limit,cursor=cursor,
-                            excluded=excluded,exposure=exposure)
+                            excluded=excluded,exposure=exposure,typed_contracts=feature_contract is not None)
     body=dict(status=plan['status'],origin='deterministic_probe',model_dispatch='not_requested',
               inputs=inputs,plan=plan)
     return dict(body,receipt_sha256=_digest(body))
@@ -104,7 +110,8 @@ def collect_probe_preparation(reader,scope,settings,*,period,limit,cursor,exclud
     if not any(r['tool']=='get_datafields' for r in reader.cache.values()) and reader.requests<reader.max_requests:
         reader.query('get_datafields',dict(limit=50,offset=0))
     return _rebuild(list(reader.cache.values()),scope,settings,period=period,limit=limit,cursor=cursor,
-                    excluded=excluded,exposure={} if exposure is None else exposure)
+                    excluded=excluded,exposure={} if exposure is None else exposure,
+                     feature_contract=_TYPED_FEATURE_CONTRACT)
 
 
 def verify_probe_preparation(bundle,*,root=None):
@@ -115,7 +122,8 @@ def verify_probe_preparation(bundle,*,root=None):
         return verify_campaign_bundle(root,bundle)
     i=bundle['inputs']
     expected=_rebuild(i['responses'],i['scope'],i['settings'],period=i['period'],
-                      limit=i['limit'],cursor=i['cursor'],excluded=i['excluded'],exposure=i['exposure'])
+                      limit=i['limit'],cursor=i['cursor'],excluded=i['excluded'],exposure=i['exposure'],
+                      feature_contract=i.get('feature_contract'))
     if expected!=bundle:raise ValueError('probe preparation evidence changed')
     return expected
 

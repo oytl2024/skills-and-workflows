@@ -16,6 +16,18 @@ OPS=[operator('rank','rank(x)'),operator('zscore','zscore(x)'),
      operator('ts_delta','ts_delta(x, d)'),operator('ts_rank','ts_rank(x,d)'),
      operator('ts_zscore','ts_zscore(x,d)'),operator('vec_avg','vec_avg(x)')]
 
+def provider_shape_ops():
+    """Fictional metadata with observed provider call forms, no field data."""
+    return [operator("rank","rank(x, rate=2)"),
+            operator("ts_rank","ts_rank(x,d, constant=0)"),
+            operator("ts_backfill","ts_backfill(x,lookback = d,k=1)"),
+            operator("is_nan","is_nan(input)"),
+            dict(operator("if_else","if_else(input1,input2,input 3)"),
+                 description="Returns one of two values based on a condition."),
+            operator("ts_delta","ts_delta(x,d)"),operator("ts_delay","ts_delay(x,d)"),
+            operator("abs","abs(x)"),operator("zscore","zscore(x)")]
+
+
 class FeatureCatalogTests(unittest.TestCase):
     def test_preengineered_cards_have_exact_ast_and_observation_provenance(self):
         from wqb.feature_catalog import build_feature_cards
@@ -70,6 +82,28 @@ class FeatureCatalogTests(unittest.TestCase):
         row=dict(resource('score'),description='Current value (1-100 percentile rank) for accounting score',description_truncated=True)
         level=next(c for c in build_feature_cards([row],OPS,SCOPE) if c['recipe']=='level')
         self.assertEqual(level['kind'],'scalar')
+
+    def test_provider_optional_signatures_enable_typed_prepared_features(self):
+        from wqb.feature_catalog import build_feature_cards
+        ops=provider_shape_ops()
+        cards=build_feature_cards([resource("a")],ops,SCOPE)
+        index={c["recipe"]:c for c in cards}
+        self.assertTrue({"peer_level","history_level_20","carry_forward_5__level",
+                         "missing_indicator__level","relative_change_20"}<=set(index))
+        self.assertEqual(index["carry_forward_5__level"]["ast"],call("ts_backfill",field("a"),literal(5)))
+        self.assertEqual(index["missing_indicator__level"]["ast"],
+                         call("if_else",call("is_nan",field("a")),literal(1),literal(0)))
+
+    def test_provider_admission_rejects_conflicting_or_unreviewed_shapes(self):
+        from wqb.feature_catalog import build_feature_cards
+        ops=provider_shape_ops()
+        ops=[dict(o,description="Undocumented operation") if o["name"]=="if_else" else o for o in ops]
+        ops.append(operator("rank","rank(x,d)"))
+        ops=[dict(o,scope=["COMBO"]) if o["name"]=="ts_rank" else o for o in ops]
+        cards=build_feature_cards([resource("a")],ops,SCOPE)
+        recipes={c["recipe"] for c in cards}
+        self.assertFalse({"peer_level","history_level_20","missing_indicator__level","relative_change_20"} & recipes)
+        self.assertIn("carry_forward_5__level",recipes)
 
     def test_prepared_data_is_measured_before_feature_transform(self):
         from wqb.feature_catalog import build_feature_cards

@@ -76,8 +76,21 @@ def feature_type(recipe):
     return 'relative' if FEATURE_RECIPES[recipe][0] in ('peer_level','history_level') else 'number'
 
 
-def _regular_signatures(rows):
-    by_name={}; conflicts=set()
+# Calls actually constructed by the deterministic recipes. These aliases
+# describe capabilities, not substituted provider signatures or new operators.
+# The existing scoped expression compiler still verifies every concrete AST.
+_TYPED_CALL_SHAPES={
+    'rank': ('rank(x)',('MATRIX_OR_NUMBER',),'MATRIX'),
+    'ts_rank': ('ts_rank(x,d)',('MATRIX_OR_NUMBER','positive_integer_window'),'MATRIX'),
+    'ts_backfill': ('ts_backfill(x,d)',('MATRIX_OR_NUMBER','positive_integer_window'),'MATRIX'),
+    'is_nan': ('is_nan(x)',('MATRIX_OR_NUMBER',),'CONDITION'),
+    'if_else': ('if_else(condition,x,y)',('CONDITION','MATRIX_OR_NUMBER','MATRIX_OR_NUMBER'),'MATRIX'),
+}
+
+
+def _regular_signatures(rows, *, typed_contracts=True):
+    by_name={}; conflicts=set(); grouped={}
+
     for row in rows:
         if not isinstance(row,dict):continue
         name=row.get('name',row.get('operator'))
@@ -90,8 +103,25 @@ def _regular_signatures(rows):
                tuple(sorted(set(scope))) if isinstance(scope,list) and all(isinstance(x,str) for x in scope) else ())
         if name in by_name and by_name[name]!=value:conflicts.add(name)
         by_name[name]=value
-    return {signature for name,(signature,scope) in by_name.items() if name not in conflicts
-            and signature and signature.startswith(name+'(') and 'REGULAR' in scope}
+        grouped.setdefault(name,[]).append(row)
+    signatures={signature for name,(signature,scope) in by_name.items() if name not in conflicts
+                and signature and signature.startswith(name+'(') and 'REGULAR' in scope}
+    # Historical receipt reconstruction uses the original literal capabilities.
+    # Fresh preparation additionally uses the same reviewed contracts as Scout.
+    if typed_contracts:
+        from wqb.scout_semantic_catalog import operator_cards
+        for name,(shape,types,output) in _TYPED_CALL_SHAPES.items():
+            if name in conflicts or name not in grouped or 'REGULAR' not in by_name[name][1]:continue
+            try:card=operator_cards(grouped[name]).get(name)
+            except (ValueError,TypeError):continue
+            if not card or not card['binding_eligible'] or card['output']!=output or card['variadic']:continue
+            params=card['parameters']
+            required=[p for p in params if p['required']]
+            if (tuple(p['type'] for p in required)!=types or params[:len(required)]!=required
+                    or any(p.get('named_only') or p.get('required_transform') for p in required)
+                    or any('default' not in p for p in params[len(required):])):continue
+            signatures.add(shape)
+    return signatures
 
 
 def observed_source_domain(row):
@@ -115,7 +145,7 @@ def _coverage(row,key):
     return None
 
 
-def build_feature_cards(rows, operator_rows, scope):
+def build_feature_cards(rows, operator_rows, scope, *, typed_contracts=True):
     """Return concrete engineering ASTs from scoped raw/compact observations.
 
     Caller owns the already returned raw resource facts. A row without a
@@ -125,7 +155,7 @@ def build_feature_cards(rows, operator_rows, scope):
     """
     if not isinstance(rows,list) or not isinstance(operator_rows,list) or not isinstance(scope,dict):
         raise ValueError('feature catalog requires scoped field/operator observations')
-    signatures=_regular_signatures(operator_rows)
+    signatures=_regular_signatures(operator_rows,typed_contracts=typed_contracts)
     observations={}; conflicts=set()
     for row in rows:
         if not isinstance(row,dict):continue

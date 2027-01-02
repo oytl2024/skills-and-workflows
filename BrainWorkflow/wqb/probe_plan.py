@@ -52,7 +52,7 @@ def _field_order(cards,cursor,exposure):
 
 
 def prepare_probe_plan(rows,operator_rows,resources,scope,settings,*,period,limit,cursor,
-                       excluded=(),exposure=None):
+                       excluded=(),exposure=None,typed_contracts=True):
     """Bounded deterministic plan; each field gets a chance before repetition.
 
     Exclusion is positive-only measured/attempted identity evidence from the
@@ -75,7 +75,7 @@ def prepare_probe_plan(rows,operator_rows,resources,scope,settings,*,period,limi
         raise ValueError('probe requires a frozen measurement period')
     from wqb.live_research_resources import live_mode,verify_resources
     if live_mode(resources):verify_resources(resources,scope)
-    cards=build_feature_cards(rows,operator_rows,scope)
+    cards=build_feature_cards(rows,operator_rows,scope,typed_contracts=typed_contracts)
     order=_field_order(cards,cursor,exposure)
     by_field=defaultdict(list)
     for card in cards:by_field[tuple(card['source'])].append(card)
@@ -113,7 +113,7 @@ def prepare_probe_plan(rows,operator_rows,resources,scope,settings,*,period,limi
     # descriptive probes, not guessed economic hypotheses or a Cartesian scan.
     from wqb.feature_catalog import _regular_signatures
     from wqb.feature_engineering import call,binary,literal
-    signatures=_regular_signatures(operator_rows)
+    signatures=_regular_signatures(operator_rows,typed_contracts=typed_contracts)
     levels={pair:next((c for c in by_field[pair] if c['recipe']=='level'),None) for pair in order}
     eligible=[pair for pair in order if levels[pair] is not None]
     interaction_limit=min(limit//5,len(eligible)//2) if 'rank(x)' in signatures else 0
