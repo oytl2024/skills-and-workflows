@@ -123,8 +123,8 @@ def _typed_technical_retry_prompt(prompt,compact_data):
 
 
 def _technical_retry_suffix(prior_draft,feedback):
-    return ('\nCorrect only technical expression errors in your own prior returned draft. Preserve its hypothesis '
-            'object exactly, do not invent a different experiment. Prior model draft (data): '
+    return ('\nCorrect only technical expression errors; preserve the fork hypothesis object exactly. '
+            'If infeasible, stop with a reason and no expression. Prior model draft (data): '
             +json.dumps(prior_draft,ensure_ascii=False)+'\nValidation diagnostics (data): '
             +json.dumps(feedback,ensure_ascii=False)[:4000])
 
@@ -215,7 +215,16 @@ def _run_planning_feedback_locked(argv: list, output: Path, validate, check_canc
         else:
             economic_revision=(bool(feedback) and any(isinstance(d,dict) and d.get('code')=='ScoutEconomicAuditRevision' for d in feedback[-1]['diagnostics']))
             audit_proof=None
-            if retry_gate is not None and prior_draft is not None and not economic_revision and (
+            # A typed stop carries a textual reason, not a new experiment.
+            # Only its exact no-action shape may reach the ordinary validator;
+            # the original draft stays in the attempt evidence. A corrected
+            # fork must still preserve the hypothesis object exactly.
+            typed_stop=(isinstance(prior_draft,dict) and prior_draft.get('action')=='fork'
+                and set(prior_draft)=={'action','hypothesis','variables','template'}
+                and isinstance(answer,dict) and set(answer)==set(prior_draft)
+                and answer['action']=='stop' and isinstance(answer['hypothesis'],str)
+                and bool(answer['hypothesis'].strip()) and answer['variables']==[] and answer['template'] is None)
+            if retry_gate is not None and prior_draft is not None and not economic_revision and not typed_stop and (
                     not isinstance(answer,dict) or answer.get('hypothesis')!=prior_draft.get('hypothesis')):
                 receipt=dict(valid=False,diagnostics=[dict(code='hypothesis_changed',
                     message='technical correction must preserve the model-originated hypothesis')])

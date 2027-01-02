@@ -825,6 +825,7 @@ class ProbeStartTests(unittest.TestCase):
                 self.assertNotIn('f1_a',argv[-1]);self.assertNotIn('f1_b',argv[-1]);self.assertIn('temporal_change',argv[-1]);self.assertIn('skill',argv[-1])
                 self.assertIn('abstract_signature',argv[-1]);self.assertIn('parent_part',argv[-1]);self.assertNotIn('parent_variable',argv[-1])
                 self.assertIn('semantic_card_count',argv[-1]);self.assertIn('primary economic measurement',argv[-1])
+                self.assertIn('Slots name observed source measurements, NOT derived features',argv[-1]);self.assertIn('literal source-definition wording',argv[-1])
                 self.assertIn('correlation_context',argv[-1])
                 if not technical_preflight_case or len(model_calls)==1:
                     self.assertIn('Experience comparable-companies',argv[-1])
@@ -855,7 +856,7 @@ class ProbeStartTests(unittest.TestCase):
             if technical_preflight_case and len(model_calls)==1:
                 if typed_template_case:wire['template']='temporal_change(parent,0)'
                 else:wire['graph']['nodes'].append(dict(kind='literal',value=7))
-            if model_stop:
+            if model_stop and (not technical_preflight_case or len(model_calls)>1):
                 wire=(dict(action='stop',hypothesis='No defensible additional economic hypothesis.',variables=[],template=None) if typed_template_case else dict(action='stop',hypothesis='No defensible additional economic hypothesis.',graph=None))
             if stop_during_model:
                 from wqb.research_task_console import stop_task
@@ -1050,7 +1051,7 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(len(transport.posted),len(set(transport.posted)))
             self.assertEqual(read_daily_budget(lane)['task_used'],len(transport.posted))
             return
-        if technical_preflight_case:
+        if technical_preflight_case and not model_stop:
             self.assertEqual(len(model_calls),2)
             self.assertEqual(audit_calls,['audit-result-3.json'])
             self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates}|{child_id})
@@ -1503,7 +1504,11 @@ class ProbeStartTests(unittest.TestCase):
             return
         if model_stop:
             self.assertEqual(result['runtime_status'],'completed',result)
-            self.assertEqual(len(model_calls),0 if atom_case else 1)
+            self.assertEqual(len(model_calls),0 if atom_case else (2 if technical_preflight_case else 1))
+            if technical_preflight_case:
+                self.assertEqual(audit_calls,[])
+                outcome=json.loads((lane/'scout_rounds/round-1/outcome.json').read_bytes())
+                self.assertEqual(outcome['status'],'stopped')
             self.assertEqual(set(transport.posted),{c['simulation_identity'] for c in candidates})
             tree,view=verify_adaptive_import(lane)
             self.assertEqual(view['origin'],'deterministic_probe')
@@ -1768,6 +1773,9 @@ class ProbeStartTests(unittest.TestCase):
 
     def test_normal_repair_reconciles_original_first_while_independent_arm_is_pending(self):
         self._application_probe_driver(repair_case=True,repair_deferred_case=True,repair_deferred_reverse_arrival=True)
+
+    def test_normal_scout_technical_correction_can_stop_without_audit_or_child(self):
+        self._application_probe_driver(anchor_case=True,technical_preflight_case=True,model_stop=True)
 
     def test_normal_scout_corrects_technical_graph_before_paying_for_audit(self):
         self._application_probe_driver(anchor_case=True,technical_preflight_case=True)

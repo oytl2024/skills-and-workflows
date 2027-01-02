@@ -161,6 +161,27 @@ class PlanningFeedbackTests(unittest.TestCase):
             self.assertIn('parent template',prompts[1]);self.assertIn('Fixed economic hypothesis',prompts[1])
             self.assertNotIn('history '*90,prompts[1]);self.assertNotIn('experience '*120,prompts[1])
 
+    def test_technical_retry_rejects_changed_fork_and_stop_with_action(self):
+        from wqb import codex_ai_worker as worker
+        prior=dict(action='fork',hypothesis=dict(mechanism='original'),variables=[],template='invalid')
+        for corrected in (dict(prior,hypothesis=dict(mechanism='changed'),template='valid'),
+                          dict(action='stop',hypothesis='reason',variables=[],template='has action'),
+                          dict(action='stop',hypothesis='reason',variables=[],template=None,extra='unexpected')):
+            with self.subTest(corrected=corrected),tempfile.TemporaryDirectory() as directory:
+                output=Path(directory)/'answer.json';attempts=[]
+                def execute(argv,*_):
+                    attempts.append(argv)
+                    output.write_text(json.dumps(prior if len(attempts)==1 else corrected))
+                    return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
+                        usage=dict(input_tokens=20,cached_input_tokens=0,output_tokens=10))),'')
+                validator=Mock(return_value=dict(valid=False,diagnostics=[dict(message='invalid slot')]))
+                with patch('wqb.ai_checkpoints._run_cancellable',side_effect=execute):
+                    result=worker._run_planning_feedback(['codex','exec','initial'],output,
+                        validator,lambda:None,max_drafts=2,retry_gate=lambda *_:True)
+                self.assertEqual(len(attempts),2)
+                validator.assert_called_once_with(prior)
+                self.assertIn('hypothesis_changed',result['summary'])
+
     def test_byte_limited_retry_reports_not_admitted_instead_of_missing_attempt(self):
         from wqb import codex_ai_worker as worker
         with tempfile.TemporaryDirectory() as directory:
