@@ -60,7 +60,9 @@ class SemanticSearchTests(unittest.TestCase):
         self.assertIn('abstract_signature',data['operator_columns'])
         abstract_col=data['operator_columns'].index('abstract_signature');row=next(r for r in data['operators'] if r[0]=='ts_delta')
         self.assertEqual(row[abstract_col],'temporal_change(x:MATRIX_OR_NUMBER,d:positive_integer_window) -> MATRIX')
-        self.assertIn('news.sentiment',data['semantic_field_index']['categories'])
+        self.assertNotIn('news.sentiment',data['semantic_field_index']['categories'])
+        self.assertTrue(all(v['observed_count']>0 for v in data['semantic_field_index']['categories'].values()))
+        self.assertFalse(any(n=='get_datasets' for n,_ in self.b.calls))
         self.assertEqual(data['remaining_model_lookups'],0)
     def test_historical_semantic_index_is_scoped_hint_only_and_rebinds(self):
         from wqb.expression_tools import expression_digest
@@ -98,7 +100,25 @@ class SemanticSearchTests(unittest.TestCase):
             path.write_text(json.dumps(prior),encoding='utf-8')
             self.b=Broker()
             view=typed_planning_context(self.task,self.b.query,self.b.records)
-            self.assertEqual(view['semantic_field_index']['categories']['news.sentiment']['observed_count'],0)
+            self.assertNotIn('news.sentiment',view['semantic_field_index']['categories'])
+
+    def test_scope_capture_enriches_context_without_model_resource_search(self):
+        from wqb.scoped_resource_index import advance_scope_index
+        from wqb.live_research_resources import LiveResearchResources
+        from tests.test_scoped_resource_index import CatalogClient
+        with tempfile.TemporaryDirectory() as root:
+            self.task['identity']['knowledge_root']=root
+            c=CatalogClient(SCOPE,'private')
+            advance_scope_index(root,LiveResearchResources(c,SCOPE,max_requests=5),max_pages=5,page_size=2)
+            view=typed_planning_context(self.task,self.b.query,self.b.records)
+            self.assertEqual(view['semantic_field_index']['categories']['news.sentiment']['observed_count'],3)
+            self.assertNotIn('private0',json.dumps(view))
+            self.assertNotIn('privatez',json.dumps(view))
+            self.assertEqual(view['remaining_model_lookups'],0)
+            self.assertFalse(any(n=='get_datasets' for n,_ in self.b.calls))
+            # The live parent is not in this synthetic capture, so the current
+            # combined inventory must disclose drift rather than claim complete.
+            self.assertFalse(view['semantic_field_index']['coverage']['complete'])
 
     def test_historical_attempt_uses_same_abstract_operator_names_not_python_ast_names(self):
         from wqb.scout_semantic_search import _abstract_attempt

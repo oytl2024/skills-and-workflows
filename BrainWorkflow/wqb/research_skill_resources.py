@@ -68,6 +68,40 @@ def _report_summary(path: Path, relative: str) -> dict:
     return result
 
 
+def _experience_priorities(context):
+    """Deterministic category routing from actual Scout intent/check names.
+
+    Category names are retrieval labels (not acceptance rules). Existing or
+    future free-text experiences may still match lexically; no new model call.
+    """
+    if not isinstance(context,dict):return {}
+    objective=context.get('objective',{})
+    if not isinstance(objective,dict):return {}
+    review=objective.get('scout_review')
+    if not isinstance(review,dict):return {}
+    correlation=review.get('correlation_context') or {}
+    intent=correlation.get('intent') if isinstance(correlation,dict) else None
+    parent=review.get('parent') or {}
+    failed=parent.get('failed',[]) if isinstance(parent,dict) else []
+    failed={x for x in failed if isinstance(x,str)} if isinstance(failed,list) else set()
+    tags={}
+    def add(weight,*names):
+        for name in names:tags[name.casefold()]=max(weight,tags.get(name.casefold(),0))
+    add(3,'研究方法/经济假设','变量关系/增量解释','研究方法/对照消融','method/contrast','method/hypothesis')
+    if intent=='decorrelation' or failed.intersection({'PROD_CORRELATION','SELF_CORRELATION','POWER_POOL_CORRELATION'}):
+        add(8,'目标/低相关','研究方法/独立性','变量关系/风险暴露','变量关系/状态门控',
+            'goal/low-correlation','method/independence','method/residualization')
+        add(5,'变量关系/增量解释','研究方法/对照消融')
+    if failed.intersection({'CONCENTRATED_WEIGHT','LOW_SUB_UNIVERSE_SHARPE','IS_LADDER_SHARPE',
+                            'LOW_2Y_SHARPE','CLUSTER_TEST','POOL_ORTHOGONAL'}):
+        add(5,'研究方法/稳健性','风险/集中度','指标/持仓集中','method/robustness','risk/concentration')
+    if failed.intersection({'LOW_TURNOVER','HIGH_TURNOVER','HT_TURNOVER','HT_HIGH_TURNOVER_RETURNS_RATIO'}):
+        add(5,'指标/换手','研究方法/交易成本','交易/换手','metric/turnover','method/trading-cost')
+    if failed.intersection({'LOW_SHARPE','LOW_FITNESS'}):
+        add(4,'研究方法/经济假设','变量关系/增量解释','method/hypothesis')
+    return tags
+
+
 def _guidance(root,arguments,context):
     """Compact Scout guidance from Skill only, preserving whole evidence boundaries."""
     if set(arguments)-{'guidance','length'} or arguments.get('guidance') is not True:
@@ -86,11 +120,14 @@ def _guidance(root,arguments,context):
         for phrase in re.findall(r'[\u4e00-\u9fff]{2,}',text):
             words.update(phrase[i:i+2] for i in range(len(phrase)-1))
         return words
-    words=terms(str(context or '')[:4000])
+    words=terms(str(context or '')[:4000]);priorities=_experience_priorities(context)
     def score(row):
         text=' '.join(row[k] for k in ('title','scope','condition','action'))+' '+' '.join(row['categories'])
-        return (len(words.intersection(terms(text))),row['kind']=='method')
+        priority=sum(priorities.get(c.casefold(),0) for c in set(row['categories']))
+        return (priority,len(words.intersection(terms(text))),row['kind']=='method')
     ranked=sorted((row for row in entries if row['status']!='retired'),key=score,reverse=True)
+    if priorities and any(score(row)[0]>0 for row in ranked):
+        ranked=[row for row in ranked if score(row)[0]>0 or score(row)[1]>=2]
     method=''
     for rel in ('skills/brain-research/references/research-method.md','skills/brain-research/SKILL.md'):
         path=_path(root,rel)

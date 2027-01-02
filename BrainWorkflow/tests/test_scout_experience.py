@@ -83,6 +83,26 @@ class SkillAllocationTests(unittest.TestCase):
 
 
 class ScoutGuidanceTests(unittest.TestCase):
+    def test_scout_intent_prefers_relevant_indexed_experience_across_languages(self):
+        from wqb.research_skill_resources import query_skill
+        with TemporaryDirectory() as temp:
+            root=Path(temp);skill=root/'skills/brain-research';skill.mkdir(parents=True)
+            (skill/'SKILL.md').write_text('Research method',encoding='utf-8')
+            generic=dict(method(),id='generic',title='PROD_CORRELATION',condition='PROD_CORRELATION without diagnosis',categories=['general'])
+            economy=dict(method(),id='economic',title='经济变量假设',condition='发现解释不足',categories=['研究方法/经济假设','研究方法/对照消融'])
+            correlation=dict(method(),id='corr',title='共同风险与持仓',condition='原信号高度相关',categories=['目标/低相关','变量关系/风险暴露'])
+            import_experience(root,dict(lessons=[generic,economy,correlation],limitations=[]))
+            review=dict(correlation_context=dict(intent='decorrelation'),parent=dict(failed=['PROD_CORRELATION']))
+            result=query_skill(root,dict(guidance=True,length=850),autonomous=True,
+                context=dict(objective=dict(scout_review=review)))
+            self.assertIn('Experience corr',result['text'])
+            self.assertNotIn('Experience generic',result['text'])
+            review=dict(correlation_context=dict(intent='signal_construction'),parent=dict(failed=['LOW_SHARPE']))
+            result=query_skill(root,dict(guidance=True,length=850),autonomous=True,
+                context=dict(objective=dict(scout_review=review)))
+            self.assertIn('Experience economic',result['text'])
+            self.assertNotIn('Experience corr',result['text'])
+
     def test_bounded_preload_contains_experience_with_scope_boundary_and_evidence(self):
         from wqb.research_skill_resources import query_skill
         with TemporaryDirectory() as temp:

@@ -109,8 +109,28 @@ def _planning_usage(stdout: str) -> dict[str, int] | None:
     return usage
 
 
+def _typed_technical_retry_prompt(prompt,compact_data):
+    """Keep all scope resources and parent, not redundant economic deliberation."""
+    if not isinstance(compact_data,str) or not prompt.endswith(compact_data):
+        raise ValueError('typed retry prompt must own the initial resource context')
+    facts=json.loads(compact_data)
+    feedback=facts.get('feedback')
+    if not isinstance(feedback,dict) or 'parent' not in feedback:
+        raise ValueError('typed retry has no original parent context')
+    facts['feedback']=dict(parent=feedback['parent'])
+    facts['skill']='Technical correction only; retain the original economic hypothesis exactly.'
+    return prompt[:-len(compact_data)]+json.dumps(facts,ensure_ascii=False,separators=(',',':'))
+
+
+def _technical_retry_suffix(prior_draft,feedback):
+    return ('\nCorrect only technical expression errors in your own prior returned draft. Preserve its hypothesis '
+            'object exactly, do not invent a different experiment. Prior model draft (data): '
+            +json.dumps(prior_draft,ensure_ascii=False)+'\nValidation diagnostics (data): '
+            +json.dumps(feedback,ensure_ascii=False)[:4000])
+
+
 def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, *,
-                           max_drafts: int = MAX_PLANNING_DRAFTS, usage_binding: dict | None = None, retry_gate=None, economic_auditor=None,validate_audited=None,preflight_audited=None) -> dict:
+                           max_drafts: int = MAX_PLANNING_DRAFTS, usage_binding: dict | None = None, retry_gate=None, economic_auditor=None,validate_audited=None,preflight_audited=None,technical_retry_prompt=None) -> dict:
     """Hold the attempt-local usage writer while dispatching bounded drafts."""
     from wqb.lockfile import json_lock_transition_guard
     from wqb.research_tasks import _safe
@@ -118,11 +138,11 @@ def _run_planning_feedback(argv: list, output: Path, validate, check_cancelled, 
     _safe(Path(str(guard) + '.guard'))
     with json_lock_transition_guard(guard, 0, 0, 'model usage receipt busy'):
         return _run_planning_feedback_locked(argv, output, validate, check_cancelled,
-                                             max_drafts=max_drafts, usage_binding=usage_binding, retry_gate=retry_gate,economic_auditor=economic_auditor,validate_audited=validate_audited,preflight_audited=preflight_audited)
+                                             max_drafts=max_drafts, usage_binding=usage_binding, retry_gate=retry_gate,economic_auditor=economic_auditor,validate_audited=validate_audited,preflight_audited=preflight_audited,technical_retry_prompt=technical_retry_prompt)
 
 
 def _run_planning_feedback_locked(argv: list, output: Path, validate, check_cancelled, *,
-                                   max_drafts: int, usage_binding: dict | None, retry_gate=None,economic_auditor=None,validate_audited=None,preflight_audited=None) -> dict:
+                                   max_drafts: int, usage_binding: dict | None, retry_gate=None,economic_auditor=None,validate_audited=None,preflight_audited=None,technical_retry_prompt=None) -> dict:
     """Input: owned CLI args/output Path/validation and Stop callbacks. Output: valid or explicitly incomplete plan.
 
     Only returned drafts can be corrected. All rounds share the original 600-second
@@ -151,9 +171,7 @@ def _run_planning_feedback_locked(argv: list, output: Path, validate, check_canc
             correction = json.dumps(feedback[-1], ensure_ascii=False)[:4000]
             economic_revision=any(isinstance(d,dict) and d.get('code')=='ScoutEconomicAuditRevision' for d in feedback[-1]['diagnostics'])
             if retry_gate is not None and not economic_revision:
-                command[-1] += ('\nCorrect only technical expression errors in your own prior returned draft. Preserve its hypothesis '
-                    'object exactly, do not invent a different experiment. Prior model draft (data): '
-                    + json.dumps(prior_draft,ensure_ascii=False) + '\nValidation diagnostics (data): ' + correction)
+                command[-1] = (technical_retry_prompt or command[-1])+_technical_retry_suffix(prior_draft,feedback[-1])
                 if len(command[-1].encode('utf-8'))>MAX_RENDERED_INPUT_BYTES:
                     break
             else:
@@ -257,6 +275,15 @@ def _run_planning_feedback_locked(argv: list, output: Path, validate, check_canc
         if retry_gate is not None and attempt+1<max_drafts:
             can_retry=can_retry and retry_gate(answer,usage,receipt)
             feedback[-1]['retry_admission']='admitted' if can_retry else 'not_admitted'
+            economic_revision=any(isinstance(d,dict) and d.get('code')=='ScoutEconomicAuditRevision' for d in feedback[-1]['diagnostics'])
+            if can_retry and not economic_revision:
+                rendered=(technical_retry_prompt or argv[-1])+_technical_retry_suffix(answer,feedback[-1])
+                if len(rendered.encode('utf-8'))>MAX_RENDERED_INPUT_BYTES:
+                    can_retry=False
+                    feedback[-1].update(retry_admission='not_admitted',retry_blocker='rendered_input_bytes')
+            if can_retry and time.monotonic()>=deadline:
+                can_retry=False
+                feedback[-1].update(retry_admission='not_admitted',retry_blocker='planning_deadline')
         output.replace(output.with_name('planning_last_draft.json'))
         (output.parent / 'planning_feedback.json').write_text(json.dumps(feedback, ensure_ascii=False), encoding='utf-8')
         if not can_retry:
@@ -847,7 +874,8 @@ def run_worker(input_path: Path, output_path: Path) -> dict[str, object]:
                                         max_drafts=2 if initial_scout or audit_required else EXPERIMENT_TREE_DRAFTS,
                                         usage_binding=usage_binding,retry_gate=retry,
                                         economic_auditor=prepare_audit if audit_required else None,validate_audited=validate_plan if audit_required else None,
-                                        preflight_audited=preflight_audit if audit_required else None)
+                                        preflight_audited=preflight_audit if audit_required else None,
+                                         technical_retry_prompt=_typed_technical_retry_prompt(prompt,compact_data) if typed_wire and retry is not None else None)
         result = None
     elif explanation:
         from wqb.ai_checkpoints import _run_cancellable

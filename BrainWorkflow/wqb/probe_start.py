@@ -224,7 +224,7 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                    if x['next_stage'] in ('repair_candidate','scout_candidate','reverse_confirmation')
                    and x.get('reverse_target_identity') not in exclusions]
         selected=set();attempted_refs=set()
-        bundles=[]
+        bundles=[];scope_client=None;scope_cache=None
         for index in range(lanes):
             check_cancelled()
             receipt=_safe(directory,f'lane-{index}.json')
@@ -233,6 +233,7 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
             else:
                 client=(reconciliation_client if index==0 and reconciliation_client is not None else
                         WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory))
+                scope_client=client
                 bundle=None
                 attempted=0;spent_requests=0
                 for source in available:
@@ -264,12 +265,21 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                     reader=LiveResearchResources(client,scope,check_cancelled=check_cancelled,max_requests=24-spent_requests)
                     bundle=collect_probe_preparation(reader,scope,build_settings(config),period=period,
                         limit=allowance,cursor=cursor+index,excluded=exclusions,exposure=exposure,settings_choices='repair_diagnostic_catalog' in config)
+                scope_cache=reader.cache
                 check_cancelled()
                 _write(receipt,bundle)
             bundles.append(bundle)
             carried=bundle.get('campaign_source') or bundle.get('campaign_reverse_source')
             if carried:selected.add(carried['source_reference']['expression_hash'])
             exclusions.update(c['simulation_identity'] for c in bundle['plan']['candidates'])
+        check_cancelled()
+        from wqb.scoped_resource_index import advance_start_scope_index
+        matrix_response=next((response for bundle in reversed(bundles)
+                              for response in bundle['inputs'].get('responses',[])
+                              if response.get('tool')=='get_platform_setting_options'),None)
+        advance_start_scope_index(directory,paths.knowledge_root,scope,
+            lambda:scope_client if scope_client is not None else WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory),
+            check_cancelled=check_cancelled,owned_cache=scope_cache,matrix_response=matrix_response)
         check_cancelled()
         prepared=prepare_probe_group(paths,bundles,selected_option,authority,config)
         # The outer Console Start commit checks Stop/revision and accepts only

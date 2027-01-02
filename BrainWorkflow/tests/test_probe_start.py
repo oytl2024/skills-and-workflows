@@ -121,10 +121,17 @@ class ProbeStartTests(unittest.TestCase):
                            independent_tasks_version=1,pause_after_seal=True,live_mcp_version=1,ai_executor='codex',
                            expression_tool_version=1,research_policy=dict(preplanned_tree_version=1,
                            retrieval_design_version=1,expression_tool_version=1,execution_package_version=1))
-        with patch('wqb.client.WQBClient',return_value=client):
+        with patch('wqb.client.WQBClient',return_value=client) as client_constructor:
             first=prepare_preplanned_start(self.paths,self.option,self.authority,self.config,model_runner=model,
                                             retrieval_model_runner=model,check_cancelled=lambda:None)
             self.assertEqual(first['status'],'completed',first)
+            from wqb.scoped_resource_index import read_scope_index
+            scoped=read_scope_index(self.paths.knowledge_root,self.scope)
+            self.assertIsNotNone(scoped)
+            self.assertTrue(scoped['coverage']['complete'])
+            self.assertEqual(scoped['coverage']['observed_count'],2)
+            self.assertEqual(client_constructor.call_count,1)
+            self.assertEqual(sum(call.args==('/operators',) for call in client.get_json.call_args_list),1)
             calls=client.get_json.call_count
             second=prepare_preplanned_start(self.paths,self.option,self.authority,self.config,model_runner=model,
                                              retrieval_model_runner=model,check_cancelled=lambda:None)
@@ -132,6 +139,44 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(client.get_json.call_count,calls)
             self.assertEqual(model.call_count,0)
             self.assertEqual(client.post_json.call_count,0)
+
+    def test_normal_start_uses_actual_settings_receipt_for_background_scope_index(self):
+        from urllib.parse import urlsplit,parse_qs
+        from tests.test_multiplier_scope import settings_fixture
+        from wqb.repair_diagnostic_rules import load_diagnostic_catalog
+        from wqb.preplanned_start import prepare_preplanned_start
+        from wqb.scoped_resource_index import read_scope_index
+        client=Mock()
+        def fetch(path):
+            if path.startswith('/operators'):
+                return [operator('rank','rank(x)'),operator('ts_delta','ts_delta(x,d)')]
+            if path.startswith('/data-sets'):
+                return dict(count=1,results=[dict(id='f1',category='fundamental')])
+            q=parse_qs(urlsplit(path).query)
+            fields=[dict(resource('f1_a'),dataset=dict(id='f1')),dict(resource('f1_b'),dataset=dict(id='f1'))]
+            for row in fields:
+                row.update(region=q['region'][0],delay=int(q['delay'][0]),universe=q['universe'][0])
+            return dict(count=2,results=fields)
+        client.get_json.side_effect=fetch
+        client.request.return_value.json.return_value=settings_fixture()
+        model=Mock(side_effect=AssertionError('model may not be called for metadata'))
+        self.config.update(retrieval_owner=dict(runs_root=str(self.paths.run_root),request_id='fictional-matrix'),
+                           independent_tasks_version=1,pause_after_seal=True,live_mcp_version=1,ai_executor='codex',
+                           expression_tool_version=1,repair_diagnostic_catalog=dict(load_diagnostic_catalog(None),semantic_guard=True),
+                           research_policy=dict(preplanned_tree_version=1,retrieval_design_version=1,
+                                                expression_tool_version=1,execution_package_version=1))
+        with patch('wqb.client.WQBClient',return_value=client):
+            result=prepare_preplanned_start(self.paths,self.option,self.authority,self.config,model_runner=model,
+                                           retrieval_model_runner=model,check_cancelled=lambda:None)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(client.request.call_count,1)
+        other=dict(self.scope,region='KOR',universe='TOP200')
+        captured=read_scope_index(self.paths.knowledge_root,other)
+        self.assertIsNotNone(captured)
+        self.assertTrue(captured['coverage']['complete'])
+        self.assertEqual(captured['coverage']['observed_count'],2)
+        self.assertEqual(model.call_count,0)
+        self.assertEqual(client.post_json.call_count,0)
 
     def test_normal_start_captures_one_accepted_pending_batch_without_replaying_post(self):
         from wqb.preplanned_start import prepare_preplanned_start

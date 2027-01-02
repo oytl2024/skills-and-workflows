@@ -305,20 +305,40 @@ def historical_scope_catalog(task):
 
 
 def available_scope_index(task):
-    """Current owned probe evidence takes precedence over optional old hints."""
+    """Current owned evidence and exact-scope index; no cross-scope defaults."""
+    from wqb.scoped_resource_index import read_scope_index
+    scope=task['identity']['scope'];root=task['identity'].get('knowledge_root')
     current=owned_probe_catalog(task);historical=historical_scope_catalog(task)
-    if current is None:return historical
-    return _merged_index(current,historical)
+    captured=None
+    if root:
+        try: captured=read_scope_index(root,scope)
+        except (OSError,TypeError,KeyError,ValueError,AttributeError):
+            # A corrupt/incomplete maintenance artifact cannot certify completeness.
+            # Authoritative current metadata remains usable for this task.
+            captured=None
+    if captured is not None and captured['coverage']['complete']:
+        # Never revive stale identities outside a complete verified snapshot.
+        return captured if current is None else _merged_index(current,captured)
+    hints=historical if captured is None else _merged_index(captured,historical)
+    if current is None:return hints
+    return _merged_index(current,hints)
 
 
 def _merged_index(current,historical):
     if historical is None:return current
     if historical['scope']!=current['scope']:raise ValueError('semantic index scope changed')
-    fields={(f['dataset_id'],f['field_id']):f for f in historical['fields']}
-    fields.update({(f['dataset_id'],f['field_id']):f for f in current['fields']})
-    return dict(scope=current['scope'],fields=[fields[k] for k in sorted(fields)],
-                coverage=dict(complete=False,observed_count=len(fields),scope_mismatch_count=0,
-                              historical_hint_count=historical['coverage'].get('historical_hint_count',0)))
+    def by_id(catalog):return {(f['dataset_id'],f['field_id']):f for f in catalog['fields']}
+    old=by_id(historical);new=by_id(current);fields={**old,**new}
+    # Only a complete counted capture may establish completeness; a newly
+    # observed identity outside it means the snapshot is no longer complete.
+    authority=next((c for c in (current,historical) if c['coverage'].get('complete')),None)
+    best=authority or max((current,historical),key=lambda c:c['coverage'].get('verified_pages',0))
+    coverage=dict(best['coverage'])
+    complete=authority is not None and set(by_id(authority))==set(fields)
+    coverage.update(complete=complete,observed_count=len(fields),scope_mismatch_count=0,
+                    historical_hint_count=historical['coverage'].get('historical_hint_count',0))
+    if not complete:coverage['verified_pagination']=False
+    return dict(scope=current['scope'],fields=[fields[k] for k in sorted(fields)],coverage=coverage)
 
 
 def typed_planning_context(task,query,read_records):
@@ -335,14 +355,11 @@ def typed_planning_context(task,query,read_records):
     if not cards:raise ValueError('complete observed operator payload is unavailable')
     kinds={(f['dataset_id'],f['field_id']):f['field_type'] for f in cat['fields']}
     if any(kinds.get((d,f))!=t for d,f,t in fields):raise ValueError('parent exact field metadata missing or type changed')
-    # One scoped dataset family page offers taxonomy labels, never field IDs.
-    page=query('get_datasets',dict(limit=24));index=semantic_field_index(_merged_index(cat,available_scope_index(task)),semantic_cards=cards_model_task(task))
-    for item in page.get('items',[]):
-        category=item.get('category',{});sub=item.get('subcategory',{})
-        a=category.get('id') if isinstance(category,dict) else None;b=sub.get('id') if isinstance(sub,dict) else None
-        if isinstance(a,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}',a):
-            for key in ['source.'+a]+(['source.'+a+'.'+b] if isinstance(b,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}',b) else []):
-                index['categories'].setdefault(key,dict(observed_count=0,meaning=key.replace('.',' / '),storage_types={}))
+    # The script supplies only real observed semantic categories. Dataset-level
+    # labels without a field observation do not prove any usable data semantics.
+    index=semantic_field_index(_merged_index(cat,available_scope_index(task)),semantic_cards=cards_model_task(task))
+    index['categories']={k:v for k,v in index['categories'].items() if v['observed_count']>0}
+    index['index_note']='Only observed categories in the current exact scope; partial coverage is not absence evidence.'
     parent_ast=expression_ast(parent['expression'],dict(field_rows=cat['fields']))
     view=abstract_parent(parent_ast,cat,cards)['model_view'];identities={r['field_id'] for r in cat['fields']}
     feedback=_strip_field_ids(review,identities);feedback['parent']['expression']=view['expression'];feedback['parent']['variables']=view['variables']
@@ -408,7 +425,7 @@ def resolve_template_draft(task,proposed,records,*,query=None,read_records=None,
 
 def typed_template_instructions(*,semantic_cards=False,research_intent=None):
     from wqb.scout_hypothesis import HYPOTHESIS_FIELD_MAX_BYTES,HYPOTHESIS_TOTAL_MAX_BYTES
-    prefix=('Each semantic card example is a primary economic measurement, not a field ID or a closed vocabulary. Propose freely, including an unlisted concept. Define required_terms describing the primary measurement (not incidental usage); specify object/form/horizon/direction in meaning where economically necessary. The script retrieves current definitions, rejects clearly different measurements, and selects a coherent candidate family. Direction, units and timing are not assumed. ' if semantic_cards else '')
+    prefix=('Each semantic card example is a primary economic measurement, not a field ID or a closed vocabulary. Use observed data categories and propose freely within their economic measurements; examples are representative, not exhaustive. Never invent unavailable data; the script verifies the selected measurement. Define required_terms describing the primary measurement (not incidental usage); specify object/form/horizon/direction in meaning where economically necessary. The script retrieves current definitions, rejects clearly different measurements, and selects a coherent candidate family. Direction, units and timing are not assumed. ' if semantic_cards else '')
     if research_intent=='signal_construction':
         prefix+=('Research intent: construct incremental predictive signal. Correlation context is actual platform evidence: '
                  'Do not infer a missing correlation coefficient or limit. Full check and summary-only provenance differ; '

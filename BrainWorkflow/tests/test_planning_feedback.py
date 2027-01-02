@@ -133,6 +133,51 @@ class PlanningFeedbackTests(unittest.TestCase):
                 self.assertEqual(gate.call_count,1 if metered else 0)
                 self.assertEqual(result['designs'],[])
 
+    def test_typed_technical_retry_preserves_resources_without_resending_economic_history(self):
+        from wqb import codex_ai_worker as worker
+        facts=dict(scope=dict(region='USA'),operators=[['temporal_change','ts_delta(x,d)']],
+                   semantic_field_index=dict(categories=dict(earnings=dict(observed_count=2))),remaining_model_lookups=0,
+                   feedback=dict(parent=dict(expression='parent template'),attempts=['history '*90]),skill='experience '*120)
+        packed=json.dumps(facts,ensure_ascii=False,separators=(',',':'))
+        prompt='typed instructions '+packed
+        prior=dict(hypothesis=dict(mechanism='Fixed economic hypothesis'),variables=[dict(meaning='earnings')],template='bad')
+        corrected=dict(prior,template='good');prompts=[]
+        with tempfile.TemporaryDirectory() as directory:
+            output=Path(directory)/'answer.json'
+            def execute(argv,*_):
+                prompts.append(argv[-1])
+                output.write_text(json.dumps(prior if len(prompts)==1 else corrected))
+                usage=json.dumps(dict(type='turn.completed',usage=dict(input_tokens=200,cached_input_tokens=0,output_tokens=10)))
+                return subprocess.CompletedProcess(argv,0,usage,'')
+            with patch('wqb.ai_checkpoints._run_cancellable',side_effect=execute),patch.object(worker,'MAX_RENDERED_INPUT_BYTES',len(prompt.encode())+10):
+                final=worker._run_planning_feedback(['codex','exec',prompt],output,
+                    lambda answer:dict(valid=answer['template']=='good',diagnostics=[dict(message='invalid slot constraint')]),
+                    lambda:None,max_drafts=2,retry_gate=lambda *_:True,
+                    technical_retry_prompt=worker._typed_technical_retry_prompt(prompt,packed))
+            self.assertEqual(final,corrected)
+            self.assertEqual(len(prompts),2)
+            self.assertLess(len(prompts[1]),len(prompts[0]))
+            self.assertIn('ts_delta(x,d)',prompts[1]);self.assertIn('earnings',prompts[1])
+            self.assertIn('parent template',prompts[1]);self.assertIn('Fixed economic hypothesis',prompts[1])
+            self.assertNotIn('history '*90,prompts[1]);self.assertNotIn('experience '*120,prompts[1])
+
+    def test_byte_limited_retry_reports_not_admitted_instead_of_missing_attempt(self):
+        from wqb import codex_ai_worker as worker
+        with tempfile.TemporaryDirectory() as directory:
+            output=Path(directory)/'answer.json'
+            def execute(argv,*_):
+                output.write_text(json.dumps(dict(hypothesis='fixed',template='invalid')))
+                return subprocess.CompletedProcess(argv,0,json.dumps(dict(type='turn.completed',
+                    usage=dict(input_tokens=20,cached_input_tokens=0,output_tokens=10))),'')
+            with patch('wqb.ai_checkpoints._run_cancellable',side_effect=execute) as dispatch,patch.object(worker,'MAX_RENDERED_INPUT_BYTES',100):
+                worker._run_planning_feedback(['codex','exec','x'*99],output,
+                    lambda _:dict(valid=False,diagnostics=[dict(message='invalid slot')]),
+                    lambda:None,max_drafts=2,retry_gate=lambda *_:True)
+            self.assertEqual(dispatch.call_count,1)
+            feedback=json.loads((output.parent/'planning_feedback.json').read_bytes())[-1]
+            self.assertEqual(feedback['retry_admission'],'not_admitted')
+            self.assertEqual(feedback['retry_blocker'],'rendered_input_bytes')
+
     def test_exhausted_known_drafts_return_explicit_empty_plan(self):
         from wqb import codex_ai_worker as worker
         with tempfile.TemporaryDirectory() as directory:
