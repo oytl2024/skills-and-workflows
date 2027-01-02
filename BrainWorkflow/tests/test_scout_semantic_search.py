@@ -37,6 +37,28 @@ class SemanticSearchTests(unittest.TestCase):
         self.assertTrue(all('dataset_id' not in q and q['search'] in ('abnormal','sentiment') for _,q in self.b.calls))
         self.assertLessEqual(len(self.b.calls),2)
         with self.assertRaises(ValueError):search_semantic_slots(SCOPE,[dict(self.slot,field_id='new_signal')],self.b.query,self.b.records,max_queries=1)
+    def test_failed_slot_gets_source_wording_without_binding_or_private_id(self):
+        from wqb.scout_semantic_catalog import field_catalog
+        source=field('private_sales_measure_123','Difference between actual reported sales and expected sales, divided by share price',dataset='private_ds')
+        other=field('private_vector_456','Actual reported sales versus expectations',dataset='private_ds',kind='VECTOR')
+        decoy=field('private_level_987','Average reported sales',dataset='private_ds')
+        index=field_catalog([source,other,decoy],SCOPE)
+        slot=dict(id='sales',category='fundamental.revenue',meaning='Signed reported sales surprise versus expectations',
+                  required_terms=['reported sales','expectations'],excluded_terms=['estimate revision'],field_type='MATRIX')
+        with self.assertRaises(ValueError) as exc:
+            search_semantic_slots(SCOPE,[slot],self.b.query,self.b.records,max_queries=2,index_catalog=index,semantic_cards=True)
+        message=str(exc.exception)
+        self.assertIn('Difference between actual reported sales and expected sales',message)
+        self.assertIn('unclassified',message)
+        self.assertNotIn('private_sales_measure_123',message)
+        self.assertNotIn('private_ds',message)
+        self.assertNotIn('Actual reported sales versus expectations',message)
+        self.assertLessEqual(len(message),300)
+        self.assertEqual(len(self.b.calls),2)
+        self.assertFalse(any(q.get('dataset_id') for _,q in self.b.calls))
+        with self.assertRaisesRegex(ValueError,'partial index is not proof of absence'):
+            search_semantic_slots(SCOPE,[slot],self.b.query,self.b.records,max_queries=0,semantic_cards=True)
+
     def test_owned_semantic_index_candidates_are_rebound_by_script_not_model(self):
         from wqb.scout_semantic_catalog import field_catalog
         seed=field_catalog([self.b.news],SCOPE)

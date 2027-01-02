@@ -44,6 +44,43 @@ def _slot(slot):
     return {k:v for k,v in slot.items() if k!='id'}
 
 
+def _slot_binding_diagnostic(catalog,slot):
+    """A grounded correction hint, never a relaxed match or dispatch authority."""
+    from wqb.field_semantic_cards import field_semantic_card, _tokens, _normalize, _has
+    required=_tokens(' '.join(slot['required_terms']))
+    meaning=_tokens(slot['meaning'])
+    excluded=[_normalize(t) for t in slot['excluded_terms']]
+    ranked=[]
+    # Word-prefix recall is solely for ranking diagnostic wording, not binding.
+    # It brings inflections such as expected/expectations into consideration.
+    stems=lambda words:{w[:5] if len(w)>5 else w for w in words}
+    required_stems=stems(required);meaning_stems=stems(meaning)
+    for f in catalog['fields']:
+        if (f['scope']!=catalog['scope'] or f['field_type']!=slot['field_type']
+                or f.get('description_truncated') or 'metadata.identifier' in f['categories']):
+            continue
+        card=field_semantic_card(f);primary=card['primary_definition'];tokens=_tokens(primary)
+        if not primary or any(_has(_normalize(primary),t) for t in excluded):continue
+        overlap=required & tokens
+        if len(overlap)<min(2,len(required)) or not meaning.intersection(tokens):continue
+        exact=sum(_has(_normalize(primary),_normalize(t)) for t in slot['required_terms'])
+        # Lexical recall only: close wording may describe a different economic
+        # measurement. The model must preserve its original hypothesis, choose
+        # literal definition terms, and still pass ordinary live binding/audit.
+        ranked.append(((-len(required_stems&stems(tokens)),-exact,-len(overlap),
+                        -len(meaning_stems&stems(tokens)),-len(meaning&tokens),primary,f['field_type']),f,primary))
+    prefix='no scoped field description satisfies semantic variable: '
+    if not ranked:return (prefix+slot['meaning'][:75]+'. No nearby source wording observed for this storage type; partial index is not proof of absence. Do not repeat unsupported terms; stop if no same-hypothesis measurement can be grounded.')
+    _,f,primary=min(ranked,key=lambda x:x[0])
+    primary=_strip_field_ids(primary,{f['field_id'],f['dataset_id']})
+    # Without a literal taxonomy match, the existing open category is the
+    # correct search route; no new field or semantic equivalence is asserted.
+    category=slot['category'] if slot['category'] in f['categories'] else 'unclassified'
+    message=(prefix+slot['meaning'][:25]+'. Nearby source wording (NOT bound; preserve hypothesis; use literal terms): '
+             +f['field_type']+'/'+category+': ')
+    return message+primary[:max(0,300-len(message))]
+
+
 def search_semantic_slots(scope,variables,query,read_records,*,max_queries=MAX_SCOPE_SEARCH_QUERIES,index_catalog=None,semantic_cards=False):
     """Script-only bounded semantic searches, then match exact descriptions.
 
@@ -82,7 +119,9 @@ def search_semantic_slots(scope,variables,query,read_records,*,max_queries=MAX_S
             query('get_datafields',args)
             catalog,_,_=_observed(read_records(),scope)
     for s in specs:
-        if not match_fields(catalog,s,limit=4,semantic_cards=semantic_cards):raise ValueError('no scoped field description satisfies semantic variable: '+s['meaning'][:120])
+        if not match_fields(catalog,s,limit=4,semantic_cards=semantic_cards):
+            hints=_merged_index(catalog,index_catalog) if index_catalog is not None else catalog
+            raise ValueError(_slot_binding_diagnostic(hints,s))
     return catalog
 
 
