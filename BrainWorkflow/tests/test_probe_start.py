@@ -140,6 +140,34 @@ class ProbeStartTests(unittest.TestCase):
             self.assertEqual(model.call_count,0)
             self.assertEqual(client.post_json.call_count,0)
 
+    def test_normal_start_uses_fresh_probe_when_recent_family_is_deferred(self):
+        from wqb.preplanned_start import prepare_preplanned_start
+        client=Mock()
+        def fetch(path):
+            if path.startswith('/operators'):
+                return [operator('rank','rank(x)'),operator('ts_delta','ts_delta(x,d)')]
+            if path.startswith('/data-sets'):
+                return dict(count=1,results=[dict(id='f1',category='fundamental')])
+            return dict(count=2,results=[dict(resource('f1_a'),dataset=dict(id='f1')),
+                                        dict(resource('f1_b'),dataset=dict(id='f1'))])
+        client.get_json.side_effect=fetch
+        model=Mock(side_effect=AssertionError('model may not be called before probe'))
+        self.config.update(retrieval_owner=dict(runs_root=str(self.paths.run_root),request_id='fresh-family-start'),
+                           independent_tasks_version=1,pause_after_seal=True,live_mcp_version=1,ai_executor='codex',
+                           expression_tool_version=1,research_policy=dict(preplanned_tree_version=1,
+                           retrieval_design_version=1,expression_tool_version=1,execution_package_version=1))
+        stale=dict(next_stage='repair_candidate',source_reference=dict(expression_hash='old'),
+                   source_settings={},defer_repeated_family=True)
+        with (patch('wqb.client.WQBClient',return_value=client),
+              patch('wqb.research_campaign.project_probe_campaign',return_value=dict(reconciliation_attempts=[])),
+              patch('wqb.research_campaign.campaign_probe_backlog',return_value=dict(source_candidates=[stale],read_only_pending=[])),
+              patch('wqb.research_campaign.collect_campaign_source_preparation',side_effect=AssertionError('deferred family should not seize the next probe'))):
+            result=prepare_preplanned_start(self.paths,self.option,self.authority,self.config,model_runner=model,
+                                            retrieval_model_runner=model,check_cancelled=lambda:None)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(model.call_count,0)
+        self.assertEqual(client.post_json.call_count,0)
+
     def test_normal_start_uses_actual_settings_receipt_for_background_scope_index(self):
         from urllib.parse import urlsplit,parse_qs
         from tests.test_multiplier_scope import settings_fixture

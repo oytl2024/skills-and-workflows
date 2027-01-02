@@ -222,6 +222,7 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
             respect_capture_cooldown(capture,check_cancelled)
         available=[x for x in backlog['source_candidates']
                    if x['next_stage'] in ('repair_candidate','scout_candidate','reverse_confirmation')
+                   and x.get('defer_repeated_family') is not True
                    and x.get('reverse_target_identity') not in exclusions]
         selected=set();attempted_refs=set()
         bundles=[];scope_client=None;scope_cache=None

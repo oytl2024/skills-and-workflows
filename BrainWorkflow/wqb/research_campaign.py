@@ -190,6 +190,7 @@ def project_probe_campaign(root, scope, settings, period, *, include_stage_measu
                     if (task['status'] in ('completed_no_candidate','failed','stalled','awaiting_submission','stopped') and proof.get('campaign_source_reference')
                             and (run/'scout_rounds/finish.json').is_file()):
                         result['carried_sources'].append(proof['campaign_source_reference'])
+                        attempt['lanes'][-1]['carried_source_identity']=proof['campaign_source_reference']['expression_hash']
                     continue
                 if (proof['preparation_sha256']!=original['receipt_sha256']
                         or not _same_campaign(scope,inputs['scope'])):
@@ -672,6 +673,86 @@ def _reverse_identity_hint(row):
     except (KeyError,TypeError,ValueError,SyntaxError,RecursionError):return None
 
 
+def _recent_repeated_concentration_family(snapshot,terminal):
+    """Advisory rotation from exact repair ancestry and repeated terminal use.
+
+    Stage publication rows are only hints, never scientific or dispatch proof.
+    A recent family can yield one Start to independent evidence; the next
+    ordinary fresh probe (even with weak results) allows reconsideration.
+    """
+    from collections import defaultdict
+    from wqb.seed_policy import _check_names
+    entries={};ambiguous=set()
+    for observation in snapshot['observations']+snapshot.get('stage_hints',[]):
+        row=observation['row'];ref=observation.get('source_reference',{})
+        identity=row.get('expression_hash')
+        if (observation['task_id'] not in terminal or observation.get('known_nominal')
+                or not (observation.get('comparable') or observation.get('requires_source_verification'))
+                or not isinstance(identity,str) or not identity or ref.get('expression_hash')!=identity
+                or ref.get('alpha_id')!=row.get('alpha_id') or row.get('status')!='CHECKED'
+                or not isinstance(row.get('measurement_scope'),dict)
+                or not isinstance(row.get('test_period'),dict)
+                or not isinstance(row.get('settings'),dict)):
+            continue
+        if identity in entries and (entries[identity]['row']!=row or entries[identity]['source_reference']!=ref):
+            ambiguous.add(identity)
+        else:entries[identity]=observation
+    for identity in ambiguous:entries.pop(identity,None)
+    parents={}
+    for identity,entry in entries.items():
+        row=entry['row'];parent=row.get('parent_expression_hash')
+        if entry['source_reference'].get('source_kind')!='repair' or not isinstance(parent,str) or parent not in entries:
+            continue
+        other=entries[parent]['row']
+        if (row.get('parent_alpha_id')==other.get('alpha_id') and isinstance(row.get('repair_action'),str) and row['repair_action']
+                and row['measurement_scope']==other['measurement_scope'] and row['test_period']==other['test_period']
+                and _stage_settings_compatible(row['settings'],other['settings'])):
+            parents[identity]=parent
+    roots={}
+    def family(identity):
+        path=set()
+        while identity in parents:
+            if identity in path:return None
+            if identity in roots:return roots[identity]
+            path.add(identity);identity=parents[identity]
+        for member in path:roots[member]=identity
+        return identity
+    def concentration_failed(row):
+        failed=_check_names(row.get('failed'),'FAIL')
+        pending=_check_names(row.get('pending'),'PENDING')
+        return (row.get('hard_pass') is not True and failed is not None and pending is not None
+                and 'CONCENTRATED_WEIGHT' in failed and 'CONCENTRATED_WEIGHT' not in pending)
+    consumed={ref.get('expression_hash') for ref in snapshot.get('carried_sources',[])
+              if ref.get('expression_hash') in entries and entries[ref['expression_hash']]['source_reference']==ref}
+    families=defaultdict(set)
+    for identity in entries:
+        origin=family(identity)
+        if origin is not None:families[origin].add(identity)
+    children_by_owner=defaultdict(list)
+    for child,parent in parents.items():
+        children_by_owner[(entries[child]['task_id'],entries[child]['run_id'],parent)].append(entries[child]['row'])
+    repeated=defaultdict(set)
+    attempts=[a for a in snapshot['attempts'] if a['task_id'] in terminal]
+    for attempt in attempts:
+        for lane in attempt.get('lanes',[]):
+            anchor=lane.get('carried_source_identity')
+            if not isinstance(anchor,str) or anchor not in consumed:continue
+            children=children_by_owner.get((attempt['task_id'],lane.get('run_id'),anchor),[])
+            if (len(children)>=2 and len({row['repair_action'] for row in children})>=2
+                    and concentration_failed(entries[anchor]['row']) and all(concentration_failed(row) for row in children)):
+                repeated[family(anchor)].add((attempt['task_id'],anchor))
+    recent={family(lane['carried_source_identity']) for lane in attempts[0].get('lanes',[])
+            if lane.get('carried_source_identity') in entries} if attempts else set()
+    deferred={}
+    for origin in recent:
+        uses=repeated[origin]
+        if (origin is None or len({task for task,_ in uses})<2 or len({anchor for _,anchor in uses})<2
+                or not all(concentration_failed(entries[member]['row']) for member in families[origin])):
+            continue
+        deferred.update({member:origin for member in families[origin]})
+    return deferred
+
+
 def campaign_probe_backlog(root,snapshot):
     """Priorities for a subsequent normal Start; never dispatch authority.
 
@@ -690,6 +771,7 @@ def campaign_probe_backlog(root,snapshot):
                        **({'source_kind':'pending_repair'} if batch.get('phase')=='repair' else {}))
                        for identity in batch['identities'])
     ranked=[]
+    deferred=_recent_repeated_concentration_family(snapshot,terminal)
     used={ref['expression_hash'] for ref in snapshot.get('carried_sources',[])}
     for observation in snapshot['observations']+snapshot.get('stage_hints',[]):
         hint=observation.get('requires_source_verification') is True
@@ -713,7 +795,11 @@ def campaign_probe_backlog(root,snapshot):
         if stage=='reverse_confirmation':
             hint_identity=_reverse_identity_hint(row)
             if hint_identity:item['reverse_target_identity']=hint_identity
-        ranked.append(((priority,-record.score,-abs(m['sharpe']),row['expression_hash']),item,hint,row.get('settings')))
+        defer=priority in (1,2) and row['expression_hash'] in deferred
+        if defer:
+            item.update(defer_repeated_family=True,repair_family_identity=deferred[row['expression_hash']],
+                        allocation_reason='recent_repeated_concentration_failure_hint')
+        ranked.append(((defer,priority,-record.score,-abs(m['sharpe']),row['expression_hash']),item,hint,row.get('settings')))
     ranked.sort(key=lambda x:x[0])
     # Verified probe observations remain a distinct public projection. Stage
     # hints can compete for selection, but must first pass complete source

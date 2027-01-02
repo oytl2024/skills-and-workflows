@@ -310,6 +310,56 @@ class ResearchCampaignTests(unittest.TestCase):
         self.assertEqual(hint['reverse_target_identity'],simulation_identity_hash('-ts_delta(rank(cash), 5)',{'decay':4}))
 
 
+    def test_backlog_rotates_past_repeated_concentrated_repair_family_without_discarding_it(self):
+        from wqb.research_campaign import campaign_probe_backlog
+        from types import SimpleNamespace
+        root=Path('fictional-runs')
+        scope=dict(region='USA',delay=1,universe='TOP3000')
+        settings=dict(region='USA',delay=1,universe='TOP3000',decay=4)
+        period=dict(start='2014-01-01',end='2023-12-29')
+        def obs(name,task,parent=None,action=None,failed=None,score=2.0):
+            row=dict(alpha_id='a-'+name,expression_hash=name,status='CHECKED',hard_pass=False,
+                measurement_scope=scope,test_period=period,settings=settings,
+                metrics=dict(sharpe=score,fitness=1.3,returns=.04,turnover=.3),
+                failed=['CONCENTRATED_WEIGHT'] if failed is None else failed,pending=[])
+            if parent:row.update(parent_expression_hash=parent,parent_alpha_id='a-'+parent,repair_action=action)
+            ref=dict(task_id=task,run_id='lane',expression_hash=name,alpha_id=row['alpha_id'])
+            if parent:ref['source_kind']='repair'
+            return dict(task_id=task,run_id='lane',comparable=True,row=row,
+                source_reference=ref,requires_source_verification=bool(parent))
+        root_obs=obs('root','root-task')
+        first=obs('a','t1','root','wrap')
+        second=obs('b','t1','root','truncation')
+        third=obs('c','t2','a','wrap')
+        fourth=obs('d','t2','a','truncation')
+        independent=obs('else','other-task',failed=['LOW_FITNESS'],score=.9)
+        attempts=[dict(task_id='t2',status='completed_no_candidate',lanes=[dict(run_id='lane',carried_source_identity='a')]),
+                  dict(task_id='t1',status='completed_no_candidate',lanes=[dict(run_id='lane',carried_source_identity='root')]),
+                  dict(task_id='root-task',status='completed_no_candidate'),
+                  dict(task_id='other-task',status='completed_no_candidate')]
+        snapshot=dict(attempts=attempts,observations=[root_obs,independent],stage_hints=[first,second,third,fourth],
+            carried_sources=[root_obs['source_reference'],first['source_reference']],pending=[])
+        with patch('wqb.research_tasks.read_task',return_value=dict(runs_root=str(root))),patch(
+                'wqb.benchmark.benchmark_alpha_record',side_effect=lambda row,**kw:SimpleNamespace(
+                    label='repairable_signal',score=row['metrics']['sharpe'],reasons=[])):
+            out=campaign_probe_backlog(root,snapshot)
+            self.assertEqual(out['source_candidates'][0]['source_reference']['expression_hash'],'else')
+            self.assertEqual({x['source_reference']['expression_hash'] for x in out['source_candidates']},{'else','b','c','d'})
+            self.assertEqual({x['source_reference']['expression_hash'] for x in out['source_candidates']
+                if x.get('defer_repeated_family')},{'b','c','d'})
+            # A fresh probe already happened after the repeated family: allow these candidates again.
+            fresh_attempt=dict(task_id='fresh',status='completed_no_candidate',lanes=[dict(measured_count=4)])
+            after=campaign_probe_backlog(root,dict(snapshot,attempts=[fresh_attempt]+attempts,observations=[root_obs]))
+            self.assertFalse(any(x.get('defer_repeated_family') for x in after['source_candidates']))
+            # Genuine changed check and ambiguous lineage never become grounds for family deferral.
+            for changed in (dict(fourth,row=dict(fourth['row'],failed=['LOW_FITNESS'])),
+                            dict(fourth,row=dict(fourth['row'],parent_alpha_id='different')),
+                            dict(fourth,row=dict(fourth['row'],repair_action=['bad'])),
+                            dict(fourth,run_id='other-lane'),
+                            dict(fourth,row=dict(fourth['row'],test_period=dict(start='2010-01-01',end='2023-12-29')))):
+                revised=campaign_probe_backlog(root,dict(snapshot,stage_hints=[first,second,third,changed]))
+                self.assertFalse(any(x.get('defer_repeated_family') for x in revised['source_candidates']))
+
     def test_source_preparation_targets_only_verified_parent_fields(self):
         from wqb.research_campaign import collect_campaign_source_preparation
         from wqb.live_research_resources import LiveResearchResources
