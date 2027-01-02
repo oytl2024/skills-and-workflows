@@ -117,7 +117,7 @@ def _typed_technical_retry_prompt(prompt,compact_data):
     feedback=facts.get('feedback')
     if not isinstance(feedback,dict) or 'parent' not in feedback:
         raise ValueError('typed retry has no original parent context')
-    facts['feedback']=dict(parent=feedback['parent'])
+    facts['feedback']={key:feedback[key] for key in ('parent','correlation_context') if key in feedback}
     facts['skill']='Technical correction only; retain the original economic hypothesis exactly.'
     return prompt[:-len(compact_data)]+json.dumps(facts,ensure_ascii=False,separators=(',',':'))
 

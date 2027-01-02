@@ -97,6 +97,9 @@ def _experience_priorities(context):
         add(5,'研究方法/稳健性','风险/集中度','指标/持仓集中','method/robustness','risk/concentration')
     if failed.intersection({'LOW_TURNOVER','HIGH_TURNOVER','HT_TURNOVER','HT_HIGH_TURNOVER_RETURNS_RATIO'}):
         add(5,'指标/换手','研究方法/交易成本','交易/换手','metric/turnover','method/trading-cost')
+    if failed.intersection({'LOW_DURATION','LOW_COVERAGE','LOW_DATA_COVERAGE','INSUFFICIENT_DATA'}):
+        add(8,'method/data-quality','risk/coverage','数据/质量','数据/覆盖率',
+            '研究方法/数据处理','研究方法/数据质量')
     if failed.intersection({'LOW_SHARPE','LOW_FITNESS'}):
         add(4,'研究方法/经济假设','变量关系/增量解释','method/hypothesis')
     return tags
@@ -120,14 +123,28 @@ def _guidance(root,arguments,context):
         for phrase in re.findall(r'[\u4e00-\u9fff]{2,}',text):
             words.update(phrase[i:i+2] for i in range(len(phrase)-1))
         return words
-    words=terms(str(context or '')[:4000]);priorities=_experience_priorities(context)
+    # Prioritize current failure evidence and hypothesis, not expression length.
+    objective=context.get('objective',{}) if isinstance(context,dict) else {}
+    review=objective.get('scout_review',{}) if isinstance(objective,dict) else {}
+    if isinstance(review,dict) and review:
+        parent=review.get('parent',{})
+        signal=dict(scope=context.get('scope'), failed=parent.get('failed',[]) if isinstance(parent,dict) else [],
+                    fields=parent.get('fields',[]) if isinstance(parent,dict) else [],
+                    hypothesis=review.get('hypothesis_context',{}))
+        words=terms(str(signal))
+    else:
+        words=terms(str(context or ''))
+    priorities=_experience_priorities(context)
     def score(row):
         text=' '.join(row[k] for k in ('title','scope','condition','action'))+' '+' '.join(row['categories'])
         priority=sum(priorities.get(c.casefold(),0) for c in set(row['categories']))
         return (priority,len(words.intersection(terms(text))),row['kind']=='method')
     ranked=sorted((row for row in entries if row['status']!='retired'),key=score,reverse=True)
+    skipped={row['id']:'retired' for row in entries if row['status']=='retired'}
     if priorities and any(score(row)[0]>0 for row in ranked):
-        ranked=[row for row in ranked if score(row)[0]>0 or score(row)[1]>=2]
+        eligible=[row for row in ranked if score(row)[0]>0 or score(row)[1]>=2]
+        skipped.update({row['id']:'not_relevant' for row in ranked if row not in eligible})
+        ranked=eligible
     method=''
     for rel in ('skills/brain-research/references/research-method.md','skills/brain-research/SKILL.md'):
         path=_path(root,rel)
@@ -143,15 +160,31 @@ def _guidance(root,arguments,context):
             if len(index)+len(c)+2>max(80,length//4):break
             index+=c+'; '
         if len(result)+len(index)<length:result+=index
+    selected=[]
     for row in ranked:
         evidence='; '.join(e['type']+': '+e['ref']+' ('+e['observation']+')' for e in row['evidence'])
-        item=('\nExperience '+row['id']+' ['+row['status']+']; scope: '+row['scope']+
-              '; when: '+row['condition']+'; method: '+row['action']+'; why: '+row['rationale']+
+        contradicted=row['status']=='contradicted'
+        label='Contradicted experience ' if contradicted else 'Experience '
+        action_label='; disconfirmed method (do not assume effective): ' if contradicted else '; method: '
+        item=('\n'+label+row['id']+' ['+row['status']+']; scope: '+row['scope']+
+              '; when: '+row['condition']+action_label+row['action']+'; why: '+row['rationale']+
               '; boundary: '+row['boundary']+'; next: '+row['next_research']+'; evidence: '+evidence)
-        if len(result)+len(item)<=length:result+=item
+        if not selected and len(item)<=length and len(result)+len(item)>length:
+            # A whole high-priority lesson outranks optional generic text.
+            result=method[:max(0,length-len(item))]
+        if len(result)+len(item)<=length:
+            result+=item;selected.append(row['id'])
+        else:
+            skipped[row['id']]='whole_lesson_exceeds_remaining_chars'
+    counts={}
+    for reason in skipped.values():counts[reason]=counts.get(reason,0)+1
     return dict(text=result,start=0,next_start=None,total_chars=len(result),
                 sha256=hashlib.sha256(result.encode('utf-8')).hexdigest(),
+                selection=dict(selected_ids=selected,skip_counts=counts,
+                               skipped=[dict(id=key,reason=value) for key,value in list(skipped.items())[:12]],
+                               omitted_skip_count=max(0,len(skipped)-12)),
                 authority='research_guidance_not_platform_proof')
+
 
 def query_skill(root: Path, arguments: dict, *, autonomous: bool=False, context=None) -> dict:
     """Input: knowledge Path and paging/path dict. Output: Markdown guidance page or bounded path listing."""

@@ -406,6 +406,10 @@ class ProbeStartTests(unittest.TestCase):
             historical=patch('wqb.retrieval_research_planning._model_wire_for_config',return_value=None);historical.start();self.addCleanup(historical.stop)
         if typed_template_case:
             skill=host.paths.knowledge_root/'skills/brain-research/references/research-method.md';skill.parent.mkdir(parents=True,exist_ok=True);skill.write_text('Fixed-variable economic contrast, falsifier and independent ablation.',encoding='utf-8')
+            from tests.test_scout_experience import method
+            from wqb.scout_experience import import_experience
+            import_experience(host.paths.knowledge_root,dict(lessons=[method()],limitations=[]))
+
         config=dict(host.config,independent_tasks_version=1,pause_after_seal=True,
             task_simulation_cap=12,parallel_workflows=lanes,plan_depth=5,initial_hypotheses=1,
             live_mcp_version=1,expression_tool_version=1,live_api_enabled=True,deterministic_probe=False)
@@ -794,6 +798,20 @@ class ProbeStartTests(unittest.TestCase):
                 self.assertIn('abstract_signature',argv[-1]);self.assertIn('parent_part',argv[-1]);self.assertNotIn('parent_variable',argv[-1])
                 self.assertIn('semantic_card_count',argv[-1]);self.assertIn('primary economic measurement',argv[-1])
                 self.assertIn('correlation_context',argv[-1])
+                if not technical_preflight_case or len(model_calls)==1:
+                    self.assertIn('Experience comparable-companies',argv[-1])
+                    self.assertIn('Hold original variables fixed',argv[-1])
+                    start=argv[-1].index('{"scope":')
+                    facts=json.JSONDecoder().raw_decode(argv[-1][start:])[0]
+                    self.assertTrue(facts['operators'])
+                    self.assertTrue(facts['semantic_field_index']['categories'])
+                    self.assertTrue(all((v[0] if isinstance(v,list) else v['observed_count'])>0
+                        for v in facts['semantic_field_index']['categories'].values()))
+                    from wqb.research_tool_service import DIAGNOSTICS_PATH
+                    diagnostics=json.loads((directory/DIAGNOSTICS_PATH).read_bytes())['records']
+                    selection=next(row['skill_selection'] for row in diagnostics if row['operation']=='skill')
+                    self.assertIn('comparable-companies',selection['selected_ids'])
+
                 self.assertIn('Do not infer a missing correlation coefficient',argv[-1])
                 self.assertIn('correlation_context',claim['feedback'])
                 current=claim['feedback']['correlation_context']['parent']['PROD_CORRELATION']

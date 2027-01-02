@@ -70,6 +70,10 @@ def record_tool_diagnostic(directory: Path, operation: str, arguments: dict,
         error_type=str(response.get('error', ''))[:80], counters=counters,
         diagnostics=[{key: str(item.get(key, ''))[:240] for key in ('code', 'path', 'message')}
                      for item in diagnostics[:8] if isinstance(item, dict)])
+    if operation=='skill' and isinstance(result,dict) and isinstance(result.get('selection'),dict):
+        # Generated lesson IDs/reasons only; no Skill body or prompt in logs.
+        row['skill_selection']=result['selection']
+        row['skill_text_sha256']=result.get('sha256')
     records = records[-(MAX_DIAGNOSTIC_RECORDS - 1):] + [row]
     while len(_bytes(dict(records=records))) > MAX_DIAGNOSTIC_BYTES and len(records) > 1:
         records.pop(0)
@@ -417,7 +421,7 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
                     response = dict(error=type(error).__name__, message=str(error)[:1000])
                 try:
                     arguments = request.get('arguments', {})
-                    if config.get('independent_tasks_version') != 1:
+                    if config.get('independent_tasks_version') != 1 or request.get('operation')=='skill':
                         record_tool_diagnostic(directory, request.get('operation', ''),
                             arguments if isinstance(arguments, dict) else {}, response,
                             budget.snapshot(), time.monotonic() - started)

@@ -102,6 +102,14 @@ class ScoutGuidanceTests(unittest.TestCase):
                 context=dict(objective=dict(scout_review=review)))
             self.assertIn('Experience economic',result['text'])
             self.assertNotIn('Experience corr',result['text'])
+            review=dict(correlation_context=dict(intent='signal_construction',
+                parent=dict(PROD_CORRELATION=dict(status='PENDING',value=None,limit=None))),
+                parent=dict(failed=[]))
+            result=query_skill(root,dict(guidance=True,length=850),autonomous=True,
+                context=dict(objective=dict(scout_review=review)))
+            self.assertIn('Experience economic',result['text'])
+            self.assertNotIn('Experience corr',result['text'])
+
 
     def test_bounded_preload_contains_experience_with_scope_boundary_and_evidence(self):
         from wqb.research_skill_resources import query_skill
@@ -115,3 +123,40 @@ class ScoutGuidanceTests(unittest.TestCase):
             self.assertIn('forum_experience',answer['text'])
             self.assertLessEqual(len(answer['text']),900)
             self.assertIn('Research method',answer['text'])
+
+    def test_long_parent_data_quality_routing_and_whole_lesson_budget(self):
+        from wqb.research_skill_resources import query_skill
+        with TemporaryDirectory() as temp:
+            root=Path(temp);skill=root/'skills/brain-research';skill.mkdir(parents=True)
+            (skill/'SKILL.md').write_text('Generic method guidance. '*100,encoding='utf-8')
+            quality=dict(method(),id='coverage',categories=['method/data-quality'],
+                condition='Coverage and availability',action='Check point in time and coverage. '*9)
+            regular=dict(method(),id='general')
+            import_experience(root,dict(lessons=[regular,quality],limitations=[]))
+            review=dict(parent=dict(expression='x'*6000,failed=['LOW_DURATION','LOW_COVERAGE']),
+                correlation_context=dict(intent='signal_construction'))
+            answer=query_skill(root,dict(guidance=True,length=850),autonomous=True,
+                context=dict(objective=dict(scout_review=review)))
+            self.assertIn('Experience coverage',answer['text'])
+            self.assertIn('Observational, not causal proof',answer['text'])
+            self.assertIn('coverage',answer['selection']['selected_ids'])
+            self.assertLessEqual(len(answer['text']),850)
+
+    def test_contradicted_lesson_never_becomes_positive_method(self):
+        from wqb.research_skill_resources import query_skill
+        with TemporaryDirectory() as temp:
+            root=Path(temp);skill=root/'skills/brain-research';skill.mkdir(parents=True)
+            (skill/'SKILL.md').write_text('Method guidance',encoding='utf-8')
+            (root/'researchreport').mkdir()
+            (root/'researchreport'/'r.md').write_text('Fixture',encoding='utf-8')
+            contradicted=dict(method(),id='bad',categories=['goal/low-correlation'],
+                status='contradicted',action='Multiply arbitrary unrelated variables',
+                evidence=[dict(type='real_report',ref='researchreport/r.md',observation='No reduction')])
+            import_experience(root,dict(lessons=[contradicted],limitations=[]))
+            review=dict(parent=dict(failed=['PROD_CORRELATION']),
+                correlation_context=dict(intent='decorrelation',parent=dict(PROD_CORRELATION=dict(status='FAIL',value=.9878,limit=.7))))
+            answer=query_skill(root,dict(guidance=True,length=900),autonomous=True,
+                context=dict(objective=dict(scout_review=review)))
+            self.assertIn('Contradicted experience bad',answer['text'])
+            self.assertNotIn('; method: Multiply',answer['text'])
+            self.assertIn('No reduction',answer['text'])
