@@ -19,6 +19,31 @@ from wqb.research_group import read_group
 
 
 class ProbeStartTests(unittest.TestCase):
+    def test_start_read_gate_paces_consecutive_reads_and_observes_stop(self):
+        from wqb.probe_start import _ProbeReadPacer
+        now = [0.]
+        stopped = [False]
+        def check():
+            if stopped[0]:
+                raise InterruptedError('Stop')
+        def sleep(seconds):
+            now[0] += seconds
+        gate = _ProbeReadPacer(check)
+        with (patch('wqb.probe_start.time.monotonic',side_effect=lambda:now[0]),
+              patch('wqb.probe_start.time.sleep',side_effect=sleep)):
+            gate()
+            self.assertEqual(now[0],0)
+            now[0] += 1
+            gate()
+            self.assertEqual(now[0],5)
+            def stop(seconds):
+                sleep(seconds)
+                stopped[0] = True
+            with patch('wqb.probe_start.time.sleep',side_effect=stop):
+                with self.assertRaises(InterruptedError):
+                    gate()
+            self.assertLess(now[0],10)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -131,6 +156,7 @@ class ProbeStartTests(unittest.TestCase):
             self.assertTrue(scoped['coverage']['complete'])
             self.assertEqual(scoped['coverage']['observed_count'],2)
             self.assertEqual(client_constructor.call_count,1)
+            self.assertTrue(callable(client_constructor.call_args.kwargs['before_read']))
             self.assertEqual(sum(call.args==('/operators',) for call in client.get_json.call_args_list),1)
             calls=client.get_json.call_count
             second=prepare_preplanned_start(self.paths,self.option,self.authority,self.config,model_runner=model,

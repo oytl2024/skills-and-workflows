@@ -4,6 +4,7 @@ A probe phase is not an economic tree. The initial manifest is immutable and
 binds only the source preparation receipt and original research policy.
 """
 from copy import deepcopy
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -155,6 +156,28 @@ def verify_prepared_probe_lane(paths,run,manifest,group,config,*,readonly=False)
     return bundle
 
 
+class _ProbeReadPacer:
+    """Conservative local pacing of all actual Start reads; not a claimed platform limit.
+
+    A single instance spans reconciliation, foreground and background resource
+    clients for the owned Start. Cache hits do not invoke it. No extra requests
+    or retries are authorized; a server 429 remains a real stop.
+    """
+    def __init__(self, check_cancelled):
+        self.check_cancelled = check_cancelled
+        self.next_read = None
+
+    def __call__(self):
+        self.check_cancelled()
+        while self.next_read is not None:
+            delay = self.next_read - time.monotonic()
+            if delay <= 0:
+                break
+            time.sleep(min(delay, .25))
+            self.check_cancelled()
+        self.next_read = time.monotonic() + 5.0
+
+
 def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled):
     """Ordinary preparation entry, durable read-only metadata and group receipt."""
     from wqb.client import WQBClient
@@ -211,11 +234,12 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
             capture_pending_read,respect_capture_cooldown)
         capture=read_start_capture(root,scope)
         reconciliation_client=None
+        pace_read=_ProbeReadPacer(check_cancelled)
         if capture is None:
             ref=select_pending_reference(canonical,backlog['read_only_pending'],
                 campaign.get('reconciliation_attempts',[]),scope,build_settings(config),period)
             if ref is not None:
-                reconciliation_client=WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory)
+                reconciliation_client=WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory,before_read=pace_read)
                 capture_pending_read(root,scope,ref,reconciliation_client,check_cancelled=check_cancelled)
                 capture=read_start_capture(root,scope)
         if capture is not None:
@@ -233,7 +257,7 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                 bundle=verify_probe_preparation(_read(receipt,max_bytes=16_000_000),root=canonical)
             else:
                 client=(reconciliation_client if index==0 and reconciliation_client is not None else
-                        WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory))
+                        WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory,before_read=pace_read))
                 scope_client=client
                 bundle=None
                 attempted=0;spent_requests=0
@@ -279,7 +303,7 @@ def prepare_probe_start(paths,selected_option,authority,config,*,check_cancelled
                               for response in bundle['inputs'].get('responses',[])
                               if response.get('tool')=='get_platform_setting_options'),None)
         advance_start_scope_index(directory,paths.knowledge_root,scope,
-            lambda:scope_client if scope_client is not None else WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory),
+            lambda:scope_client if scope_client is not None else WQBClient(timeout_seconds=12,max_retries=0,metrics_run_dir=directory,before_read=pace_read),
             check_cancelled=check_cancelled,owned_cache=scope_cache,matrix_response=matrix_response)
         check_cancelled()
         prepared=prepare_probe_group(paths,bundles,selected_option,authority,config)

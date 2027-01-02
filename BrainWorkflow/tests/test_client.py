@@ -118,6 +118,27 @@ class AuthenticatingClient(WQBClient):
 
 
 class WQBClientRequestTest(unittest.TestCase):
+    def test_start_rate_limit_still_surfaces_without_replay(self):
+        session = FakeSession([FakeResponse(429, {'Retry-After': '1'}), FakeResponse()])
+        seen = []
+        client = WQBClient(session=session, max_retries=0, before_read=lambda: seen.append(1))
+        client.authenticated = True
+        response = client.request('GET', '/data-fields')
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(seen, [1])
+        self.assertEqual(len(session.requests), 1)
+
+    def test_start_read_gate_wraps_physical_reads_not_posts(self):
+        session = FakeSession([FakeResponse(), FakeResponse(), FakeResponse(201, {'Location': '/simulations/one'})])
+        seen = []
+        client = WQBClient(session=session, max_retries=0, before_read=lambda: seen.append(len(session.requests)))
+        client.authenticated = True
+        client.request('GET', '/operators')
+        client.request('OPTIONS', '/simulations')
+        client.request('POST', '/simulations', json={})
+        self.assertEqual(seen, [0, 1])
+        self.assertEqual(len(session.requests), 3)
+
     def test_expired_rate_retry_is_rechecked_after_authentication_before_post(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory) / "run"

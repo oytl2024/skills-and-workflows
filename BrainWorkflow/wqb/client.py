@@ -73,6 +73,7 @@ class WQBClient:
         base_backoff_seconds: int = 3,
         session: requests.Session | None = None,
         metrics_run_dir: Path | None = None,
+        before_read=None,
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be greater than 0")
@@ -88,10 +89,15 @@ class WQBClient:
         self.before_simulation_reservation = None
         self.authenticated = False
         self.metrics_run_dir = metrics_run_dir
+        if before_read is not None and not callable(before_read):
+            raise ValueError('before_read must be callable')
+        self.before_read = before_read
 
     def _dispatch(self, method: str, url: str, *, authentication: bool = False,
                   simulation_identities=None, **kwargs: Any):
         """Input: method/URL and request kwargs. Output: response. Measure one actual attempt without changing outcomes."""
+        if method.upper() in ("GET", "OPTIONS") and self.before_read is not None:
+            self.before_read()
         started = time.monotonic()
         response = None
         payload = kwargs.get("json")
