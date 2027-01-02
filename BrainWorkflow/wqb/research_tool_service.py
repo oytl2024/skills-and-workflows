@@ -322,7 +322,7 @@ class ToolBudget:
 
 
 @contextmanager
-def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: None, start_cache: dict | None = None):
+def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: None, start_cache: dict | None = None, resource_check_cancelled=None):
     """Input: running task Path/state. Output: task-owned service lifetime; live mode allows metadata reads, never writes."""
     config = task['identity']['config']
     from wqb.live_research_resources import live_mode, LiveResearchResources
@@ -330,7 +330,7 @@ def local_tool_service(directory: Path, task: dict, *, check_cancelled=lambda: N
     if live_mode(config):
         from wqb.client import WQBClient
         live_reader = LiveResearchResources(WQBClient(timeout_seconds=12, max_retries=0, metrics_run_dir=directory),
-            task['identity']['scope'], check_cancelled=check_cancelled, start_cache=start_cache)
+            task['identity']['scope'], check_cancelled=(check_cancelled if resource_check_cancelled is None else resource_check_cancelled), start_cache=start_cache)
     budget = ToolBudget(tool_limits(config),scout_preview_only=config.get('scout_fork_limit') is not None)
     token = task['input_sha256']
     family = 'AF_PIPE' if os.name == 'nt' else 'AF_INET'

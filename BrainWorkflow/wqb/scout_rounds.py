@@ -607,8 +607,8 @@ def _authority(run, *, readonly=False):
     return group,task,start,config
 
 
-def verify_round_owner(directory, owner, identity=None, *, sealed=False, accepted_identity=None):
-    """Typed broker and pre-reservation phase authentication. Returns verified parent."""
+def _round_claim_authority(directory,owner,*,sealed=False):
+    """Live command, exact immutable claim and original Start identity checks."""
     directory=Path(directory).absolute();run=directory.parent.parent
     claim=_read(_safe(directory,'claim.json'))
     group,task,start,config=_authority(run)
@@ -623,6 +623,37 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False, accepte
             or claim['request_id'] != start['request_id'] or claim['config_sha256'] != _digest(config)
             or claim['fork_limit'] != group['scout_fork_limit'] or _safe(directory,'outcome.json').exists() != sealed):
         raise ValueError('incremental Scout owner changed')
+    return directory,run,claim,group,task,start,config,index,width
+
+
+def _round_deadline(claim,group,*,sealed=False):
+    elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(claim['claimed_at'])).total_seconds()
+    execution=claim['limits']['execution_seconds']
+    if type(execution) is not int or execution<0 or (execution==0 and group['authority']['max_runtime_seconds']!=0):
+        raise ValueError('invalid Scout execution deadline authority')
+    bound=claim['limits']['planning_seconds'] + (runtime_limit(execution) if sealed else 0)
+    if not 0<=elapsed<bound:
+        raise TimeoutError('incremental Scout round deadline')
+
+
+def verify_round_liveness(directory,owner):
+    """Fence read-only resource I/O without replaying historical measurements.
+
+    Each tool still authenticates its complete source before evaluation via
+    authenticated_design_task. Model/seal/dispatch gates still revalidate the
+    entire source history. The extra pre/post GET cancellation checks need
+    only current command authority, deadline, cooldown and remaining budget.
+    """
+    directory,run,claim,group,task,start,config,index,width=_round_claim_authority(directory,owner)
+    _round_deadline(claim,group)
+    check_account_cooldown(_safe(task_for_root(run.parent)[0],'research_groups/account_cooldown'))
+    if _allowance(run)<1:
+        raise ValueError('incremental Scout requires one novel simulation budget')
+
+
+def verify_round_owner(directory, owner, identity=None, *, sealed=False, accepted_identity=None):
+    """Typed broker and pre-reservation phase authentication. Returns verified parent."""
+    directory,run,claim,group,task,start,config,index,width=_round_claim_authority(directory,owner,sealed=sealed)
     forks=[]
     history=_history(run,index,hypothesis_forks=forks)
     _verify_feedback(claim, history, index, group['scout_fork_limit'], forks,
@@ -633,13 +664,7 @@ def verify_round_owner(directory, owner, identity=None, *, sealed=False, accepte
     if (claim['scope'] != parent['scope'] or claim['settings'] != parent['settings'] or claim['period'] != parent['measurement_period']
             or claim['scope'] != config.get('selected_scope')):
         raise ValueError('incremental Scout comparison context changed')
-    elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(claim['claimed_at'])).total_seconds()
-    execution=claim['limits']['execution_seconds']
-    if type(execution) is not int or execution<0 or (execution==0 and group['authority']['max_runtime_seconds']!=0):
-        raise ValueError('invalid Scout execution deadline authority')
-    bound=claim['limits']['planning_seconds'] + (runtime_limit(execution) if sealed else 0)
-    if not 0<=elapsed<bound:
-        raise TimeoutError('incremental Scout round deadline')
+    _round_deadline(claim,group,sealed=sealed)
     from wqb.llm_executor import scout_reasoning_effort
     if identity is not None and scout_reasoning_effort(identity['config']) != scout_reasoning_effort(config):
         raise ValueError('incremental Scout reasoning effort differs from the frozen Start')

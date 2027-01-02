@@ -1,7 +1,7 @@
 """Seal one feedback-driven Scout fork; the caller owns execution authority."""
 from pathlib import Path
 from wqb.research_group import _digest, _read
-from wqb.scout_rounds import verify_round_owner
+from wqb.scout_rounds import verify_round_owner, verify_round_liveness
 
 
 def seal_review(run, claim, config, directory, owner, objective, verify_source):
@@ -32,13 +32,17 @@ def seal_review(run, claim, config, directory, owner, objective, verify_source):
     def check():
         verify_round_owner(directory, owner)
 
+    def resource_check():
+        verify_round_liveness(directory, owner)
+
     status = 'unknown'
     detail = {}
     try:
         check()
         runner = create_retrieval_model_runner(directory, bounded, check)
         result = prepare_retrieval_design(directory, Path(_read(run / 'run_manifest.json')['knowledge_root']),
-            claim['scope'], objective, bounded, model_runner=runner, check_cancelled=check)
+            claim['scope'], objective, bounded, model_runner=runner, check_cancelled=check,
+            resource_check_cancelled=resource_check)
         task = read_design_task(directory)
         if result['status'] != 'completed':
             status = 'blocked' if task['status'] == 'blocked' else 'unknown'
